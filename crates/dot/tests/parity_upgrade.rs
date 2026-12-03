@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
+/// cargo reuses for another copy of the repo, like the checks before a push make, would look
+/// in that copy, maybe gone by then.)
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it")).join("../..")
 }
 
 /// Update sources as an upgrade to a new Ubuntu release leaves them.

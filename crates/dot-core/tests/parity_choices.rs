@@ -18,7 +18,8 @@ const WORDS: &[&str] = &[
 ];
 
 fn bash(home: &std::path::Path, only: &str, skip: &str) -> (Vec<String>, Vec<String>) {
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it"))
+        .join("../..");
     let out = Command::new("bash")
         .args([
             "-c",
