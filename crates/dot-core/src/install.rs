@@ -32,6 +32,11 @@ pub struct Options {
 
 type Step = fn(&Ctx) -> Outcome;
 
+/// Download the GNOME extensions again even if installed (dot upgrade sets it: a new Ubuntu
+/// release brings a new GNOME). REINSTALL_EXTENSIONS=1 does the same, as for install.sh.
+pub static REINSTALL_EXTENSIONS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The steps, in order: (title, step).
 pub const STEPS: &[(&str, Step)] = &[
     ("Linking config files", links::link_configs),
@@ -479,7 +484,9 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
     let mut failed = Vec::new();
     for uuid in setup_list(ctx, "gnome-extensions.txt") {
         let was_there = ctx.run_quiet_ok(cmd("gnome-extensions", &["info", &uuid]));
-        if !env_on("REINSTALL_EXTENSIONS") && was_there {
+        let reinstall = env_on("REINSTALL_EXTENSIONS")
+            || REINSTALL_EXTENSIONS.load(std::sync::atomic::Ordering::Relaxed);
+        if !reinstall && was_there {
             ctx.line(format!("{uuid}: already installed"));
         } else if let Err(why) = download_extension(&uuid, &gnome, &zip) {
             // Not available for this GNOME (common just after an Ubuntu upgrade) or not

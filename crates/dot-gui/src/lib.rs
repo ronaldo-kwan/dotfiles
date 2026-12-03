@@ -241,6 +241,7 @@ impl Ui {
             "pull" => self.start_native(native::Kind::Pull),
             "install" => self.start_native(native::Kind::Install),
             "apps" => self.start_native(native::Kind::Apps),
+            "upgrade" => self.start_native(native::Kind::Upgrade),
             _ => self.start_terminal(name, Vec::new()),
         }
     }

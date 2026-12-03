@@ -18,6 +18,7 @@ pub mod root;
 pub mod step;
 pub mod style;
 pub mod ui;
+pub mod upgrade;
 
 /// The app's version, from the workspace's Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

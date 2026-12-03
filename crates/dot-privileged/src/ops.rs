@@ -43,8 +43,10 @@ pub enum Op {
     UbuntuDriversInstall {},
     /// 32-bit packages, which Steam needs.
     AddI386 {},
-    /// OBS Studio's own update source (a PPA).
-    AddObsPpa {},
+    /// OBS Studio's own update source (a PPA). `refresh`: refresh the package lists now
+    /// (after an Ubuntu upgrade, which is how a PPA that doesn't support the new release yet
+    /// shows up); without, they're refreshed with the other apps.
+    AddObsPpa { refresh: bool },
     /// Asks the time service to correct the clock now.
     ClockSync {},
     /// Sets the clock (seconds since 1970), when the time service didn't correct it.
@@ -55,6 +57,8 @@ pub enum Op {
 #[serde(rename_all = "snake_case")]
 pub enum AptAction {
     Update,
+    /// Every installed package to its newest version (after an Ubuntu upgrade).
+    FullUpgrade,
     Install,
     Remove,
 }
@@ -157,11 +161,11 @@ impl Op {
     pub fn check(&self) -> Result<(), String> {
         match self {
             Op::AptGet { action, packages } => {
-                if *action == AptAction::Update {
+                if matches!(action, AptAction::Update | AptAction::FullUpgrade) {
                     return if packages.is_empty() {
                         Ok(())
                     } else {
-                        Err("apt-get update takes no packages".into())
+                        Err("apt-get update and full-upgrade take no packages".into())
                     };
                 }
                 if packages.is_empty() || packages.len() > 300 {
@@ -219,6 +223,11 @@ impl Op {
                 action: AptAction::Update,
                 ..
             } => format!("{apt} update"),
+            // As the bash scripts wrote it (GitHub's checks look for this line).
+            Op::AptGet {
+                action: AptAction::FullUpgrade,
+                ..
+            } => format!("{apt} -y full-upgrade"),
             Op::AptGet { action, packages } => {
                 let verb = if *action == AptAction::Install {
                     "install"
@@ -236,14 +245,24 @@ impl Op {
             Op::RemoveSnapFirefox {} => "sudo snap remove firefox".into(),
             Op::UbuntuDriversInstall {} => "sudo ubuntu-drivers install".into(),
             Op::AddI386 {} => "sudo dpkg --add-architecture i386".into(),
-            Op::AddObsPpa {} => format!("sudo add-apt-repository {}", OBS_PPA.join(" ")),
+            Op::AddObsPpa { refresh } => {
+                format!("sudo add-apt-repository {}", obs_ppa(*refresh).join(" "))
+            }
             Op::ClockSync {} => "sudo chronyc -a makestep".into(),
             Op::ClockSet { unix } => format!("sudo date -s @{unix}"),
         }
     }
 }
 
-const OBS_PPA: &[&str] = &["-y", "-n", "ppa:obsproject/obs-studio"];
+/// add-apt-repository's arguments for OBS's PPA: -n leaves the refresh to later.
+fn obs_ppa(refresh: bool) -> Vec<&'static str> {
+    let mut args = vec!["-y"];
+    if !refresh {
+        args.push("-n");
+    }
+    args.push("ppa:obsproject/obs-studio");
+    args
+}
 
 fn ufw_args(rule: UfwRule) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
@@ -329,12 +348,15 @@ pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, St
             let mut args = vec![
                 match action {
                     AptAction::Update => "update",
+                    AptAction::FullUpgrade => "full-upgrade",
                     AptAction::Install => "install",
                     AptAction::Remove => "remove",
                 }
                 .to_string(),
             ];
-            if *action != AptAction::Update {
+            if *action == AptAction::FullUpgrade {
+                args.push("-y".into());
+            } else if *action != AptAction::Update {
                 args.push("-y".into());
                 // "--": nothing after it is taken as an option (the names are checked too).
                 args.push("--".into());
@@ -381,7 +403,10 @@ pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, St
             vec![Action::WaitForApt, run("ubuntu-drivers", &["install"])]
         }
         Op::AddI386 {} => vec![run("dpkg", &["--add-architecture", "i386"])],
-        Op::AddObsPpa {} => vec![Action::WaitForApt, run("add-apt-repository", OBS_PPA)],
+        Op::AddObsPpa { refresh } => vec![
+            Action::WaitForApt,
+            run("add-apt-repository", &obs_ppa(*refresh)),
+        ],
         // chrony: "makestep" jumps straight to the right time instead of slowly adjusting.
         Op::ClockSync {} if has_chrony => vec![
             run("chronyc", &["-a", "burst", "4/4"]),
@@ -612,6 +637,36 @@ mod tests {
                 false
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn full_upgrade_takes_no_packages_and_never_asks() {
+        let up = Op::AptGet {
+            action: AptAction::FullUpgrade,
+            packages: vec![],
+        };
+        assert_eq!(up.shown(), "sudo apt-get -y full-upgrade");
+        let Action::Run { args, .. } = &plan(&up, Path::new("/s"), false).unwrap()[1] else {
+            panic!()
+        };
+        assert_eq!(&args[args.len() - 2..], ["full-upgrade", "-y"]);
+        let with = Op::AptGet {
+            action: AptAction::FullUpgrade,
+            packages: vec!["code".into()],
+        };
+        assert!(with.check().is_err());
+    }
+
+    #[test]
+    fn obs_ppa_refreshes_only_when_asked() {
+        assert_eq!(
+            Op::AddObsPpa { refresh: false }.shown(),
+            "sudo add-apt-repository -y -n ppa:obsproject/obs-studio"
+        );
+        assert_eq!(
+            Op::AddObsPpa { refresh: true }.shown(),
+            "sudo add-apt-repository -y ppa:obsproject/obs-studio"
         );
     }
 

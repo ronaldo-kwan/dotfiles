@@ -10,7 +10,7 @@ use dot_core::pull::{self, Pulled};
 use dot_core::root::Root;
 use dot_core::style::Style;
 use dot_core::ui::{self as core_ui, Answer, Event, Outcome, Preview, Question};
-use dot_core::{apps, install, push};
+use dot_core::{apps, install, push, upgrade};
 use gtk::glib;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,6 +23,7 @@ pub enum Kind {
     Pull,
     Install,
     Apps,
+    Upgrade,
 }
 
 enum Msg {
@@ -36,6 +37,7 @@ enum Finished {
     Pull(Pulled),
     Install(u8),
     Apps(u8),
+    Upgrade(u8),
 }
 
 /// The command's side: sends each event to the window, and waits for answers.
@@ -109,6 +111,12 @@ impl Ui {
                     &Root::new(false),
                     &apps::Options::default(),
                 )),
+                Kind::Upgrade => Finished::Upgrade(upgrade::run(
+                    &paths,
+                    &ui,
+                    &Root::new(false),
+                    &upgrade::Options::default(),
+                )),
             };
             let _ = tx.send_blocking(Msg::Finished(finished));
         });
@@ -127,6 +135,7 @@ impl Page {
             Kind::Pull => "Get changes",
             Kind::Install => "Configs and desktop",
             Kind::Apps => "Apps and firewall",
+            Kind::Upgrade => "After an Ubuntu upgrade",
         };
         // Hidden until there are steps (dot install asks your name first, on a new computer).
         let steps = adw::PreferencesGroup::builder()
@@ -569,6 +578,7 @@ impl Page {
             Finished::Pull(p) => (p.code == 0, "pull"),
             Finished::Install(code) => (*code == 0, "install"),
             Finished::Apps(code) => (*code == 0, "apps"),
+            Finished::Upgrade(code) => (*code == 0, "upgrade"),
         };
         self.banner.set_title(&if ok {
             "Done".to_owned()

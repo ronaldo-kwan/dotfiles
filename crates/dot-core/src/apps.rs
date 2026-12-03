@@ -797,7 +797,7 @@ impl<'a> Apps<'a> {
     }
 
     fn install_obs(&self) -> Result<(), String> {
-        self.root(Op::AddObsPpa {})?; // refreshed with the rest
+        self.root(Op::AddObsPpa { refresh: false })?; // refreshed with the rest
         self.install_later(&["obs-studio"]);
         Ok(())
     }
@@ -1607,7 +1607,7 @@ fn clock_off(server: i64) -> Option<String> {
 
 /// A wrong clock makes installs fail ("Release file … is not valid yet"): offers to fix it.
 /// False if you'd rather stop.
-fn clock_ok(ctx: &Ctx, root: &Root) -> bool {
+pub fn clock_ok(ctx: &Ctx, root: &Root) -> bool {
     let Some(server) = server_time() else {
         return true; // offline: can't check, carry on
     };
