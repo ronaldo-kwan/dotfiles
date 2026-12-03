@@ -4,7 +4,7 @@
 //!   dot <command>       runs one (dot help lists them)
 //!   dot help <command>  what one does, with examples (or: dot <command> --help)
 //!   dot --gui           the window (what the app launcher runs)
-//! push, pull and install are Rust (dot-core); the other commands still run the bash scripts (the
+//! push, pull, install and apps are Rust (dot-core); the other commands still run the bash scripts (the
 //! bash dot, bin/*.sh) until each moves here (docs/maintenance.md, "The Rust app").
 //! `dot cd` is the dot() function in .bashrc.
 //!
@@ -19,7 +19,7 @@ use dot_core::commands::{self, Command as DotCommand};
 use dot_core::paths::Paths;
 use dot_core::style::Style;
 use dot_core::ui::{Answer, Question, Ui};
-use dot_core::{install, pull, push, repo};
+use dot_core::{apps, install, pull, push, repo};
 use dot_privileged::{Client, Event, HELPER_PATH, Op};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
@@ -151,6 +151,7 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
         "push" => push(rest, s),
         "pull" => pull(rest, s),
         "install" => install(rest, s),
+        "apps" => apps(rest, s),
         // Everything else is still the bash dot's (it starts bin/*.sh).
         name => run_bash(name, rest),
     }
@@ -261,6 +262,28 @@ fn install(rest: &[String], s: &Style) -> ExitCode {
     let ui = term::Terminal::new(o.yes);
     o.yes = ui.yes_all;
     ExitCode::from(install::run(&paths, &ui, &o))
+}
+
+/// `dot apps [--yes|-y] [--dry-run|-n]` (DRY_RUN=1 works too, as with install-apps.sh).
+fn apps(rest: &[String], s: &Style) -> ExitCode {
+    let mut o = apps::Options {
+        dry_run: std::env::var("DRY_RUN").is_ok_and(|v| v == "1"),
+        ..apps::Options::default()
+    };
+    for a in rest {
+        match a.as_str() {
+            "-y" | "--yes" | "--all" => o.yes = true,
+            "-n" | "--dry-run" => o.dry_run = true,
+            a => return usage_error(s, &format!("dot apps: unknown option {a}"), Some("apps")),
+        }
+    }
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    let ui = term::Terminal::new(o.yes);
+    o.yes = ui.yes_all;
+    let root = dot_core::root::Root::new(o.dry_run);
+    ExitCode::from(apps::run(&paths, &ui, &root, &o))
 }
 
 fn paths_or_say(s: &Style) -> Option<Paths> {

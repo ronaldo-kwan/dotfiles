@@ -240,6 +240,7 @@ impl Ui {
             "push" => self.start_native(native::Kind::Push),
             "pull" => self.start_native(native::Kind::Pull),
             "install" => self.start_native(native::Kind::Install),
+            "apps" => self.start_native(native::Kind::Apps),
             _ => self.start_terminal(name, Vec::new()),
         }
     }

@@ -67,6 +67,13 @@ pub enum Question {
     YesNo { text: String, default: bool },
     /// Your name and email for git commits (asked once on a computer), with suggestions.
     Identity { name: String, email: String },
+    /// Which of these to do: (id, label), all ticked to start with; `done` names what's
+    /// done already.
+    Checklist {
+        title: String,
+        items: Vec<(String, String)>,
+        done: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +85,8 @@ pub enum Answer {
     No,
     /// A name and an email.
     Identity(String, String),
+    /// The ids of the ticked items.
+    Picked(Vec<String>),
 }
 
 pub trait Ui {

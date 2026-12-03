@@ -7,9 +7,10 @@ use crate::Ui;
 use adw::prelude::*;
 use dot_core::git;
 use dot_core::pull::{self, Pulled};
+use dot_core::root::Root;
 use dot_core::style::Style;
 use dot_core::ui::{self as core_ui, Answer, Event, Outcome, Preview, Question};
-use dot_core::{install, push};
+use dot_core::{apps, install, push};
 use gtk::glib;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ pub enum Kind {
     Push,
     Pull,
     Install,
+    Apps,
 }
 
 enum Msg {
@@ -33,6 +35,7 @@ enum Finished {
     Push(u8),
     Pull(Pulled),
     Install(u8),
+    Apps(u8),
 }
 
 /// The command's side: sends each event to the window, and waits for answers.
@@ -99,6 +102,13 @@ impl Ui {
                         ..install::Options::default()
                     },
                 )),
+                // Asks with a checklist first; root work goes through pkexec (one password).
+                Kind::Apps => Finished::Apps(apps::run(
+                    &paths,
+                    &ui,
+                    &Root::new(false),
+                    &apps::Options::default(),
+                )),
             };
             let _ = tx.send_blocking(Msg::Finished(finished));
         });
@@ -116,6 +126,7 @@ impl Page {
             Kind::Push => "Save to GitHub",
             Kind::Pull => "Get changes",
             Kind::Install => "Configs and desktop",
+            Kind::Apps => "Apps and firewall",
         };
         // Hidden until there are steps (dot install asks your name first, on a new computer).
         let steps = adw::PreferencesGroup::builder()
@@ -383,11 +394,109 @@ impl Page {
                 });
                 save.grab_focus();
             }
-            Question::YesNo { default, .. } => {
-                send(if default { Answer::Yes } else { Answer::No });
+            Question::YesNo { text, default } => self.ask_yes_no(&text, default, send),
+            Question::Checklist { title, items, done } => {
+                self.ask_checklist(&title, &items, &done, send)
             }
             Question::Identity { name, email } => self.ask_identity(&name, &email, send),
         }
+    }
+
+    /// A yes-or-no question, in a dialog over the window.
+    fn ask_yes_no(&self, text: &str, default: bool, send: impl Fn(Answer) + 'static) {
+        let dialog = adw::AlertDialog::new(Some(text), None);
+        dialog.add_responses(&[("no", "No"), ("yes", "Yes")]);
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some(if default { "yes" } else { "no" }));
+        dialog.set_close_response(if default { "yes" } else { "no" });
+        dialog.connect_response(None, move |_, r| {
+            send(if r == "yes" { Answer::Yes } else { Answer::No });
+        });
+        dialog.present(Some(&self.ui.window));
+    }
+
+    /// What to set up: a row with a tick box for each, all ticked; Start sends the ticked ones.
+    fn ask_checklist(
+        &self,
+        title: &str,
+        items: &[(String, String)],
+        done: &[String],
+        send: impl Fn(Answer) + 'static,
+    ) {
+        let description = if done.is_empty() {
+            "Untick what you don't want.".to_owned()
+        } else {
+            format!(
+                "Untick what you don't want. Already done: {}.",
+                done.join(", ")
+            )
+        };
+        let group = adw::PreferencesGroup::builder()
+            .title(glib::markup_escape_text(title))
+            .description(glib::markup_escape_text(&description))
+            .build();
+        let mut boxes = Vec::new();
+        for (id, label) in items {
+            let check = gtk::CheckButton::builder()
+                .active(true)
+                .valign(gtk::Align::Center)
+                .build();
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(label))
+                .title_lines(2)
+                .activatable_widget(&check)
+                .build();
+            row.add_prefix(&check);
+            group.add(&row);
+            boxes.push((id.clone(), check));
+        }
+        let cancel = gtk::Button::builder()
+            .label("Cancel")
+            .css_classes(["pill"])
+            .build();
+        let start = gtk::Button::builder()
+            .label("Start")
+            .css_classes(["pill", "suggested-action"])
+            .build();
+        let buttons = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&start);
+        self.slot.append(&group);
+        self.slot.append(&buttons);
+        let send = Rc::new(send);
+        let done_ui = Rc::new(glib::clone!(
+            #[weak]
+            group,
+            #[weak]
+            buttons,
+            move || {
+                group.set_sensitive(false);
+                buttons.set_visible(false);
+            }
+        ));
+        start.connect_clicked(glib::clone!(
+            #[strong]
+            send,
+            #[strong]
+            done_ui,
+            move |_| {
+                done_ui();
+                let ticked = boxes
+                    .iter()
+                    .filter(|(_, c)| c.is_active())
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                send(Answer::Picked(ticked));
+            }
+        ));
+        cancel.connect_clicked(move |_| {
+            done_ui();
+            send(Answer::Cancel);
+        });
+        start.grab_focus();
     }
 
     /// Your name and email for git commits: asked once on a computer.
@@ -459,6 +568,7 @@ impl Page {
             Finished::Push(code) => (*code == 0, "push"),
             Finished::Pull(p) => (p.code == 0, "pull"),
             Finished::Install(code) => (*code == 0, "install"),
+            Finished::Apps(code) => (*code == 0, "apps"),
         };
         self.banner.set_title(&if ok {
             "Done".to_owned()

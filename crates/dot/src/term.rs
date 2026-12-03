@@ -209,6 +209,11 @@ impl Ui for Terminal {
             Event::Warn(m) => println!("{}{}!{} {m}", self.indent(), s.warn, s.n),
             Event::Error(m) => eprintln!("{}✘{} {m}", s.err, s.n),
             Event::Hint(m) => eprintln!("  {}{m}{}", s.dim, s.n),
+            // A command's own output inside a step (apt's, through the root helper): dimmed
+            // and set in, under the step's lines.
+            Event::Output(t) if self.step_start.get().is_some() => {
+                println!("      {}│ {t}{}", s.dim, s.n);
+            }
             Event::Text(t) | Event::Output(t) => println!("{t}"),
             Event::Line(l) => println!("    {l}"),
             Event::Preview(previews) => {
@@ -238,6 +243,35 @@ impl Ui for Terminal {
                     default
                 };
                 if yes { Answer::Yes } else { Answer::No }
+            }
+            Question::Checklist { title, items, done } => {
+                if !Terminal::interactive() {
+                    eprintln!(
+                        "  {}No terminal to ask in: dot apps --yes sets up everything without asking{}",
+                        self.s.dim, self.s.n
+                    );
+                    return Answer::Cancel;
+                }
+                let s = &self.s;
+                println!(
+                    "\n{}{title}{}: Space ticks or unticks, Enter starts.",
+                    s.b, s.n
+                );
+                if !done.is_empty() {
+                    println!("{}Already done: {}{}", s.dim, done.join(", "), s.n);
+                }
+                let labels: Vec<&str> = items.iter().map(|(_, l)| l.as_str()).collect();
+                let ticked = vec![true; labels.len()];
+                match dialoguer::MultiSelect::with_theme(&theme)
+                    .items(&labels)
+                    .defaults(&ticked)
+                    .interact_opt()
+                {
+                    Ok(Some(chosen)) => {
+                        Answer::Picked(chosen.into_iter().map(|i| items[i].0.clone()).collect())
+                    }
+                    _ => Answer::Cancel,
+                }
             }
             Question::Identity { name, email } => {
                 if !Terminal::interactive() {

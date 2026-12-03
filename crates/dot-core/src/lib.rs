@@ -3,6 +3,7 @@
 //! (docs/maintenance.md, "The Rust app"); until then the commands run the bash scripts.
 
 pub mod added;
+pub mod apps;
 pub mod choices;
 pub mod commands;
 pub mod fonts;

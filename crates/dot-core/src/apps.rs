@@ -1,0 +1,1655 @@
+//! dot apps: apps from their makers' official update sources (Chrome, Brave Origin, VS Code,
+//! Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam) and the Ubuntu
+//! apps in setup/apt-packages.txt, the NVIDIA driver, weekly updates and a monthly clean-up,
+//! the login screen's look, the firewall, and no Snap Firefox. The same as
+//! bin/install-apps.sh, entry for entry (it stays, for fresh-install.sh, until that moves
+//! here too); everything that needs root goes through the root helper ([`Root`]).
+//!
+//! Each app's step checks its maker's update source (the key's fingerprint, and that the
+//! source's package list is signed with it) and adds it, then queues its packages; after the
+//! last app, one apt run installs them all.
+
+use crate::added;
+use crate::choices::list_of;
+use crate::fonts;
+use crate::root::Root;
+use crate::step::{Ctx, cmd, have};
+use crate::ui::{Answer, Event, Outcome, Question};
+use dot_privileged::{AptAction, DebconfAnswer, Op, UfwRule, ops::to_hex};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const APT_SOURCES: &str = "/etc/apt/sources.list.d";
+pub const APT_KEYS: &str = "/usr/share/keyrings";
+const BRAVE_POLICY: &str = "/etc/brave/policies/managed/dotfiles.json";
+const BRAVE_RECOMMENDED: &str = "/etc/brave/policies/recommended/dotfiles.json";
+const LOGIN_BG: &str = "/usr/share/backgrounds/dotfiles/login-blurred.jpg";
+const GDM_PROFILE: &str = "/etc/dconf/profile/gdm";
+const GDM_SETTINGS: &str = "/etc/dconf/db/gdm.d/90-dotfiles";
+const UBUNTU_GDM_PROFILE: &str = "/usr/share/dconf/profile/gdm";
+/// Anthropic signs Claude Desktop's and Claude Code's update sources with this key.
+const ANTHROPIC_KEY: &str = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE";
+/// Brave signs its release source with these keys, all three in the keyring file it
+/// publishes: the 2022 key, which signs it now, and two from 2025 for when it moves on.
+const BRAVE_KEYS: &str = "DBF1A116C220B8C7164F98230686B78420038257 47D32A74E9A9E013A4B4926C68D513D36A73CD96 B2A3DCA350E67256740DF904DE4EC67BE4B0DCA0";
+
+/// Whether an entry is done already, and what to say about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Done,
+    /// Not needed on this computer (no NVIDIA card, no GNOME login screen).
+    NotNeeded,
+    Todo,
+}
+
+/// How to tell an entry is done: one installed package, or a check of its own.
+#[derive(Clone, Copy)]
+enum Check {
+    Package(&'static str),
+    By(fn(&Apps) -> (Status, Vec<String>)),
+}
+type Install = fn(&Apps) -> Result<(), String>;
+
+/// One entry: what chooses it on the website, its name, how to tell it's done, how to do it,
+/// and the verb its step starts with.
+pub struct Entry {
+    pub choice: &'static str,
+    pub name: &'static str,
+    check: Check,
+    install: Install,
+    pub verb: &'static str,
+}
+
+macro_rules! entry {
+    ($choice:expr, $name:expr, $check:expr, $install:expr) => {
+        entry!($choice, $name, $check, $install, "Install")
+    };
+    ($choice:expr, $name:expr, $check:expr, $install:expr, $verb:expr) => {
+        Entry {
+            choice: $choice,
+            name: $name,
+            check: $check,
+            install: |a| $install(a),
+            verb: $verb,
+        }
+    };
+}
+
+/// The entries, in order: the same as APPS in install-apps.sh (tests/parity_apps.rs checks).
+// The closures aren't redundant: a method of `impl Apps<'a>` names one lifetime, and only a
+// closure becomes the `fn(&Apps<'_>)` (for any lifetime) these fields hold.
+#[allow(clippy::redundant_closure)]
+pub fn entries() -> Vec<Entry> {
+    vec![
+        entry!(
+            "app:chrome",
+            "Google Chrome",
+            Check::Package("google-chrome-stable"),
+            Apps::install_chrome
+        ),
+        entry!(
+            "app:brave-origin",
+            "Brave Origin",
+            Check::By(|a| Apps::check_brave_origin(a)),
+            Apps::install_brave_origin
+        ),
+        entry!(
+            "app:code",
+            "VS Code",
+            Check::Package("code"),
+            Apps::install_vscode
+        ),
+        entry!(
+            "app:claude",
+            "Claude Desktop",
+            Check::Package("claude-desktop"),
+            Apps::install_claude
+        ),
+        entry!(
+            "app:claude-code",
+            "Claude Code (the claude command)",
+            Check::Package("claude-code"),
+            Apps::install_claude_code
+        ),
+        entry!(
+            "app:chatgpt",
+            "ChatGPT (with Codex)",
+            Check::Package("chatgpt"),
+            Apps::install_chatgpt
+        ),
+        entry!(
+            "app:protonvpn",
+            "Proton VPN",
+            Check::Package("proton-vpn-gnome-desktop"),
+            Apps::install_protonvpn
+        ),
+        entry!(
+            "app:obs",
+            "OBS Studio",
+            Check::Package("obs-studio"),
+            Apps::install_obs
+        ),
+        entry!(
+            "app:onlyoffice",
+            "ONLYOFFICE",
+            Check::By(|a| Apps::check_onlyoffice(a)),
+            Apps::install_onlyoffice
+        ),
+        entry!(
+            "app:steam",
+            "Steam",
+            Check::Package("steam-installer"),
+            Apps::install_steam
+        ),
+        entry!(
+            "pkg:*",
+            "Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more: setup/apt-packages.txt)",
+            Check::By(|a| Apps::check_ubuntu_apps(a)),
+            Apps::install_ubuntu_apps
+        ),
+        entry!(
+            "nvidia",
+            "NVIDIA graphics driver",
+            Check::By(|a| Apps::check_nvidia_driver(a)),
+            Apps::install_nvidia_driver
+        ),
+        entry!(
+            "nvidia",
+            "Steam on the NVIDIA card (32-bit library, shortcut)",
+            Check::By(|a| Apps::check_steam_nvidia(a)),
+            Apps::setup_steam_nvidia,
+            "Set up"
+        ),
+        entry!(
+            "updates",
+            "weekly automatic updates (/etc/cron.weekly/system-update)",
+            Check::By(|a| a.check_job("cron.weekly/system-update")),
+            |a: &Apps| a.install_job(
+                "cron.weekly/system-update",
+                "    runs once a week; log: /var/log/system-update.log"
+            ),
+            "Set up"
+        ),
+        entry!(
+            "updates",
+            "monthly clean-up of unused packages (/etc/cron.monthly/system-cleanup)",
+            Check::By(|a| a.check_job("cron.monthly/system-cleanup")),
+            |a: &Apps| a.install_job(
+                "cron.monthly/system-cleanup",
+                "    runs once a month; log: /var/log/system-cleanup.log"
+            ),
+            "Set up"
+        ),
+        entry!(
+            "desktop",
+            "the login screen: blurred wallpaper, dark theme, blue accent, Roboto",
+            Check::By(|a| Apps::check_login_screen(a)),
+            Apps::setup_login_screen,
+            "Set up"
+        ),
+        entry!(
+            "firewall",
+            "the firewall (ufw), blocking connections from outside",
+            Check::By(|a| Apps::check_firewall(a)),
+            Apps::setup_firewall,
+            "Switch on"
+        ),
+        entry!(
+            "nosnapfirefox",
+            "Ubuntu's Snap Firefox (you use the Flatpak one)",
+            Check::By(|a| Apps::check_no_snap_firefox(a)),
+            Apps::remove_snap_firefox,
+            "Remove"
+        ),
+    ]
+}
+
+/// A step's title: "Install: Google Chrome", "Set up: the login screen…".
+pub fn title(e: &Entry) -> String {
+    format!("{}: {}", e.verb, e.name)
+}
+
+/// The name without what's in brackets: "Claude Code".
+fn short(name: &str) -> &str {
+    name.split(" (").next().unwrap_or(name)
+}
+
+/// Everything a step has to hand: the usual [`Ctx`], the way to root, a folder for downloads,
+/// and the packages waiting to be installed together.
+pub struct Apps<'a> {
+    pub ctx: &'a Ctx<'a>,
+    pub root: &'a Root,
+    pub tmp: PathBuf,
+    /// (entry number, packages), in the order they were queued.
+    queue: RefCell<Vec<(usize, Vec<String>)>>,
+    current: Cell<usize>,
+    /// The Microsoft fonts' licence, if the checklist asked about it.
+    pub licence: Cell<Option<bool>>,
+}
+
+impl<'a> Apps<'a> {
+    pub fn new(ctx: &'a Ctx<'a>, root: &'a Root, tmp: PathBuf) -> Apps<'a> {
+        Apps {
+            ctx,
+            root,
+            tmp,
+            queue: RefCell::default(),
+            current: Cell::new(0),
+            licence: Cell::new(None),
+        }
+    }
+
+    fn line(&self, text: impl Into<String>) {
+        self.ctx.line(text);
+    }
+
+    fn root(&self, op: Op) -> Result<(), String> {
+        if self.root.run(self.ctx.ui, op.clone()) {
+            Ok(())
+        } else {
+            Err(format!("{} didn't work", op.shown()))
+        }
+    }
+
+    fn apt(&self, action: AptAction, packages: &[&str]) -> Result<(), String> {
+        self.root(Op::AptGet {
+            action,
+            packages: packages.iter().map(|p| p.to_string()).collect(),
+        })
+    }
+
+    fn put(&self, path: &str, mode: u32, bytes: &[u8]) -> Result<(), String> {
+        self.root(Op::InstallFile {
+            path: path.into(),
+            mode,
+            hex: to_hex(bytes),
+        })
+    }
+
+    fn setup(&self) -> PathBuf {
+        self.ctx.paths.setup()
+    }
+
+    fn system_file(&self, under_etc: &str) -> PathBuf {
+        self.ctx.paths.dotfiles.join("system/etc").join(under_etc)
+    }
+
+    // --- "Already done?" checks ------------------------------------------------------------
+
+    fn ubuntu_apps(&self) -> Vec<String> {
+        let list = list_of(
+            &std::fs::read_to_string(self.setup().join("apt-packages.txt")).unwrap_or_default(),
+        );
+        self.ctx.choices.chosen_from(&list, "pkg:")
+    }
+
+    fn check_ubuntu_apps(&self) -> (Status, Vec<String>) {
+        (
+            done_if(self.ubuntu_apps().iter().all(|p| installed(p))),
+            vec![],
+        )
+    }
+
+    /// The recommended policies for the saved search engine and startup choice (empty: none
+    /// saved), from scripts/brave-settings.py.
+    fn brave_recommended(&self) -> String {
+        let saved = self.setup().join("apps/brave-settings.json");
+        if !saved.is_file() {
+            return String::new();
+        }
+        let mut c = Command::new("python3");
+        c.arg("-I")
+            .arg(self.ctx.paths.dotfiles.join("scripts/brave-settings.py"))
+            .arg("policy")
+            .arg(saved);
+        self.ctx
+            .output_of(c)
+            .unwrap_or_default()
+            .trim_end_matches('\n')
+            .to_owned()
+    }
+
+    fn check_brave_origin(&self) -> (Status, Vec<String>) {
+        if !installed("brave-origin") {
+            return (Status::Todo, vec![]);
+        }
+        if std::fs::read(self.system_file("brave/policies/managed/dotfiles.json")).ok()
+            != std::fs::read(BRAVE_POLICY).ok()
+        {
+            return (
+                Status::Todo,
+                vec![format!(
+                    "installed, but without the saved settings ({BRAVE_POLICY})"
+                )],
+            );
+        }
+        let want = self.brave_recommended();
+        let now = std::fs::read_to_string(BRAVE_RECOMMENDED).ok();
+        if !want.is_empty() && now.as_deref() != Some(&format!("{want}\n")) {
+            return (
+                Status::Todo,
+                vec![format!(
+                    "installed, but without the saved search engine and startup choice ({BRAVE_RECOMMENDED})"
+                )],
+            );
+        }
+        if want.is_empty() && Path::new(BRAVE_RECOMMENDED).exists() {
+            return (
+                Status::Todo,
+                vec![format!(
+                    "a search engine or startup policy is set, but none is saved ({BRAVE_RECOMMENDED})"
+                )],
+            );
+        }
+        (Status::Done, vec![])
+    }
+
+    fn check_onlyoffice(&self) -> (Status, Vec<String>) {
+        if !installed("onlyoffice-desktopeditors") {
+            return (Status::Todo, vec![]);
+        }
+        if !Path::new(APT_SOURCES).join("onlyoffice.list").is_file() {
+            return (
+                Status::Todo,
+                vec![
+                    "installed, but without ONLYOFFICE's update source, so it never updates".into(),
+                ],
+            );
+        }
+        (Status::Done, vec![])
+    }
+
+    /// A weekly or monthly job: the script in system/etc/, with this computer's user filled in.
+    fn job(&self, under_etc: &str) -> Vec<u8> {
+        let text = std::fs::read_to_string(self.system_file(under_etc)).unwrap_or_default();
+        text.replace("@USER@", &user_name()).into_bytes()
+    }
+
+    fn check_job(&self, under_etc: &str) -> (Status, Vec<String>) {
+        match std::fs::read(Path::new("/etc").join(under_etc)) {
+            Err(_) => (Status::Todo, vec![]),
+            Ok(now) if now != self.job(under_etc) => (
+                Status::Todo,
+                vec!["set up, but different from the saved version".into()],
+            ),
+            Ok(_) => (Status::Done, vec![]),
+        }
+    }
+
+    fn install_job(&self, under_etc: &str, says: &str) -> Result<(), String> {
+        self.put(&format!("/etc/{under_etc}"), 0o755, &self.job(under_etc))?;
+        self.line(says.trim_start());
+        Ok(())
+    }
+
+    /// The login screen's settings: the blurred wallpaper, and the desktop's own dark theme,
+    /// accent colour and font (from setup/gnome-desktop.dconf).
+    pub fn login_settings(&self) -> String {
+        let dconf =
+            std::fs::read_to_string(self.setup().join("gnome-desktop.dconf")).unwrap_or_default();
+        let interface: Vec<&str> = dconf
+            .lines()
+            .skip_while(|l| *l != "[desktop/interface]")
+            .take_while(|l| !l.is_empty())
+            .collect();
+        let mut out = format!(
+            "# Written by ~/dotfiles (install-apps.sh): how the login screen looks.\n# To undo: dot uninstall --apps (or delete this file and run: sudo dconf update)\n[com/ubuntu/login-screen]\nbackground-picture-uri='file://{LOGIN_BG}'\nbackground-size='cover'\n\n[org/gnome/desktop/interface]\n"
+        );
+        for key in ["color-scheme", "accent-color", "font-name"] {
+            for l in interface
+                .iter()
+                .filter(|l| l.starts_with(&format!("{key}=")))
+            {
+                out += l;
+                out += "\n";
+            }
+        }
+        out
+    }
+
+    /// Ubuntu's profile for the login screen, plus system-db:gdm (its first line marks it as
+    /// the dotfiles', so uninstall only ever removes this one).
+    pub fn login_profile(&self) -> String {
+        let ubuntu = std::fs::read_to_string(UBUNTU_GDM_PROFILE).unwrap_or_default();
+        let mut out = "# Written by ~/dotfiles (install-apps.sh): Ubuntu's login screen profile, plus system-db:gdm\n".to_owned();
+        for l in ubuntu.lines() {
+            out += l;
+            out += "\n";
+            if l.starts_with("user-db:") {
+                out += "system-db:gdm\n";
+            }
+        }
+        out
+    }
+
+    fn check_login_screen(&self) -> (Status, Vec<String>) {
+        if !Path::new(UBUNTU_GDM_PROFILE).is_file() {
+            // Another login manager, or none (a container).
+            return (
+                Status::NotNeeded,
+                vec!["not needed: the login screen isn't GNOME's (GDM)".into()],
+            );
+        }
+        if !Path::new(GDM_SETTINGS).is_file() {
+            return (Status::Todo, vec![]);
+        }
+        let same = std::fs::read_to_string(GDM_SETTINGS).ok() == Some(self.login_settings())
+            && std::fs::read_to_string(GDM_PROFILE).ok() == Some(self.login_profile())
+            && std::fs::read(self.setup().join("wallpaper/login-blurred.jpg")).ok()
+                == std::fs::read(LOGIN_BG).ok();
+        if same {
+            (Status::Done, vec![])
+        } else {
+            (
+                Status::Todo,
+                vec!["set up, but different from the saved version".into()],
+            )
+        }
+    }
+
+    fn check_nvidia_driver(&self) -> (Status, Vec<String>) {
+        if !has_nvidia() {
+            let legion = std::fs::read_to_string("/sys/class/dmi/id/product_version")
+                .is_ok_and(|v| v.to_lowercase().contains("legion"));
+            let says = if legion {
+                // Legion laptops with "Hybrid-iGPU only" mode hide the NVIDIA card from Linux.
+                vec![
+                    "no NVIDIA card visible. On this Legion it's probably hidden by the GPU mode:".into(),
+                    "restart, press F2 for the BIOS, set GPU Working Mode to Hybrid, then run this again".into(),
+                ]
+            } else {
+                vec!["not needed: this computer has no NVIDIA graphics card".into()]
+            };
+            return (Status::NotNeeded, says);
+        }
+        (done_if(installed("nvidia-driver-*")), vec![])
+    }
+
+    fn steam_shortcut(&self) -> PathBuf {
+        self.ctx
+            .paths
+            .home
+            .join(".local/share/applications/steam.desktop")
+    }
+
+    fn check_steam_nvidia(&self) -> (Status, Vec<String>) {
+        let steam = installed("steam-installer");
+        if !steam || !has_nvidia() {
+            let why = if steam {
+                "no NVIDIA graphics card"
+            } else {
+                "Steam isn't installed"
+            };
+            return (Status::NotNeeded, vec![format!("not needed: {why}")]);
+        }
+        let shortcut = std::fs::read_to_string(self.steam_shortcut()).unwrap_or_default();
+        let done = nvidia_major().is_some_and(|m| installed(&format!("libnvidia-gl-{m}:i386")))
+            && shortcut.lines().any(|l| l == "PrefersNonDefaultGPU=true")
+            && !shortcut.lines().any(|l| l == "Name=Install Steam");
+        (done_if(done), vec![])
+    }
+
+    fn check_firewall(&self) -> (Status, Vec<String>) {
+        let on = std::fs::read_to_string("/etc/ufw/ufw.conf")
+            .is_ok_and(|c| c.lines().any(|l| l == "ENABLED=yes"));
+        (done_if(on), vec![])
+    }
+
+    fn snap_firefox(&self) -> bool {
+        self.ctx.run_quiet_ok(cmd("snap", &["list", "firefox"]))
+    }
+
+    fn check_no_snap_firefox(&self) -> (Status, Vec<String>) {
+        (
+            done_if(!self.snap_firefox() && !installed("firefox")),
+            vec![],
+        )
+    }
+
+    // --- Update sources ---------------------------------------------------------------------
+
+    /// gpg with a folder of its own, so these checks never touch your keyring.
+    fn gpg(&self, tool: &str) -> Command {
+        let home = self.tmp.join("gnupg");
+        let _ = std::fs::create_dir_all(&home);
+        let mut c = Command::new(tool);
+        c.arg("--homedir").arg(home);
+        c
+    }
+
+    /// The fingerprints of the keys in a key file (each key's own, not its subkeys').
+    pub fn fingerprints(&self, key: &Path) -> Vec<String> {
+        let mut c = self.gpg("gpg");
+        c.args(["--show-keys", "--with-colons"]).arg(key);
+        let out = self.ctx.output_of(c).unwrap_or_default();
+        let mut found = Vec::new();
+        let mut after_pub = false;
+        for l in out.lines() {
+            let f: Vec<&str> = l.split(':').collect();
+            if f.first() == Some(&"pub") {
+                after_pub = true;
+            } else if f.first() == Some(&"fpr") && after_pub {
+                found.push(f.get(9).copied().unwrap_or("").to_owned());
+                after_pub = false;
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// A maker's key and its update source, checked: the key file holds exactly the keys
+    /// with these fingerprints (apt trusts every key in it, so an extra key mustn't pass),
+    /// and the source's package list is signed with one of them, InRelease or Release with
+    /// Release.gpg. Done in dry runs too, so a maker changing its key or its source fails the
+    /// weekly check, not a new computer. Leaves <tmp>/<name>.key (as given), .gpg (binary)
+    /// and .Release (only the signed part of the list).
+    pub fn signed_source(
+        &self,
+        name: &str,
+        key: &str,
+        fingerprints: &str,
+        repo: &str,
+        suite: &str,
+    ) -> Result<(), String> {
+        let t = |ext: &str| self.tmp.join(format!("{name}.{ext}"));
+        if key.starts_with("http") {
+            fetch(key, &t("key"))?;
+        } else {
+            std::fs::copy(key, t("key")).map_err(|e| format!("{key}: {e}"))?;
+        }
+        let mut want: Vec<String> = fingerprints.split_whitespace().map(str::to_owned).collect();
+        want.sort();
+        let found = self.fingerprints(&t("key"));
+        if found.is_empty() || found != want {
+            return Err(format!(
+                "the signing key file holds {} key(s) ({}); expected only {fingerprints}. Not installing.",
+                found.len(),
+                found.join(", ")
+            ));
+        }
+        let mut dearmor = self.gpg("gpg");
+        dearmor
+            .arg("--dearmor")
+            .arg("--output")
+            .arg(t("gpg"))
+            .arg(t("key"));
+        if !self.ctx.run_quiet_ok(dearmor) {
+            return Err("couldn't read the signing key".into());
+        }
+        let dists = format!("{}/dists/{suite}", repo.trim_end_matches('/'));
+        let mut signed = false;
+        if fetch(&format!("{dists}/InRelease"), &t("InRelease")).is_ok() {
+            let mut v = Command::new("gpgv");
+            v.arg("--keyring")
+                .arg(t("gpg"))
+                .arg("--output")
+                .arg(t("Release"))
+                .arg(t("InRelease"));
+            signed = self.ctx.run_quiet_ok(v);
+        } else if fetch(&format!("{dists}/Release"), &t("Release")).is_ok()
+            && fetch(&format!("{dists}/Release.gpg"), &t("Release.gpg")).is_ok()
+        {
+            let mut v = Command::new("gpgv");
+            v.arg("--keyring")
+                .arg(t("gpg"))
+                .arg(t("Release.gpg"))
+                .arg(t("Release"));
+            signed = self.ctx.run_quiet_ok(v);
+        }
+        if !signed {
+            let _ = std::fs::remove_file(t("Release")); // nothing unsigned left to read
+            return Err(format!(
+                "{repo} isn't signed with the expected key. Not installing."
+            ));
+        }
+        self.line("update source signed with the expected key");
+        Ok(())
+    }
+
+    /// Adds a maker's update source (its file's text: a deb line, or deb822 fields), trusting
+    /// only its checked key. A keyring file ending in .gpg gets the key in binary form.
+    fn add_source(
+        &self,
+        file: &str,
+        keyring: &str,
+        key: &str,
+        fingerprints: &str,
+        source: &str,
+    ) -> Result<(), String> {
+        let (repo, suite) = repo_and_suite(source).ok_or("no URI and suite in the source")?;
+        self.signed_source(file, key, fingerprints, &repo, &suite)?;
+        let ext = if keyring.ends_with(".gpg") {
+            "gpg"
+        } else {
+            "key"
+        };
+        let key_bytes =
+            std::fs::read(self.tmp.join(format!("{file}.{ext}"))).map_err(|e| e.to_string())?;
+        self.put(&format!("{APT_KEYS}/{keyring}"), 0o644, &key_bytes)?;
+        self.put(
+            &format!("{APT_SOURCES}/{file}"),
+            0o644,
+            format!("{source}\n").as_bytes(),
+        )
+    }
+
+    /// Queues packages to install with the other apps, after the last of them.
+    fn install_later(&self, packages: &[&str]) {
+        self.queue.borrow_mut().push((
+            self.current.get(),
+            packages.iter().map(|p| p.to_string()).collect(),
+        ));
+        self.line(format!(
+            "installs with the other apps, after the last of them: {}",
+            packages.join(" ")
+        ));
+    }
+
+    // --- Apps --------------------------------------------------------------------------------
+
+    fn install_chrome(&self) -> Result<(), String> {
+        // Google's update source: the same file Chrome itself writes and keeps up to date.
+        self.add_source(
+            "google-chrome.sources",
+            "google-chrome.gpg",
+            "https://dl.google.com/linux/linux_signing_key.pub",
+            "EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796",
+            &format!("X-Repolib-Name: Google Chrome\nTypes: deb\nURIs: https://dl.google.com/linux/chrome-stable/deb/\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: {APT_KEYS}/google-chrome.gpg"),
+        )?;
+        self.install_later(&["google-chrome-stable"]);
+        Ok(())
+    }
+
+    fn install_brave_origin(&self) -> Result<(), String> {
+        // Brave Origin: Brave without Leo AI, Rewards, the wallet, the VPN and News, from
+        // Brave's own release source (the same file names and contents as Brave's install
+        // steps). Then its settings, applied from Brave's next start (docs/apps.md).
+        if !installed("brave-origin") {
+            self.add_source(
+                "brave-browser-release.sources",
+                "brave-browser-archive-keyring.gpg",
+                "https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg",
+                BRAVE_KEYS,
+                &format!("Types: deb\nURIs: https://brave-browser-apt-release.s3.brave.com\nSuites: stable\nComponents: main\nArchitectures: amd64 arm64\nSigned-By: {APT_KEYS}/brave-browser-archive-keyring.gpg"),
+            )?;
+            self.install_later(&["brave-origin"]);
+        }
+        let policy = std::fs::read(self.system_file("brave/policies/managed/dotfiles.json"))
+            .map_err(|e| e.to_string())?;
+        self.put(BRAVE_POLICY, 0o644, &policy)?;
+        let search = self.brave_recommended();
+        if !search.is_empty() {
+            self.put(BRAVE_RECOMMENDED, 0o644, format!("{search}\n").as_bytes())?;
+            self.line("your search engine and startup choice, from dot push (you can still change them in Brave)");
+        } else if Path::new(BRAVE_RECOMMENDED).exists() {
+            // None saved any more: Brave's own default.
+            self.root(Op::RemoveFile {
+                path: BRAVE_RECOMMENDED.into(),
+            })?;
+        }
+        self.line("settings: /etc/brave/policies/ (see them at brave://policy)");
+        Ok(())
+    }
+
+    fn install_vscode(&self) -> Result<(), String> {
+        // Microsoft's update source: the same file VS Code writes and keeps up to date when
+        // this question is answered "yes".
+        self.root(Op::Debconf {
+            answer: DebconfAnswer::VscodeRepo,
+        })?;
+        self.add_source(
+            "vscode.sources",
+            "microsoft.gpg",
+            "https://packages.microsoft.com/keys/microsoft.asc",
+            "BC528686B50D79E339D3721CEB3E94ADBE1229CF",
+            &format!("Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: {APT_KEYS}/microsoft.gpg"),
+        )?;
+        self.install_later(&["code"]);
+        Ok(())
+    }
+
+    fn install_claude(&self) -> Result<(), String> {
+        self.add_source(
+            "claude-desktop.list",
+            "claude-desktop-archive-keyring.asc",
+            "https://downloads.claude.ai/claude-desktop/key.asc",
+            ANTHROPIC_KEY,
+            &format!("deb [arch=amd64,arm64 signed-by={APT_KEYS}/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main"),
+        )?;
+        self.install_later(&["claude-desktop"]);
+        Ok(())
+    }
+
+    fn install_chatgpt(&self) -> Result<(), String> {
+        // OpenAI ships its signing key inside the app's package, not at a download address,
+        // so a copy is kept in setup/keys/chatgpt.asc (it's public), pinned to this fingerprint.
+        let key = self.setup().join("keys/chatgpt.asc");
+        self.add_source(
+            "chatgpt.sources",
+            "chatgpt-archive-keyring.gpg",
+            &key.to_string_lossy(),
+            "3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4",
+            &format!("X-Repolib-Name: ChatGPT\nTypes: deb\nURIs: https://persistent.oaistatic.com/codex-app-prod/linux/deb\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: {APT_KEYS}/chatgpt-archive-keyring.gpg"),
+        )?;
+        self.install_later(&["chatgpt"]);
+        Ok(())
+    }
+
+    fn install_claude_code(&self) -> Result<(), String> {
+        // The `claude` command, from Anthropic's own update source, signed with the same key.
+        self.add_source(
+            "claude-code.list",
+            "claude-code.asc",
+            "https://downloads.claude.ai/keys/claude-code.asc",
+            ANTHROPIC_KEY,
+            &format!("deb [arch=amd64,arm64 signed-by={APT_KEYS}/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main"),
+        )?;
+        self.install_later(&["claude-code"]);
+        Ok(())
+    }
+
+    fn install_protonvpn(&self) -> Result<(), String> {
+        // Proton's setup package adds Proton's update source. Checked link by link: Proton's
+        // package list is signed with its key, it gives the checksum of the package index,
+        // and the index gives the setup package's checksum.
+        let base = "https://repo.protonvpn.com/debian";
+        let index = "main/binary-all/Packages";
+        self.signed_source(
+            "protonvpn",
+            &format!("{base}/public_key.asc"),
+            "84B0D3492C76C9C6F5873C18EDA3E22630349F1C",
+            base,
+            "stable",
+        )?;
+        let release = std::fs::read_to_string(self.tmp.join("protonvpn.Release"))
+            .map_err(|e| e.to_string())?;
+        let sum = sha256_in_release(&release, index)
+            .ok_or("Proton's package list doesn't list its index")?;
+        let packages = self.tmp.join("protonvpn.Packages");
+        fonts::fetch_checked(
+            self.ctx,
+            &format!("{base}/dists/stable/{index}"),
+            &sum,
+            &packages,
+            "Downloading Proton's package index",
+        )?;
+        let text = std::fs::read_to_string(&packages).map_err(|e| e.to_string())?;
+        let (path, sha) = package_in(&text, "protonvpn-stable-release")
+            .ok_or("couldn't find Proton's setup package")?;
+        let deb = self.tmp.join("protonvpn-release.deb");
+        fonts::fetch_checked(
+            self.ctx,
+            &format!("{base}/{path}"),
+            &sha,
+            &deb,
+            "Downloading Proton's setup package",
+        )?;
+        self.line("setup package matches Proton's signed package list");
+        let bytes = std::fs::read(&deb).map_err(|e| e.to_string())?;
+        // Now, not with the others: it adds Proton's source.
+        self.root(Op::InstallDeb {
+            name: "protonvpn-release.deb".into(),
+            hex: to_hex(&bytes),
+        })?;
+        self.install_later(&["proton-vpn-gnome-desktop"]);
+        Ok(())
+    }
+
+    fn install_obs(&self) -> Result<(), String> {
+        self.root(Op::AddObsPpa {})?; // refreshed with the rest
+        self.install_later(&["obs-studio"]);
+        Ok(())
+    }
+
+    fn install_onlyoffice(&self) -> Result<(), String> {
+        // ONLYOFFICE's update source, signed with this key (the same as on Ubuntu's keyserver).
+        self.add_source(
+            "onlyoffice.list",
+            "onlyoffice.gpg",
+            "https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE",
+            "E09CA29F6E178040EF22B4098320CA65CB2DE8E5",
+            &format!("deb [signed-by={APT_KEYS}/onlyoffice.gpg] https://download.onlyoffice.com/repo/debian squeeze main"),
+        )?;
+        self.install_later(&["onlyoffice-desktopeditors"]);
+        Ok(())
+    }
+
+    fn install_ubuntu_apps(&self) -> Result<(), String> {
+        let wanted = self.ubuntu_apps();
+        let missing: Vec<&String> = wanted.iter().filter(|p| !installed(p)).collect();
+        if missing.is_empty() {
+            if self.ctx.dry_run {
+                self.line(format!("would install (if missing): {} ", wanted.join(" ")));
+            }
+            return Ok(());
+        }
+        let names: Vec<&str> = missing.iter().map(|p| p.as_str()).collect();
+        self.line(format!("installing: {}", names.join(" ")));
+        // The codecs bring Microsoft's fonts, whose installer stops on a licence screen:
+        // answer it here (from the checklist, or asked now).
+        if names.contains(&"ubuntu-restricted-extras") {
+            let accept = self.licence.get().unwrap_or_else(|| {
+                self.ctx.ui.ask(Question::YesNo {
+                    text: "Accept the Microsoft fonts licence (needed for the codecs)?".into(),
+                    default: true,
+                }) == Answer::Yes
+            });
+            if accept {
+                self.root(Op::Debconf {
+                    answer: DebconfAnswer::MsFontsEula,
+                })?;
+            }
+        }
+        self.install_later(&names);
+        for p in &names {
+            added::mark(self.ctx, &format!("pkg:{p}")); // for dot uninstall
+        }
+        Ok(())
+    }
+
+    fn setup_login_screen(&self) -> Result<(), String> {
+        // Someone else's profile for the login screen stays as it is (only ours is replaced).
+        if let Ok(profile) = std::fs::read_to_string(GDM_PROFILE)
+            && !profile.starts_with("# Written by ~/dotfiles")
+        {
+            return Err(format!(
+                "{GDM_PROFILE} exists and isn't from the dotfiles; leaving the login screen alone"
+            ));
+        }
+        let bg = std::fs::read(self.setup().join("wallpaper/login-blurred.jpg"))
+            .map_err(|e| e.to_string())?;
+        self.put(LOGIN_BG, 0o644, &bg)?;
+        self.put(GDM_PROFILE, 0o644, self.login_profile().as_bytes())?;
+        self.put(GDM_SETTINGS, 0o644, self.login_settings().as_bytes())?;
+        self.root(Op::DconfUpdate {})?;
+        self.line("shows from the next login screen (log out, or restart)");
+        Ok(())
+    }
+
+    fn install_nvidia_driver(&self) -> Result<(), String> {
+        // Ubuntu picks the right driver for the card (works with Secure Boot).
+        self.root(Op::UbuntuDriversInstall {})?;
+        self.line("restart the computer to start using the NVIDIA driver");
+        Ok(())
+    }
+
+    fn setup_steam_nvidia(&self) -> Result<(), String> {
+        // 1. Many games need the 32-bit NVIDIA library that matches the driver.
+        let Some(major) = nvidia_major() else {
+            self.line("skipped: the NVIDIA driver isn't installed yet (install it first, then run this again)");
+            return Ok(());
+        };
+        let lib = format!("libnvidia-gl-{major}:i386");
+        if !installed(&lib) {
+            self.apt(AptAction::Install, &[&lib])?;
+        }
+        // 2. A copy of Steam's shortcut that asks for the NVIDIA card, so games run on it.
+        // Ubuntu's steam-installer names its shortcut "Install Steam" even once Steam is
+        // installed, so the copy is renamed "Steam".
+        let shortcut = self.steam_shortcut();
+        let text = std::fs::read_to_string(&shortcut).unwrap_or_default();
+        let on_nvidia = text.lines().any(|l| l == "PrefersNonDefaultGPU=true");
+        if on_nvidia && !text.lines().any(|l| l == "Name=Install Steam") {
+            return Ok(());
+        }
+        if self.ctx.dry_run {
+            self.line(format!(
+                "would make Steam's shortcut use the NVIDIA card and name it Steam: {}",
+                shortcut.display()
+            ));
+            return Ok(());
+        }
+        let base = if on_nvidia {
+            text
+        } else {
+            let ubuntu = std::fs::read_to_string("/usr/share/applications/steam.desktop")
+                .map_err(|e| e.to_string())?;
+            let mut out = String::new();
+            for l in ubuntu.lines() {
+                out += l;
+                out += "\n";
+                if l == "[Desktop Entry]" {
+                    out += "PrefersNonDefaultGPU=true\n";
+                }
+            }
+            out
+        };
+        let fixed = base
+            .lines()
+            .map(|l| {
+                if l == "Name=Install Steam" {
+                    "Name=Steam"
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::create_dir_all(shortcut.parent().expect("a folder")).map_err(|e| e.to_string())?;
+        std::fs::write(&shortcut, fixed).map_err(|e| e.to_string())?;
+        self.line("Steam now starts on the NVIDIA card (quit Steam fully first if it's open)");
+        Ok(())
+    }
+
+    fn setup_firewall(&self) -> Result<(), String> {
+        if !installed("ufw") {
+            self.apt(AptAction::Install, &["ufw"])?;
+        }
+        self.root(Op::Ufw {
+            rule: UfwRule::DenyIncoming,
+        })?;
+        self.root(Op::Ufw {
+            rule: UfwRule::AllowOutgoing,
+        })?;
+        // qBittorrent shares faster when other people can connect to it: open its port.
+        let conf = std::fs::read_to_string(
+            self.ctx
+                .paths
+                .home
+                .join(".config/qBittorrent/qBittorrent.conf"),
+        )
+        .unwrap_or_default();
+        if let Some(port) = conf
+            .lines()
+            .find_map(|l| l.strip_prefix("Session\\Port="))
+            .and_then(|p| p.trim().parse::<u16>().ok())
+            .filter(|p| *p > 0)
+        {
+            self.root(Op::Ufw {
+                rule: UfwRule::AllowPort { port },
+            })?;
+            self.ctx
+                .note(format!("port {port} left open for qBittorrent"));
+        }
+        self.root(Op::Ufw {
+            rule: UfwRule::Enable,
+        })?;
+        added::mark(self.ctx, "firewall"); // it was off: dot uninstall may switch it off
+        self.ctx.note("on; see the rules: sudo ufw status verbose");
+        Ok(())
+    }
+
+    fn remove_snap_firefox(&self) -> Result<(), String> {
+        // Only when the Flatpak Firefox is there, so you're never left without one (on a new
+        // computer it may still be installing in the background).
+        while crate::install::flatpaks_installing() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        if !self
+            .ctx
+            .run_quiet_ok(cmd("flatpak", &["info", "org.mozilla.firefox"]))
+        {
+            self.line("skipped: the Flatpak Firefox isn't installed (run dot install first), so the Snap one stays");
+            return Ok(());
+        }
+        if self.snap_firefox() {
+            self.root(Op::RemoveSnapFirefox {})?;
+            added::mark(self.ctx, "snapfirefox"); // removed, not added: dot uninstall may put it back
+        }
+        // Ubuntu's "firefox" package only exists to install the Snap; an update to it would
+        // bring the Snap back, so it goes too. Nothing else depends on it.
+        if installed("firefox") {
+            self.apt(AptAction::Remove, &["firefox"])?;
+        }
+        Ok(())
+    }
+
+    fn install_steam(&self) -> Result<(), String> {
+        // Ubuntu's own Steam package (from "multiverse"). Steam needs 32-bit support.
+        let foreign = self
+            .ctx
+            .output_of(cmd("dpkg", &["--print-foreign-architectures"]))
+            .unwrap_or_default();
+        if !foreign.lines().any(|l| l == "i386") {
+            self.root(Op::AddI386 {})?;
+        }
+        self.install_later(&["steam-installer"]);
+        Ok(())
+    }
+
+    // --- The apps' packages, all at once ----------------------------------------------------
+
+    /// After the last app: one apt run installs every queued package (one refresh of the
+    /// package lists, the downloads all at once, dpkg's follow-up jobs once). If that fails,
+    /// one app at a time, to find which.
+    fn install_queued(&self, entries: &[Entry]) -> Result<(), String> {
+        let queue = self.queue.borrow().clone();
+        if queue.is_empty() {
+            self.line("nothing to install");
+            return Ok(());
+        }
+        let names: Vec<&str> = queue.iter().map(|(i, _)| short(entries[*i].name)).collect();
+        self.line(names.join(", "));
+        self.apt(AptAction::Update, &[])?;
+        let all: Vec<&str> = queue
+            .iter()
+            .flat_map(|(_, p)| p.iter().map(String::as_str))
+            .collect();
+        if !self.ctx.dry_run {
+            self.line(format!(
+                "Installing {} apps ({} packages)…",
+                names.len(),
+                all.len()
+            ));
+        }
+        if self.apt(AptAction::Install, &all).is_ok() {
+            return Ok(());
+        }
+        self.ctx
+            .warn("installing them together failed: now one app at a time, to find which");
+        let mut failed = Vec::new();
+        for (i, packages) in &queue {
+            let p: Vec<&str> = packages.iter().map(String::as_str).collect();
+            if self.apt(AptAction::Install, &p).is_err() {
+                failed.push(short(entries[*i].name));
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("couldn't install: {}", failed.join(", ")))
+        }
+    }
+
+    pub fn queued(&self) -> Vec<usize> {
+        self.queue.borrow().iter().map(|(i, _)| *i).collect()
+    }
+}
+
+fn done_if(done: bool) -> Status {
+    if done { Status::Done } else { Status::Todo }
+}
+
+/// The update source's URI and suite, from its file's text (a deb line, or deb822 fields).
+pub fn repo_and_suite(source: &str) -> Option<(String, String)> {
+    let mut uri = None;
+    let mut suite = None;
+    for l in source.lines() {
+        if let Some(u) = l.strip_prefix("URIs:") {
+            uri = Some(u.trim().to_owned());
+        } else if let Some(s) = l.strip_prefix("Suites:") {
+            suite = Some(s.trim().to_owned());
+        } else if l.starts_with("deb ") {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            if let Some(i) = words
+                .iter()
+                .position(|w| w.starts_with("http://") || w.starts_with("https://"))
+            {
+                uri = Some(words[i].to_owned());
+                suite = words.get(i + 1).map(|s| s.to_string());
+            }
+        }
+    }
+    Some((uri?, suite?))
+}
+
+/// A file's SHA-256 in an apt Release file's SHA256 list.
+pub fn sha256_in_release(release: &str, file: &str) -> Option<String> {
+    let mut in_list = false;
+    for l in release.lines() {
+        if l.starts_with("SHA256:") {
+            in_list = true;
+            continue;
+        }
+        if !l.starts_with(' ') {
+            in_list = false;
+        }
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if in_list && w.len() == 3 && w[2] == file {
+            return Some(w[0].to_owned());
+        }
+    }
+    None
+}
+
+/// A package's file path and SHA-256 in an apt package index.
+pub fn package_in(index: &str, package: &str) -> Option<(String, String)> {
+    let (mut this, mut path, mut sha) = (false, None, None);
+    for l in index.lines() {
+        if let Some(p) = l.strip_prefix("Package: ") {
+            this = p.trim() == package;
+        } else if this && let Some(f) = l.strip_prefix("Filename: ") {
+            path = Some(f.trim().to_owned());
+        } else if this && let Some(s) = l.strip_prefix("SHA256: ") {
+            sha = Some(s.trim().to_owned());
+        }
+    }
+    Some((path?, sha?))
+}
+
+/// Downloads a file (in dry runs too: it checks the link still works).
+fn fetch(url: &str, to: &Path) -> Result<(), String> {
+    let ok = Command::new("curl")
+        .args(["-fsSL", "--retry", "3", "-o"])
+        .arg(to)
+        .arg(url)
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("couldn't download {url}"))
+    }
+}
+
+/// Is this apt package installed? A pattern with * ("nvidia-driver-*") means any package it
+/// matches; name:arch (libnvidia-gl-595:i386) works too.
+pub fn installed(pattern: &str) -> bool {
+    let out = Command::new("dpkg-query")
+        .args(["-W", "-f=${Status}\t${Package}\t${Architecture}\n"])
+        .stderr(Stdio::null())
+        .output();
+    let Ok(out) = out else { return false };
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        f.len() == 3
+            && f[0].contains("install ok installed")
+            && (glob(pattern, f[1]) || glob(pattern, &format!("{}:{}", f[1], f[2])))
+    })
+}
+
+/// Does `name` match `pattern`, where * stands for anything?
+pub fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((start, rest)) => {
+            let Some(after) = name.strip_prefix(start) else {
+                return false;
+            };
+            if rest.is_empty() {
+                return true;
+            }
+            (0..=after.len()).any(|i| after.is_char_boundary(i) && glob(rest, &after[i..]))
+        }
+    }
+}
+
+/// Does this computer have an NVIDIA graphics card?
+pub fn has_nvidia() -> bool {
+    Command::new("lspci")
+        .output()
+        .is_ok_and(|o| has_nvidia_in(&String::from_utf8_lossy(&o.stdout)))
+}
+
+pub fn has_nvidia_in(lspci: &str) -> bool {
+    lspci.lines().any(|l| {
+        let l = l.to_lowercase();
+        l.find("nvidia")
+            .is_some_and(|n| ["vga", "3d", "display"].iter().any(|k| l[..n].contains(k)))
+    })
+}
+
+/// The NVIDIA driver's version number (595, …): the running driver's, or the installed
+/// package's.
+fn nvidia_major() -> Option<String> {
+    let running = Command::new("nvidia-smi")
+        .args(["--query-gpu=driver_version", "--format=csv,noheader"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| {
+            let v = String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()?
+                .split('.')
+                .next()?
+                .trim()
+                .to_owned();
+            // When the driver isn't running, nvidia-smi prints its error as output: only a
+            // number counts.
+            (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit())).then_some(v)
+        });
+    running.or_else(|| {
+        let out = Command::new("dpkg-query")
+            .args(["-W", "-f=${Package} ${Status}\n", "nvidia-driver-*"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| l.contains("install ok installed"))
+            .find_map(|l| {
+                let digits: String = l
+                    .split_whitespace()
+                    .next()?
+                    .chars()
+                    .skip_while(|c| !c.is_ascii_digit())
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                (!digits.is_empty()).then_some(digits)
+            })
+    })
+}
+
+fn user_name() -> String {
+    Command::new("id")
+        .arg("-un")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Is a program there? (For the checks the run needs before anything: curl, gpg, …)
+pub fn missing_tools() -> Vec<&'static str> {
+    ["curl", "gpg", "gpgv", "sha256sum"]
+        .into_iter()
+        .filter(|t| !have(t))
+        .collect()
+}
+
+impl Apps<'_> {
+    /// Runs one entry's step: returns how it ended.
+    pub fn run_entry(&self, i: usize, e: &Entry) -> Outcome {
+        self.current.set(i);
+        match (e.install)(self) {
+            Ok(()) => Outcome::Done,
+            Err(why) => {
+                self.ctx.warn(&why);
+                Outcome::Failed(why)
+            }
+        }
+    }
+
+    pub fn check(&self, e: &Entry) -> (Status, Vec<String>) {
+        match e.check {
+            Check::Package(p) => (done_if(installed(p)), vec![]),
+            Check::By(f) => f(self),
+        }
+    }
+
+    pub fn run_queued(&self, entries: &[Entry]) -> Outcome {
+        match self.install_queued(entries) {
+            Ok(()) => {
+                // The apps from their makers installed now go in the record for dot uninstall.
+                for i in self.queued() {
+                    let e = &entries[i];
+                    if e.choice.starts_with("app:") && self.check(e).0 == Status::Done {
+                        added::mark(self.ctx, e.choice);
+                    }
+                }
+                Outcome::Done
+            }
+            Err(why) => {
+                self.ctx.warn(&why);
+                Outcome::Failed(why)
+            }
+        }
+    }
+
+    pub fn event(&self, e: Event) {
+        self.ctx.ui.event(e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs() {
+        assert!(glob("nvidia-driver-*", "nvidia-driver-595"));
+        assert!(glob("libnvidia-gl-*", "libnvidia-gl-595:i386"));
+        assert!(!glob("nvidia-driver-*", "nvidia-settings"));
+        assert!(glob("code", "code") && !glob("code", "codex"));
+        assert!(glob("a*c*e", "abcde"));
+    }
+
+    #[test]
+    fn nvidia_cards_in_lspci() {
+        assert!(has_nvidia_in(
+            "01:00.0 VGA compatible controller: NVIDIA Corporation GB206M"
+        ));
+        assert!(has_nvidia_in("02:00.0 3D controller: NVIDIA Corporation"));
+        assert!(!has_nvidia_in(
+            "00:1f.3 Audio device: NVIDIA High Definition Audio"
+        ));
+        assert!(!has_nvidia_in("65:00.0 VGA compatible controller: AMD"));
+    }
+
+    #[test]
+    fn sources_name_their_repo_and_suite() {
+        assert_eq!(
+            repo_and_suite(
+                "deb [arch=amd64 signed-by=/k.asc] https://downloads.claude.ai/x/apt/stable stable main"
+            ),
+            Some((
+                "https://downloads.claude.ai/x/apt/stable".into(),
+                "stable".into()
+            ))
+        );
+        assert_eq!(
+            repo_and_suite(
+                "Types: deb\nURIs: https://packages.microsoft.com/repos/code\nSuites: stable\nComponents: main"
+            ),
+            Some((
+                "https://packages.microsoft.com/repos/code".into(),
+                "stable".into()
+            ))
+        );
+        assert_eq!(repo_and_suite("nothing"), None);
+    }
+
+    #[test]
+    fn checksums_from_release_and_package_index() {
+        let release = "Origin: x\nMD5Sum:\n aaa 10 main/binary-all/Packages\nSHA256:\n bbb 10 main/binary-all/Packages.gz\n ccc 20 main/binary-all/Packages\nAcquire-By-Hash: no\n";
+        assert_eq!(
+            sha256_in_release(release, "main/binary-all/Packages").as_deref(),
+            Some("ccc")
+        );
+        assert_eq!(sha256_in_release(release, "other"), None);
+        let index = "Package: other\nFilename: pool/o.deb\nSHA256: 111\n\nPackage: protonvpn-stable-release\nFilename: pool/p.deb\nSHA256: 222\n";
+        assert_eq!(
+            package_in(index, "protonvpn-stable-release"),
+            Some(("pool/p.deb".into(), "222".into()))
+        );
+        assert_eq!(package_in(index, "missing"), None);
+    }
+
+    #[test]
+    fn short_names() {
+        assert_eq!(short("Claude Code (the claude command)"), "Claude Code");
+        assert_eq!(short("Steam"), "Steam");
+    }
+}
+
+// --- The run -------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Yes to everything: no checklist.
+    pub yes: bool,
+    /// Only say what it would do (downloads are still made and checked).
+    pub dry_run: bool,
+}
+
+const TOGETHER: &str = "Install: the apps above, together";
+
+/// Was this entry picked on the website? ("pkg:*": any Ubuntu app.)
+fn entry_chosen(choices: &crate::choices::Choices, choice: &str) -> bool {
+    match choice.strip_suffix('*') {
+        Some(prefix) => choices.chosen_any(prefix),
+        None => choices.chosen(choice),
+    }
+}
+
+/// Runs dot apps. The exit code: 0 everything worked (or skipped), 1 a step failed.
+pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: &Options) -> u8 {
+    let choices = crate::choices::Choices::load(&paths.choices_file());
+    let ctx = Ctx {
+        paths,
+        choices: &choices,
+        ui,
+        dry_run: o.dry_run,
+    };
+    let missing = missing_tools();
+    if !missing.is_empty() {
+        let pkgs = missing
+            .iter()
+            .map(|t| if *t == "gpgv" { "gpgv" } else { t })
+            .collect::<Vec<_>>();
+        ui.event(Event::Error(format!(
+            "Needs {} first: sudo apt install {}",
+            missing.join(" and "),
+            pkgs.join(" ")
+        )));
+        return 1;
+    }
+    let mut heading = "Apps and system jobs".to_owned();
+    if o.dry_run {
+        heading += " (dry run: installs nothing)";
+    }
+    ui.event(Event::Header {
+        title: heading,
+        lines: vec![
+            "Apps from their makers' official sources, kept updated by apt:".into(),
+            "Chrome, Brave Origin, VS Code, Claude Desktop, Claude Code, ChatGPT,".into(),
+            "Proton VPN, OBS, ONLYOFFICE, Steam and Ubuntu apps; the NVIDIA driver,".into(),
+            "weekly updates, monthly clean-up, the login screen's look, the".into(),
+            "firewall and no Snap Firefox.".into(),
+            "Needs your password once. Yes to everything also accepts the Microsoft fonts licence."
+                .into(),
+        ],
+    });
+    if o.dry_run {
+        ctx.note("Dry run: downloads are checked, but nothing is installed.");
+    }
+    if !clock_ok(&ctx, root) {
+        return 1;
+    }
+    added::init(&ctx);
+    let Ok(tmp) = tempfile::tempdir() else {
+        ui.event(Event::Error("couldn't make a temporary folder".into()));
+        return 1;
+    };
+    let apps = Apps::new(&ctx, root, tmp.path().into());
+    let entries = entries();
+
+    // What's already done, not needed, or still to do (quietly, before anything runs).
+    let status: Vec<Option<Status>> = entries
+        .iter()
+        .map(|e| entry_chosen(&choices, e.choice).then(|| apps.check(e).0))
+        .collect();
+
+    // One checklist of what's left, all ticked: untick what you don't want.
+    let mut picked: Option<Vec<String>> = None;
+    if o.yes {
+        apps.licence.set(Some(true));
+    } else if !o.dry_run {
+        let mut items = Vec::new();
+        let mut done = Vec::new();
+        for (i, e) in entries.iter().enumerate() {
+            match status[i] {
+                Some(Status::Todo) => {
+                    let label = if e.verb == "Install" {
+                        e.name.to_owned()
+                    } else {
+                        format!("{} {}", e.verb, e.name)
+                    };
+                    items.push((i.to_string(), label));
+                    if e.choice == "pkg:*" && !installed("ubuntu-restricted-extras") {
+                        items.push((
+                            "licence".into(),
+                            "Accept the Microsoft fonts licence (needed for the codecs)".into(),
+                        ));
+                    }
+                }
+                Some(Status::Done) => done.push(short(e.name).to_owned()),
+                _ => {}
+            }
+        }
+        if !items.is_empty() {
+            let offered_licence = items.iter().any(|(id, _)| id == "licence");
+            match ui.ask(Question::Checklist {
+                title: "Choose what to set up".into(),
+                items,
+                done,
+            }) {
+                Answer::Picked(ids) => {
+                    if offered_licence {
+                        apps.licence.set(Some(ids.iter().any(|i| i == "licence")));
+                    }
+                    picked = Some(ids);
+                }
+                _ => {
+                    ui.event(Event::Text("Nothing changed.".into()));
+                    return 0;
+                }
+            }
+        }
+    }
+
+    // The apps (app:, pkg:) come first; their packages install together right before the
+    // first entry that isn't one (the NVIDIA driver), which may need them installed.
+    let queue_at = entries
+        .iter()
+        .position(|e| !(e.choice.starts_with("app:") || e.choice.starts_with("pkg:")))
+        .unwrap_or(entries.len());
+    let mut titles: Vec<String> = entries.iter().map(title).collect();
+    titles.insert(queue_at, TOGETHER.into());
+    ui.event(Event::Plan(titles));
+
+    let mut results = Vec::new();
+    let mut step = 0;
+    let mut begin = |label: &str| {
+        ui.event(Event::Begin {
+            id: step.to_string(),
+            label: label.into(),
+        });
+        step += 1;
+        (step - 1, std::time::Instant::now())
+    };
+    let mut end = |(id, t0): (usize, std::time::Instant), label: String, outcome: Outcome| {
+        ui.event(Event::End {
+            id: id.to_string(),
+            outcome: outcome.clone(),
+        });
+        results.push((label, outcome, t0.elapsed().as_secs()));
+    };
+    for (i, e) in entries.iter().enumerate() {
+        if i == queue_at {
+            let b = begin(TOGETHER);
+            end(b, TOGETHER.into(), apps.run_queued(&entries));
+        }
+        let label = title(e);
+        let b = begin(&label);
+        let outcome = match &status[i] {
+            None => Outcome::Skipped("not chosen".into()),
+            Some(at_start) => {
+                let (now, notes) = apps.check(e);
+                for n in notes {
+                    ctx.line(n);
+                }
+                // Only what was to do at the start was in the checklist; one that became
+                // needed since (Steam on the NVIDIA card, once Steam is in) follows from it.
+                let unticked = picked
+                    .as_ref()
+                    .is_some_and(|p| *at_start == Status::Todo && !p.contains(&i.to_string()));
+                match now {
+                    Status::NotNeeded => Outcome::Skipped("not needed".into()),
+                    Status::Done if !o.dry_run => {
+                        ctx.line("already done");
+                        Outcome::Done
+                    }
+                    _ if unticked => Outcome::Skipped("not chosen".into()),
+                    now => {
+                        if now == Status::Done {
+                            ctx.note("already done (checking the download anyway)");
+                        }
+                        let outcome = apps.run_entry(i, e);
+                        // An app from its maker that wasn't here before, for dot uninstall;
+                        // one waiting to install with the others is marked once it is.
+                        if outcome == Outcome::Done
+                            && e.choice.starts_with("app:")
+                            && !apps.queued().contains(&i)
+                        {
+                            added::mark(&ctx, e.choice);
+                        }
+                        outcome
+                    }
+                }
+            }
+        };
+        end(b, label, outcome);
+    }
+    if queue_at == entries.len() {
+        let b = begin(TOGETHER);
+        end(b, TOGETHER.into(), apps.run_queued(&entries));
+    }
+    let failed = results
+        .iter()
+        .any(|(_, o, _)| matches!(o, Outcome::Failed(_)));
+    ui.event(Event::Summary(results));
+    if !o.dry_run {
+        ctx.note("Installed VS Code? Run dot install again to add its extensions.");
+        ctx.note("Installed Steam? Its first start downloads the rest of Steam, then you sign in.");
+    }
+    u8::from(failed)
+}
+
+/// The real time, from GitHub's answer (its Date), in seconds since 1970; None offline.
+fn server_time() -> Option<i64> {
+    let out = Command::new("curl")
+        .args(["-fsSI", "--max-time", "10", "https://github.com"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let head = String::from_utf8_lossy(&out.stdout);
+    let date = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(": ")?;
+        k.eq_ignore_ascii_case("date").then(|| v.trim().to_owned())
+    })?;
+    let parsed = Command::new("date")
+        .args(["-d", &date, "+%s"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&parsed.stdout).trim().parse().ok()
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// How far off the clock is (more than 5 minutes), against GitHub's time.
+fn clock_off(server: i64) -> Option<String> {
+    let now = now_unix();
+    let diff = (now - server).abs();
+    (diff > 300).then(|| {
+        let way = if now < server { "behind" } else { "ahead of" };
+        format!("{}h {}min {way}", diff / 3600, diff % 3600 / 60)
+    })
+}
+
+/// A wrong clock makes installs fail ("Release file … is not valid yet"): offers to fix it.
+/// False if you'd rather stop.
+fn clock_ok(ctx: &Ctx, root: &Root) -> bool {
+    let Some(server) = server_time() else {
+        return true; // offline: can't check, carry on
+    };
+    let Some(off) = clock_off(server) else {
+        return true;
+    };
+    ctx.ui.event(Event::Warn(format!(
+        "This computer's clock is {off} the real time."
+    )));
+    ctx.line("Installs would fail with \"Release file ... is not valid yet\".");
+    if ctx.dry_run {
+        ctx.line("would offer to fix it with the time service (and if that doesn't work, set it from the internet time)");
+        return true;
+    }
+    let ask = |text: &str| {
+        ctx.ui.ask(Question::YesNo {
+            text: text.into(),
+            default: true,
+        }) == Answer::Yes
+    };
+    if ask("Fix the clock now?") {
+        root.run(ctx.ui, Op::ClockSync {});
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if server_time().is_some_and(|s| clock_off(s).is_none()) {
+                ctx.line("clock fixed");
+                return true;
+            }
+        }
+        ctx.line("the time service didn't correct it; setting the clock from the internet time");
+        let latest = server_time().unwrap_or(server);
+        if root.run(ctx.ui, Op::ClockSet { unix: latest }) && clock_off(latest).is_none() {
+            ctx.line("clock fixed");
+            return true;
+        }
+        ctx.line(format!("The clock is still {off}. Check: timedatectl"));
+    }
+    if ask("Continue anyway? Installs will probably fail.") {
+        true
+    } else {
+        ctx.ui
+            .event(Event::Text("Stopped. Nothing was installed.".into()));
+        false
+    }
+}

@@ -281,7 +281,7 @@ fn flatpaks_bg() -> PathBuf {
 }
 
 /// Is fresh-install.sh's background Flatpak install still at it?
-fn flatpaks_installing() -> bool {
+pub fn flatpaks_installing() -> bool {
     let pid =
         std::fs::read_to_string(format!("{}.pid", flatpaks_bg().display())).unwrap_or_default();
     let pid = pid.trim();
