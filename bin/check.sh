@@ -92,7 +92,8 @@ UBUNTU_AUTO_PACKAGES=('language-pack-*' 'hunspell-*' 'hyphen-*' 'mythes-*' wbrit
 # A line "-name" in setup/apt-packages.txt marks one as "on purpose, not for new computers".
 unsaved_apt_packages() {
   local known manual
-  known="$( { printf '%s\n' "${TOOLS[@]}" "${APP_PACKAGES[@]}" "${UBUNTU_AUTO_PACKAGES[@]}"
+  # (dotfiles: the dot app itself, which bootstrap.sh installs from its pinned .deb.)
+  known="$( { printf '%s\n' "${TOOLS[@]}" "${APP_PACKAGES[@]}" "${UBUNTU_AUTO_PACKAGES[@]}" dotfiles
               sed 's/#.*//' "$SETUP/apt-packages.txt" | awk 'NF{sub(/^-/, "", $1); print $1}'; } )"
   manual="$(apt-mark showmanual 2>/dev/null)"
   { cat /var/log/apt/history.log 2>/dev/null; zcat /var/log/apt/history.log.*.gz 2>/dev/null; } | awk '
