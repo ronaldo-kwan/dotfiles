@@ -599,6 +599,26 @@ t "stops a file with an extra key" not key_ok "$T/keyABX.gpg" "$fA" "$fB" 2>/dev
 t "stops a file missing an expected key" not key_ok "$T/keyA.gpg" "$fA" "$fB" 2>/dev/null
 t "stops someone else's key" not key_ok "$T/keyX.gpg" "$fA" 2>/dev/null
 t "stops a file that isn't a key" not key_ok "$ROOT/README.md" "$fA" 2>/dev/null
+# signed_source: an update source's package list, signed by the maker's key, either with the
+# signature inside (InRelease) or beside it (Release and Release.gpg). Local file:// sources.
+load_fn bin/install-apps.sh fetch; load_fn bin/install-apps.sh signed_source
+repo_with() {   # repo_with <name> <signing key> <inline|detached|unsigned>
+  local d="$T/repos/$1/dists/s"; mkdir -p "$d"; echo "Suite: s" > "$d/Release"
+  case "$3" in
+    inline) gpg --batch --yes --quiet --local-user "$2@test.invalid" --clearsign -o "$d/InRelease" "$d/Release"; rm "$d/Release" ;;
+    detached) gpg --batch --yes --quiet --local-user "$2@test.invalid" --detach-sign -o "$d/Release.gpg" "$d/Release" ;;
+  esac
+  echo "file://$T/repos/$1"
+}
+TMP="$T/signed"; mkdir -p "$TMP"
+signed() { signed_source "$1" "$T/keyA.gpg" "$fA" "$2" s >/dev/null 2>&1; }
+t "signed_source: InRelease signed with the maker's key" signed in "$(repo_with in A inline)"
+t "... or Release with its signature in Release.gpg (as Claude Desktop's)" signed det "$(repo_with det A detached)"
+t "... which leaves the signed list for the next steps" same "$(cat "$TMP/det.Release")" "Suite: s"
+t "stops InRelease signed with someone else's key" not signed inx "$(repo_with inx X inline)"
+t "stops Release.gpg from someone else's key" not signed detx "$(repo_with detx X detached)"
+t "stops a Release with no signature at all" not signed none "$(repo_with none A unsigned)"
+t "... and leaves no unsigned list behind" not test -e "$TMP/none.Release"
 gpgconf --kill gpg-agent 2>/dev/null; unset GNUPGHOME   # (its agent would outlive the test)
 
 echo "Saved files put back (install.sh put_file)"

@@ -297,7 +297,10 @@ package_in() {
 # signed_source <name> <key> <fingerprints> <repo URL> <suite>: fetch a maker's key (a URL,
 # or a key file kept in setup/keys/), check it holds exactly the key(s) with those
 # fingerprints (space-separated when there are several), and
-# check the source's package list (InRelease) is signed with one of them. Leaves the key as
+# check the source's package list is signed with one of them: InRelease (the list with its
+# signature inside), or, from a maker that publishes only those, Release with its signature
+# beside it in Release.gpg, which apt accepts too (Claude Desktop's, since December 2026).
+# Leaves the key as
 # $TMP/<name>.key (as given) and $TMP/<name>.gpg (binary; gpg --dearmor passes a key that's
 # already binary through as it is), and only the signed part of the
 # list in $TMP/<name>.Release. Done in dry runs too, so a maker changing its key or its
@@ -308,8 +311,14 @@ signed_source() {
   if [[ "$key" == http* ]]; then fetch "$TMP/$name.key" "$key"; else cp "$key" "$TMP/$name.key"; fi
   key_ok "$TMP/$name.key" "${fprs[@]}" || return 1
   gpg --dearmor < "$TMP/$name.key" > "$TMP/$name.gpg"
-  fetch "$TMP/$name.InRelease" "$repo/dists/$suite/InRelease"
-  if ! gpgv --keyring "$TMP/$name.gpg" --output "$TMP/$name.Release" "$TMP/$name.InRelease" >/dev/null 2>&1; then
+  local dists="$repo/dists/$suite" signed=0
+  if fetch "$TMP/$name.InRelease" "$dists/InRelease" 2>/dev/null; then
+    gpgv --keyring "$TMP/$name.gpg" --output "$TMP/$name.Release" "$TMP/$name.InRelease" >/dev/null 2>&1 && signed=1
+  elif fetch "$TMP/$name.Release" "$dists/Release" && fetch "$TMP/$name.Release.gpg" "$dists/Release.gpg"; then
+    gpgv --keyring "$TMP/$name.gpg" "$TMP/$name.Release.gpg" "$TMP/$name.Release" >/dev/null 2>&1 && signed=1
+  fi
+  if (( ! signed )); then
+    rm -f "$TMP/$name.Release"   # nothing unsigned is left for the next steps to read
     echo "    $repo isn't signed with the expected key. Not installing." >&2
     return 1
   fi
