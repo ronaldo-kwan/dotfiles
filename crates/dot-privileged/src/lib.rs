@@ -10,8 +10,12 @@
 //! written here, and checks every name and path it is given before it does it. That limits
 //! what a bug can do as root. (It doesn't stop a program already running as you: adding an
 //! apt source is as good as root anyway, the same as sudo's few minutes without a password.)
-//! For now the list is only [`Op::Ping`]; the rest come with the commands that need them.
+//! The list is in [`ops`] (with the checks), and [`exec`] does them.
 
+pub mod exec;
+pub mod ops;
+
+pub use ops::{AptAction, DebconfAnswer, Op, UfwRule};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -22,16 +26,6 @@ pub const HELPER_PATH: &str = "/usr/libexec/dotfiles/dot-helper";
 
 /// The longest request line the helper reads (1 MiB: room for a file to install).
 pub const MAX_REQUEST: usize = 1 << 20;
-
-/// One thing the helper can do as root. Every variant is a struct, even one without
-/// fields (`Ping {}`): serde ignores unknown fields on a unit variant, deny_unknown_fields
-/// or not, and the helper must refuse a request with a field it doesn't know.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Op {
-    /// Answers with [`Event::Pong`]: the helper is running, and as which user.
-    Ping {},
-}
 
 /// What the helper sends back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,23 +80,54 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W, uid: u32) -> io:
     }
 }
 
-/// Does one request, sending each event to `emit`; the last one is always final.
+/// Does one request, sending each event to `emit`; the last one is always final. Anything
+/// but a ping is refused unless the helper runs as root, and checked before it's done.
 fn run(op: &Op, uid: u32, emit: &mut dyn FnMut(Event) -> io::Result<()>) -> io::Result<()> {
-    match op {
-        Op::Ping {} => {
-            emit(Event::Pong {
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                uid,
-            })?;
-            emit(Event::Exit { code: 0 })
-        }
+    if let Op::Ping {} = op {
+        emit(Event::Pong {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            uid,
+        })?;
+        return emit(Event::Exit { code: 0 });
     }
+    if uid != 0 {
+        let reason = "the helper isn't running as root".to_owned();
+        return emit(Event::Refused { reason });
+    }
+    if let Err(reason) = op.check() {
+        return emit(Event::Refused { reason });
+    }
+    let mut failed = None;
+    let code = exec::execute(op, &mut |line| {
+        if failed.is_none()
+            && let Err(e) = emit(Event::Output { line })
+        {
+            failed = Some(e);
+        }
+    });
+    if let Some(e) = failed {
+        return Err(e); // the app went away: stop
+    }
+    emit(Event::Exit { code })
 }
 
 fn send<W: Write>(output: &mut W, event: &Event) -> io::Result<()> {
     serde_json::to_writer(&mut *output, event)?;
     output.write_all(b"\n")?;
     output.flush()
+}
+
+/// The user this process runs as (0 for root), from /proc/self/status, so it needs no libc
+/// calls. u32::MAX if that can't be read.
+pub fn effective_uid() -> u32 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            // "Uid:	<real>	<effective>	<saved>	<filesystem>"
+            let line = status.lines().find(|l| l.starts_with("Uid:"))?;
+            line.split_whitespace().nth(2)?.parse().ok()
+        })
+        .unwrap_or(u32::MAX)
 }
 
 /// The app's side: a running helper to send requests to.
@@ -238,6 +263,42 @@ mod tests {
     fn stops_at_a_request_that_is_too_long() {
         let long = format!("{}\n{{\"op\":\"ping\"}}\n", "x".repeat(MAX_REQUEST + 10));
         assert!(refused(&serve_str(&long)));
+    }
+
+    /// Runs the helper's side as `uid`, and returns the events it wrote.
+    fn serve_as(uid: u32, input: &str) -> Vec<Event> {
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, uid).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn not_running_as_root_it_only_answers_ping() {
+        let events = serve_as(1000, r#"{"op":"apt_get","action":"update","packages":[]}"#);
+        assert_eq!(
+            events,
+            [Event::Refused {
+                reason: "the helper isn't running as root".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn as_root_an_op_that_fails_its_checks_is_refused_before_anything_runs() {
+        let events = serve_as(0, r#"{"op":"remove_file","path":"/etc/passwd"}"#);
+        assert!(
+            matches!(&events[..], [Event::Refused { reason }] if reason.contains("/etc/passwd")),
+            "{events:?}"
+        );
+        let events = serve_as(
+            0,
+            r#"{"op":"apt_get","action":"install","packages":["--allow-unauthenticated"]}"#,
+        );
+        assert!(matches!(&events[..], [Event::Refused { .. }]), "{events:?}");
     }
 
     #[test]

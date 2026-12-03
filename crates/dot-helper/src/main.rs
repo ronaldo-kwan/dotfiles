@@ -13,24 +13,15 @@ fn main() -> ExitCode {
         eprintln!("The dot app starts this through pkexec, and sends it requests on stdin.");
         return ExitCode::from(2);
     }
-    match dot_privileged::serve(io::stdin().lock(), io::stdout().lock(), effective_uid()) {
+    match dot_privileged::serve(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        dot_privileged::effective_uid(),
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("dot-helper: {err}");
             ExitCode::FAILURE
         }
     }
-}
-
-/// The user this runs as (0 under pkexec), from /proc/self/status, so it needs no libc
-/// calls. u32::MAX if that can't be read.
-fn effective_uid() -> u32 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            // "Uid:	<real>	<effective>	<saved>	<filesystem>"
-            let line = status.lines().find(|l| l.starts_with("Uid:"))?;
-            line.split_whitespace().nth(2)?.parse().ok()
-        })
-        .unwrap_or(u32::MAX)
 }

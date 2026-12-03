@@ -1,0 +1,639 @@
+//! The things the root helper does, each checked before it's done, and how: a short list of
+//! commands (and file writes) for each, made by [`plan`] without running anything, so the
+//! tests can check exactly what runs as root.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// One thing the helper can do as root. Every variant is a struct, even one without
+/// fields (`Ping {}`): serde ignores unknown fields on a unit variant, deny_unknown_fields
+/// or not, and the helper must refuse a request with a field it doesn't know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// Answers with Pong: the helper is running, and as which user.
+    Ping {},
+    /// apt-get, never stopping to ask: config files you changed are kept, and it waits for
+    /// another update (Ubuntu's automatic ones) to finish first.
+    AptGet {
+        action: AptAction,
+        packages: Vec<String>,
+    },
+    /// Installs a .deb file the app downloaded and checked (Proton's setup package), as
+    /// apt-get install ./<name>.
+    InstallDeb { name: String, hex: String },
+    /// Puts a file (its bytes, as hex) at one of the places in [`allowed_file`], made by and
+    /// for root, mode 644 (755 for the weekly and monthly jobs).
+    InstallFile {
+        path: String,
+        mode: u32,
+        hex: String,
+    },
+    /// Removes one of the files in [`allowed_file`].
+    RemoveFile { path: String },
+    /// Answers one of the questions a package asks while it installs.
+    Debconf { answer: DebconfAnswer },
+    /// Compiles the system's dconf settings (the login screen's look).
+    DconfUpdate {},
+    /// The firewall (ufw).
+    Ufw { rule: UfwRule },
+    /// Removes Ubuntu's Snap Firefox (the Flatpak one is used instead).
+    RemoveSnapFirefox {},
+    /// Ubuntu picks and installs the right NVIDIA driver.
+    UbuntuDriversInstall {},
+    /// 32-bit packages, which Steam needs.
+    AddI386 {},
+    /// OBS Studio's own update source (a PPA).
+    AddObsPpa {},
+    /// Asks the time service to correct the clock now.
+    ClockSync {},
+    /// Sets the clock (seconds since 1970), when the time service didn't correct it.
+    ClockSet { unix: i64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AptAction {
+    Update,
+    Install,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebconfAnswer {
+    /// VS Code's package adds Microsoft's update source itself.
+    VscodeRepo,
+    /// The Microsoft fonts' licence, which the codecs need: accepted.
+    MsFontsEula,
+}
+
+impl DebconfAnswer {
+    pub fn line(self) -> &'static str {
+        match self {
+            DebconfAnswer::VscodeRepo => "code code/add-microsoft-repo boolean true",
+            DebconfAnswer::MsFontsEula => {
+                "ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum UfwRule {
+    DenyIncoming,
+    AllowOutgoing,
+    /// Opens a port (qBittorrent's), with a comment saying whose.
+    AllowPort {
+        port: u16,
+    },
+    Enable,
+}
+
+/// The files the helper may write or remove: these exact ones, and apt's update sources
+/// and keys by name.
+const ALLOWED_FILES: &[&str] = &[
+    "/etc/brave/policies/managed/dotfiles.json",
+    "/etc/brave/policies/recommended/dotfiles.json",
+    "/etc/cron.weekly/system-update",
+    "/etc/cron.monthly/system-cleanup",
+    "/usr/share/backgrounds/dotfiles/login-blurred.jpg",
+    "/etc/dconf/profile/gdm",
+    "/etc/dconf/db/gdm.d/90-dotfiles",
+];
+/// The weekly and monthly jobs are programs (mode 755); every other file is 644.
+const PROGRAMS: &[&str] = &[
+    "/etc/cron.weekly/system-update",
+    "/etc/cron.monthly/system-cleanup",
+];
+
+/// May the helper write or remove this file? One of [`ALLOWED_FILES`], or an update source
+/// in /etc/apt/sources.list.d (.list, .sources) or a key in /usr/share/keyrings (.gpg, .asc),
+/// with a plain name.
+pub fn allowed_file(path: &str) -> bool {
+    if ALLOWED_FILES.contains(&path) {
+        return true;
+    }
+    let in_dir = |dir: &str, ends: &[&str]| {
+        path.strip_prefix(dir)
+            .is_some_and(|name| plain_name(name) && ends.iter().any(|e| name.ends_with(e)))
+    };
+    in_dir("/etc/apt/sources.list.d/", &[".list", ".sources"])
+        || in_dir("/usr/share/keyrings/", &[".gpg", ".asc"])
+}
+
+/// A file name of lowercase letters, digits and . _ -, not starting with a dot (so no
+/// "..", no folders).
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+}
+
+/// A Debian package name (and an architecture: libnvidia-gl-595:i386), never an option.
+pub fn package_name(name: &str) -> bool {
+    let (pkg, arch) = match name.split_once(':') {
+        Some((p, a)) => (p, Some(a)),
+        None => (name, None),
+    };
+    let mut chars = pkg.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && pkg.len() >= 2
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c))
+        && arch.is_none_or(|a| {
+            !a.is_empty()
+                && a.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+impl Op {
+    /// Is it something the helper does, with names and paths it accepts? Err says why not.
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Op::AptGet { action, packages } => {
+                if *action == AptAction::Update {
+                    return if packages.is_empty() {
+                        Ok(())
+                    } else {
+                        Err("apt-get update takes no packages".into())
+                    };
+                }
+                if packages.is_empty() || packages.len() > 300 {
+                    return Err("apt-get needs between 1 and 300 packages".into());
+                }
+                match packages.iter().find(|p| !package_name(p)) {
+                    Some(bad) => Err(format!("not a package name: {bad:?}")),
+                    None => Ok(()),
+                }
+            }
+            Op::InstallDeb { name, hex } => {
+                if !(plain_name(name) && name.ends_with(".deb")) {
+                    return Err(format!("not a .deb file name: {name:?}"));
+                }
+                from_hex(hex).map(|_| ())
+            }
+            Op::InstallFile { path, mode, hex } => {
+                if !allowed_file(path) {
+                    return Err(format!("not a file the helper may write: {path}"));
+                }
+                let want = if PROGRAMS.contains(&path.as_str()) {
+                    0o755
+                } else {
+                    0o644
+                };
+                if *mode != want {
+                    return Err(format!("{path} must be mode {want:o}, not {mode:o}"));
+                }
+                from_hex(hex).map(|_| ())
+            }
+            Op::RemoveFile { path } => {
+                if allowed_file(path) {
+                    Ok(())
+                } else {
+                    Err(format!("not a file the helper may remove: {path}"))
+                }
+            }
+            Op::Ufw {
+                rule: UfwRule::AllowPort { port: 0 },
+            } => Err("port 0 isn't a port".into()),
+            // 2020 to 2100: a clock set outside that is surely a mistake.
+            Op::ClockSet { unix } if !(1_577_836_800..4_102_444_800).contains(unix) => {
+                Err(format!("not a time to set the clock to: {unix}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The command as you'd type it with sudo, for dry runs ("would run: sudo apt-get …").
+    pub fn shown(&self) -> String {
+        let apt = "sudo apt-get";
+        match self {
+            Op::Ping {} => "ping".into(),
+            Op::AptGet {
+                action: AptAction::Update,
+                ..
+            } => format!("{apt} update"),
+            Op::AptGet { action, packages } => {
+                let verb = if *action == AptAction::Install {
+                    "install"
+                } else {
+                    "remove"
+                };
+                format!("{apt} {verb} -y {}", packages.join(" "))
+            }
+            Op::InstallDeb { name, .. } => format!("{apt} install -y ./{name}"),
+            Op::InstallFile { path, mode, .. } => format!("sudo install -D -m {mode:o} {path}"),
+            Op::RemoveFile { path } => format!("sudo rm -f {path}"),
+            Op::Debconf { answer } => format!("sudo debconf-set-selections ({})", answer.line()),
+            Op::DconfUpdate {} => "sudo dconf update".into(),
+            Op::Ufw { rule } => format!("sudo ufw {}", ufw_args(*rule).join(" ")),
+            Op::RemoveSnapFirefox {} => "sudo snap remove firefox".into(),
+            Op::UbuntuDriversInstall {} => "sudo ubuntu-drivers install".into(),
+            Op::AddI386 {} => "sudo dpkg --add-architecture i386".into(),
+            Op::AddObsPpa {} => format!("sudo add-apt-repository {}", OBS_PPA.join(" ")),
+            Op::ClockSync {} => "sudo chronyc -a makestep".into(),
+            Op::ClockSet { unix } => format!("sudo date -s @{unix}"),
+        }
+    }
+}
+
+const OBS_PPA: &[&str] = &["-y", "-n", "ppa:obsproject/obs-studio"];
+
+fn ufw_args(rule: UfwRule) -> Vec<String> {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+    match rule {
+        UfwRule::DenyIncoming => s(&["default", "deny", "incoming"]),
+        UfwRule::AllowOutgoing => s(&["default", "allow", "outgoing"]),
+        UfwRule::AllowPort { port } => vec![
+            "allow".into(),
+            port.to_string(),
+            "comment".into(),
+            "qBittorrent".into(),
+        ],
+        UfwRule::Enable => s(&["--force", "enable"]),
+    }
+}
+
+/// One thing the helper does for an op.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Waits while another program uses apt (up to 15 minutes).
+    WaitForApt,
+    /// Runs a program (from the system's own folders), with these settings and input.
+    Run {
+        program: &'static str,
+        args: Vec<String>,
+        env: Vec<(&'static str, &'static str)>,
+        input: Option<String>,
+    },
+    /// Writes a file, made with its folders by root, then given its mode.
+    Write {
+        path: PathBuf,
+        mode: u32,
+        bytes: Vec<u8>,
+    },
+    /// Removes a file, if it's there.
+    Remove { path: PathBuf },
+    /// Waits a few seconds (for the clock service).
+    Sleep { secs: u64 },
+}
+
+/// The settings apt runs with: never asks, keeps config files you changed, and waits up to
+/// 5 minutes if something else starts using apt in between.
+const APT_OPTIONS: &[&str] = &[
+    "-o",
+    "DPkg::Lock::Timeout=300",
+    "-o",
+    "Dpkg::Options::=--force-confdef",
+    "-o",
+    "Dpkg::Options::=--force-confold",
+];
+
+fn run(program: &'static str, args: &[&str]) -> Action {
+    Action::Run {
+        program,
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env: Vec::new(),
+        input: None,
+    }
+}
+
+fn apt(args: Vec<String>) -> Vec<Action> {
+    let mut all: Vec<String> = APT_OPTIONS.iter().map(|o| o.to_string()).collect();
+    all.extend(args);
+    vec![
+        Action::WaitForApt,
+        Action::Run {
+            program: "apt-get",
+            args: all,
+            env: vec![("DEBIAN_FRONTEND", "noninteractive")],
+            input: None,
+        },
+    ]
+}
+
+/// What the helper does for a (checked) op, in order. `scratch`: a folder of the helper's
+/// own, for a .deb to install. `has_chrony`: whether the clock is kept by chrony (Ubuntu
+/// 25.10 and later), else systemd-timesyncd.
+pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, String> {
+    op.check()?;
+    Ok(match op {
+        Op::Ping {} => Vec::new(),
+        Op::AptGet { action, packages } => {
+            let mut args = vec![
+                match action {
+                    AptAction::Update => "update",
+                    AptAction::Install => "install",
+                    AptAction::Remove => "remove",
+                }
+                .to_string(),
+            ];
+            if *action != AptAction::Update {
+                args.push("-y".into());
+                // "--": nothing after it is taken as an option (the names are checked too).
+                args.push("--".into());
+                args.extend(packages.iter().cloned());
+            }
+            apt(args)
+        }
+        Op::InstallDeb { name, hex } => {
+            let path = scratch.join(name);
+            let mut actions = vec![Action::Write {
+                path: path.clone(),
+                mode: 0o644,
+                bytes: from_hex(hex)?,
+            }];
+            actions.extend(apt(vec![
+                "install".into(),
+                "-y".into(),
+                path.to_string_lossy().into_owned(),
+            ]));
+            actions.push(Action::Remove { path });
+            actions
+        }
+        Op::InstallFile { path, mode, hex } => vec![Action::Write {
+            path: path.into(),
+            mode: *mode,
+            bytes: from_hex(hex)?,
+        }],
+        Op::RemoveFile { path } => vec![Action::Remove { path: path.into() }],
+        Op::Debconf { answer } => vec![Action::Run {
+            program: "debconf-set-selections",
+            args: Vec::new(),
+            env: Vec::new(),
+            input: Some(format!("{}\n", answer.line())),
+        }],
+        Op::DconfUpdate {} => vec![run("dconf", &["update"])],
+        Op::Ufw { rule } => vec![Action::Run {
+            program: "ufw",
+            args: ufw_args(*rule),
+            env: Vec::new(),
+            input: None,
+        }],
+        Op::RemoveSnapFirefox {} => vec![run("snap", &["remove", "firefox"])],
+        Op::UbuntuDriversInstall {} => {
+            vec![Action::WaitForApt, run("ubuntu-drivers", &["install"])]
+        }
+        Op::AddI386 {} => vec![run("dpkg", &["--add-architecture", "i386"])],
+        Op::AddObsPpa {} => vec![Action::WaitForApt, run("add-apt-repository", OBS_PPA)],
+        // chrony: "makestep" jumps straight to the right time instead of slowly adjusting.
+        Op::ClockSync {} if has_chrony => vec![
+            run("chronyc", &["-a", "burst", "4/4"]),
+            Action::Sleep { secs: 5 },
+            run("chronyc", &["-a", "makestep"]),
+        ],
+        Op::ClockSync {} => vec![run("systemctl", &["restart", "systemd-timesyncd"])],
+        Op::ClockSet { unix } => vec![run("date", &["-s", &format!("@{unix}")])],
+    })
+}
+
+/// Bytes as hex, for files sent in a request (JSON has no bytes).
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn from_hex(hex: &str) -> Result<Vec<u8>, String> {
+    if !hex.len().is_multiple_of(2) {
+        return Err("hex of odd length".into());
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| "not hex".to_string())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install(packages: &[&str]) -> Op {
+        Op::AptGet {
+            action: AptAction::Install,
+            packages: packages.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn package_names() {
+        for good in [
+            "code",
+            "google-chrome-stable",
+            "libnvidia-gl-595:i386",
+            "g++",
+            "fonts-roboto",
+            "7zip",
+        ] {
+            assert!(package_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "a",
+            "-o",
+            "--allow-unauthenticated",
+            "Code",
+            "x y",
+            "a;b",
+            "../x",
+            "x:",
+            "x:I386",
+            "x/y",
+            "nvidia-*",
+        ] {
+            assert!(!package_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_these_files() {
+        for good in [
+            "/etc/apt/sources.list.d/vscode.sources",
+            "/etc/apt/sources.list.d/claude-desktop.list",
+            "/usr/share/keyrings/microsoft.gpg",
+            "/usr/share/keyrings/claude-code.asc",
+            "/etc/cron.weekly/system-update",
+            "/etc/dconf/db/gdm.d/90-dotfiles",
+        ] {
+            assert!(allowed_file(good), "{good}");
+        }
+        for bad in [
+            "/etc/passwd",
+            "/etc/sudoers.d/x.list",
+            "/etc/apt/sources.list.d/../../sudoers.list",
+            "/etc/apt/sources.list.d/sub/x.list",
+            "/etc/apt/sources.list.d/.hidden.list",
+            "/etc/apt/sources.list.d/x.conf",
+            "/usr/share/keyrings/x.list",
+            "/etc/apt/sources.list",
+            "/etc/cron.weekly/other",
+            "etc/cron.weekly/system-update",
+        ] {
+            assert!(!allowed_file(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn checks_refuse_what_isnt_allowed() {
+        assert!(install(&["code", "vlc"]).check().is_ok());
+        assert!(install(&[]).check().is_err());
+        assert!(
+            install(&["code", "-o", "APT::Get::AllowUnauthenticated=1"])
+                .check()
+                .is_err()
+        );
+        let update_with = Op::AptGet {
+            action: AptAction::Update,
+            packages: vec!["x1".into()],
+        };
+        assert!(update_with.check().is_err());
+        let file = |path: &str, mode: u32| Op::InstallFile {
+            path: path.into(),
+            mode,
+            hex: to_hex(b"x"),
+        };
+        assert!(
+            file("/etc/cron.weekly/system-update", 0o755)
+                .check()
+                .is_ok()
+        );
+        assert!(
+            file("/etc/cron.weekly/system-update", 0o644)
+                .check()
+                .is_err()
+        );
+        assert!(file("/usr/share/keyrings/k.gpg", 0o755).check().is_err());
+        assert!(file("/usr/share/keyrings/k.gpg", 0o4755).check().is_err());
+        assert!(file("/etc/shadow", 0o644).check().is_err());
+        let bad_hex = Op::InstallFile {
+            path: "/usr/share/keyrings/k.gpg".into(),
+            mode: 0o644,
+            hex: "zz".into(),
+        };
+        assert!(bad_hex.check().is_err());
+        let deb = |name: &str| Op::InstallDeb {
+            name: name.into(),
+            hex: to_hex(b"!<arch>"),
+        };
+        assert!(deb("protonvpn-stable-release.deb").check().is_ok());
+        assert!(deb("../x.deb").check().is_err());
+        assert!(deb("x.sh").check().is_err());
+        assert!(
+            Op::Ufw {
+                rule: UfwRule::AllowPort { port: 0 }
+            }
+            .check()
+            .is_err()
+        );
+        assert!(Op::ClockSet { unix: 0 }.check().is_err());
+        assert!(
+            Op::ClockSet {
+                unix: 1_796_300_000
+            }
+            .check()
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn unknown_answers_and_rules_are_refused_on_the_wire() {
+        let parse = |s: &str| serde_json::from_str::<Op>(s);
+        assert!(parse(r#"{"op":"debconf","answer":"vscode_repo"}"#).is_ok());
+        assert!(parse(r#"{"op":"debconf","answer":"anything else"}"#).is_err());
+        assert!(parse(r#"{"op":"ufw","rule":{"allow_port":{"port":6881}}}"#).is_ok());
+        assert!(parse(r#"{"op":"ufw","rule":"disable"}"#).is_err());
+        assert!(parse(r#"{"op":"apt_get","action":"purge","packages":["x1"]}"#).is_err());
+        assert!(
+            parse(r#"{"op":"apt_get","action":"install","packages":["x1"],"options":["-o"]}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn apt_waits_for_other_updates_never_asks_and_ends_options() {
+        let actions = plan(&install(&["code"]), Path::new("/s"), false).unwrap();
+        assert_eq!(actions[0], Action::WaitForApt);
+        let Action::Run {
+            program, args, env, ..
+        } = &actions[1]
+        else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(*program, "apt-get");
+        assert_eq!(env, &[("DEBIAN_FRONTEND", "noninteractive")]);
+        assert_eq!(
+            args.join(" "),
+            "-o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install -y -- code"
+        );
+    }
+
+    #[test]
+    fn a_deb_is_written_to_the_helpers_own_folder_installed_then_removed() {
+        let op = Op::InstallDeb {
+            name: "p.deb".into(),
+            hex: to_hex(b"deb"),
+        };
+        let actions = plan(&op, Path::new("/run/dot-helper"), false).unwrap();
+        assert_eq!(
+            actions[0],
+            Action::Write {
+                path: "/run/dot-helper/p.deb".into(),
+                mode: 0o644,
+                bytes: b"deb".to_vec()
+            }
+        );
+        assert!(
+            matches!(&actions[2], Action::Run { args, .. } if args.last().unwrap() == "/run/dot-helper/p.deb")
+        );
+        assert_eq!(
+            actions[3],
+            Action::Remove {
+                path: "/run/dot-helper/p.deb".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_op_has_no_plan() {
+        assert!(
+            plan(
+                &Op::RemoveFile {
+                    path: "/etc/passwd".into()
+                },
+                Path::new("/s"),
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dry_runs_show_sudo_commands() {
+        assert_eq!(
+            install(&["code", "vlc"]).shown(),
+            "sudo apt-get install -y code vlc"
+        );
+        assert_eq!(
+            Op::Ufw {
+                rule: UfwRule::AllowPort { port: 6881 }
+            }
+            .shown(),
+            "sudo ufw allow 6881 comment qBittorrent"
+        );
+    }
+
+    #[test]
+    fn hex_both_ways() {
+        let bytes = [0u8, 1, 0x7f, 0xff];
+        assert_eq!(from_hex(&to_hex(&bytes)).unwrap(), bytes);
+        assert!(from_hex("abc").is_err());
+    }
+}

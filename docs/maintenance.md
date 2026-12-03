@@ -387,6 +387,8 @@ cargo run -p dot -- --gui          # the window
 bash scripts/test-rust.sh          # the tests (also run before a push that changes crates/)
 ```
 
+**The root helper** (`crates/dot-helper`, its list in `crates/dot-privileged/src/ops.rs`) does only a fixed list of things, each checked before it runs: apt-get update, install and remove (package names only, never an option, and it waits while Ubuntu's own updates run); installing or removing a file at one of a few places (apt's update sources and keys, Brave's policies, the weekly and monthly jobs, the login screen's look); the two debconf answers (VS Code's update source, the Microsoft fonts' licence); `dconf update`; the firewall's rules; removing the Snap Firefox; the NVIDIA driver; 32-bit packages for Steam; OBS's PPA; Proton's setup package; and putting the clock right. There's no "run this command". Programs run from the system's own folders, with the helper's environment, not yours. As you, it answers a ping and refuses the rest. `dot helper-ping --apt-update` checks the whole way: GNOME asks for your password, then `apt-get update` runs as root.
+
 The helper only runs as root once it's installed, because `pkexec` only starts the copy in `/usr/libexec/dotfiles`, which nothing running as you can swap. So after changing the helper or `packaging/`, build and install the .deb, then check that it answers:
 
 ```bash

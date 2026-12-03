@@ -13,6 +13,7 @@ pub mod paths;
 pub mod pull;
 pub mod push;
 pub mod repo;
+pub mod root;
 pub mod step;
 pub mod style;
 pub mod ui;

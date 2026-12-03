@@ -10,5 +10,8 @@ publish.workspace = true
 [dependencies]
 dot-privileged.workspace = true
 
+[dev-dependencies]
+dot-core.workspace = true
+
 [lints]
 workspace = true

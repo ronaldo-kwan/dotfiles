@@ -353,10 +353,14 @@ fn helper_ping(rest: &[String]) -> ExitCode {
     let s = Style::for_stdout();
     let mut helper = HELPER_PATH.to_owned();
     let mut no_pkexec = false;
+    let mut apt_update = false;
     let mut args = rest.iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--no-pkexec" => no_pkexec = true,
+            // Then, as root through the helper: apt-get update (harmless, and what dot apps
+            // runs first), to check the whole way works.
+            "--apt-update" => apt_update = true,
             "--helper" => match args.next() {
                 Some(p) => helper = p.clone(),
                 None => return usage_error(&s, "--helper needs a path", None),
@@ -385,7 +389,20 @@ fn helper_ping(rest: &[String]) -> ExitCode {
         Ok((Some((version, uid)), Event::Exit { code: 0 })) => {
             let who = if uid == 0 { "root" } else { "not root" };
             println!("✔ the helper answered: version {version}, running as {who} (uid {uid})");
-            ExitCode::SUCCESS
+            if !apt_update {
+                return ExitCode::SUCCESS;
+            }
+            let ui = term::Terminal::new(false);
+            let update = dot_privileged::Op::AptGet {
+                action: dot_privileged::AptAction::Update,
+                packages: vec![],
+            };
+            if dot_core::root::Root::new(false).run(&ui, update) {
+                println!("✔ apt-get update ran as root, through the helper");
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Ok((_, last)) => {
             err(&s, &format!("the helper answered oddly: {last:?}"));
