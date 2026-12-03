@@ -36,6 +36,15 @@ type Step = fn(&Ctx) -> Outcome;
 /// release brings a new GNOME). REINSTALL_EXTENSIONS=1 does the same, as for install.sh.
 pub static REINSTALL_EXTENSIONS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Leave the desktop's look to the very end (dot fresh sets it: the screen doesn't change
+/// halfway through). DEFER_DESKTOP=1 does the same.
+pub static DEFER_DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Wait for dot fresh's background Flatpak install, then check it. FLATPAKS_WAIT=1 too.
+pub static FLATPAKS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set(flag: &std::sync::atomic::AtomicBool, env: &str) -> bool {
+    env_on(env) || flag.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The steps, in order: (title, step).
 pub const STEPS: &[(&str, Step)] = &[
@@ -273,7 +282,7 @@ fn vscode_extensions(ctx: &Ctx) -> Outcome {
 // --- 4. Flatpak apps -----------------------------------------------------------------------
 
 /// Where fresh-install.sh's background Flatpak install keeps its .pid and .log.
-fn flatpaks_bg() -> PathBuf {
+pub fn flatpaks_bg() -> PathBuf {
     std::env::var_os("FLATPAKS_BG")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -320,7 +329,7 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
     // Started in the background by fresh-install.sh: the first run leaves them be, the second
     // (FLATPAKS_WAIT=1) waits for them, then checks below that they're all there.
     if flatpaks_installing() {
-        if !env_on("FLATPAKS_WAIT") {
+        if !set(&FLATPAKS_WAIT, "FLATPAKS_WAIT") {
             ctx.line("installing in the background (since the terminal tools); checked when install.sh runs again");
             return Outcome::Done;
         }
@@ -480,7 +489,7 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
         return Outcome::Failed("no temporary folder".into());
     };
     let zip = tmp.path().join("ext.zip");
-    let defer = env_on("DEFER_DESKTOP");
+    let defer = set(&DEFER_DESKTOP, "DEFER_DESKTOP");
     let mut failed = Vec::new();
     for uuid in setup_list(ctx, "gnome-extensions.txt") {
         let was_there = ctx.run_quiet_ok(cmd("gnome-extensions", &["info", &uuid]));
@@ -601,7 +610,7 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
     if !have("dconf") || !have("gsettings") {
         return Outcome::Skipped("not a GNOME desktop".into());
     }
-    if env_on("DEFER_DESKTOP") {
+    if set(&DEFER_DESKTOP, "DEFER_DESKTOP") {
         return held_back(ctx);
     }
     let setup = ctx.paths.setup();
@@ -717,7 +726,7 @@ fn wallpaper_step(ctx: &Ctx) -> Outcome {
     if !have("gsettings") {
         return Outcome::Skipped("not a GNOME desktop".into());
     }
-    if env_on("DEFER_DESKTOP") {
+    if set(&DEFER_DESKTOP, "DEFER_DESKTOP") {
         return held_back(ctx);
     }
     let wall = wallpaper(ctx);

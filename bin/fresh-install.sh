@@ -27,9 +27,11 @@ set -uo pipefail
 # shellcheck source=bin/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"   # say, ask, apt_get, run_steps, summary, DOTFILES
 # Plugged in? A computer without a battery (a desktop) always counts as plugged in.
+# (Not `cat … | grep -qx 1`: with pipefail that fails when grep stops at the first 1 while
+# cat still has lines to write, so a laptop on its charger looked unplugged.)
 on_charger() {
   compgen -G '/sys/class/power_supply/BAT*' >/dev/null || return 0
-  cat /sys/class/power_supply/*/online 2>/dev/null | grep -qx 1
+  grep -qx 1 <<< "$(cat /sys/class/power_supply/*/online 2>/dev/null)"
 }
 
 title="Fresh install"; [[ "$DRY_RUN" == 1 ]] && title+=" (dry run: changes nothing)"

@@ -153,6 +153,53 @@ fn reader(
     }))
 }
 
+/// One command run inside another's step (dot apps inside dot upgrade or dot fresh): its
+/// steps become a line each under that step ("✔ Install: Steam", "↷ …: why"), without a
+/// box, plan or table of its own, and its other lines are left out; warnings, errors, output
+/// and its questions (the apps' checklist) go through as they are.
+pub struct Nested<'a> {
+    ui: &'a dyn Ui,
+    labels: std::cell::RefCell<std::collections::HashMap<String, String>>,
+}
+
+impl<'a> Nested<'a> {
+    pub fn new(ui: &'a dyn Ui) -> Nested<'a> {
+        Nested {
+            ui,
+            labels: Default::default(),
+        }
+    }
+}
+
+impl Ui for Nested<'_> {
+    fn event(&self, event: Event) {
+        match event {
+            Event::Header { .. } | Event::Plan(_) | Event::Summary(_) => {}
+            Event::Begin { id, label } => {
+                self.labels.borrow_mut().insert(id, label);
+            }
+            Event::End { id, outcome } => {
+                let label = self.labels.borrow_mut().remove(&id).unwrap_or_default();
+                self.ui.event(Event::Line(match outcome {
+                    Outcome::Done => format!("✔ {label}"),
+                    Outcome::Skipped(why) => format!("↷ {label}: {why}"),
+                    Outcome::Failed(why) => format!("✘ {label}: {why}"),
+                }));
+            }
+            Event::Line(_) | Event::Text(_) | Event::Done(_) => {}
+            other => self.ui.event(other),
+        }
+    }
+
+    fn ask(&self, question: Question) -> Answer {
+        self.ui.ask(question)
+    }
+
+    fn captures_output(&self) -> bool {
+        self.ui.captures_output()
+    }
+}
+
 /// A Ui that writes down what happens and gives set answers: for tests.
 #[derive(Default)]
 pub struct Recorder {

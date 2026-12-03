@@ -13,7 +13,7 @@ use crate::install;
 use crate::paths::Paths;
 use crate::root::Root;
 use crate::step::{Ctx, cmd, have};
-use crate::ui::{Answer, Event, Outcome, Question, Ui};
+use crate::ui::{Answer, Event, Nested, Outcome, Question, Ui};
 use dot_privileged::{AptAction, Op, ops::to_hex};
 use std::path::{Path, PathBuf};
 
@@ -259,45 +259,6 @@ fn check_nvidia(ctx: &Ctx) -> Outcome {
     }
 }
 
-/// dot apps and dot install, run inside one of dot upgrade's steps: their steps become a
-/// line each under it ("✔ Install: Steam"), without a box, plan or table of their own;
-/// their questions (the apps' checklist) go through as they are.
-struct Inside<'a> {
-    ui: &'a dyn Ui,
-    labels: std::cell::RefCell<std::collections::HashMap<String, String>>,
-}
-
-impl Ui for Inside<'_> {
-    fn event(&self, event: Event) {
-        match event {
-            Event::Header { .. } | Event::Plan(_) | Event::Summary(_) => {}
-            Event::Begin { id, label } => {
-                self.labels.borrow_mut().insert(id, label);
-            }
-            Event::End { id, outcome } => {
-                let label = self.labels.borrow_mut().remove(&id).unwrap_or_default();
-                let line = match outcome {
-                    Outcome::Done => format!("✔ {label}"),
-                    Outcome::Skipped(why) => format!("↷ {label}: {why}"),
-                    Outcome::Failed(why) => format!("✘ {label}: {why}"),
-                };
-                self.ui.event(Event::Line(line));
-            }
-            // Their own lines are many: only what goes wrong comes through, and the output.
-            Event::Line(_) | Event::Text(_) | Event::Done(_) => {}
-            other => self.ui.event(other),
-        }
-    }
-
-    fn ask(&self, question: Question) -> Answer {
-        self.ui.ask(question)
-    }
-
-    fn captures_output(&self) -> bool {
-        self.ui.captures_output()
-    }
-}
-
 /// Runs dot upgrade. The exit code: 0 worked, 1 a step failed.
 pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     let choices = Choices::load(&paths.choices_file());
@@ -347,10 +308,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         }
     }
     ui.event(Event::Plan(steps.iter().map(|s| s.to_string()).collect()));
-    let inside = Inside {
-        ui,
-        labels: Default::default(),
-    };
+    let inside = Nested::new(ui);
     let mut results = Vec::new();
     for (i, label) in steps.iter().enumerate() {
         ui.event(Event::Begin {

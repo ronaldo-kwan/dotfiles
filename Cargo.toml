@@ -26,6 +26,7 @@ dot-privileged = { path = "crates/dot-privileged" }
 dot-gui = { path = "crates/dot-gui" }
 
 async-channel = "2.5.0"
+ctrlc = "3.5.3"
 dialoguer = { version = "0.12.0", default-features = false }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }

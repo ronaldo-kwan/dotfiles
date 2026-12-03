@@ -4,7 +4,7 @@
 //!   dot <command>       runs one (dot help lists them)
 //!   dot help <command>  what one does, with examples (or: dot <command> --help)
 //!   dot --gui           the window (what the app launcher runs)
-//! push, pull, install, apps and upgrade are Rust (dot-core); the other commands still run the bash scripts (the
+//! push, pull, install, apps, upgrade and fresh are Rust (dot-core); the other commands still run the bash scripts (the
 //! bash dot, bin/*.sh) until each moves here (docs/maintenance.md, "The Rust app").
 //! `dot cd` is the dot() function in .bashrc.
 //!
@@ -42,6 +42,15 @@ fn main() -> ExitCode {
         // Not in the help: for the build (site/commands.json, the .deb's tab completion).
         "commands" => commands_out(rest),
         "helper-ping" => helper_ping(rest),
+        // The system check alone (tests compare it with lib.sh's and bootstrap.sh's).
+        "check-system" => {
+            let file = rest.first().map_or("/etc/os-release", String::as_str);
+            let ui = term::Terminal::new(false);
+            match dot_core::fresh::check_system(&ui, std::path::Path::new(file)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(code) => ExitCode::from(code),
+            }
+        }
         _ => match commands::find(cmd) {
             Some(c) if rest.iter().any(|a| a == "-h" || a == "--help") => {
                 // Before anything runs: the scripts would take --help as an ordinary
@@ -153,6 +162,7 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
         "install" => install(rest, s),
         "apps" => apps(rest, s),
         "upgrade" => upgrade(rest, s),
+        "fresh" => fresh(rest, s),
         // Everything else is still the bash dot's (it starts bin/*.sh).
         name => run_bash(name, rest),
     }
@@ -323,6 +333,36 @@ fn upgrade(rest: &[String], s: &Style) -> ExitCode {
         let _ = Command::new(paths.dotfiles.join("bin/check.sh")).status();
     }
     ExitCode::from(code)
+}
+
+/// `dot fresh [--yes|-y] [--dry-run|-n]`: a new computer's whole setup (DRY_RUN=1 too).
+fn fresh(rest: &[String], s: &Style) -> ExitCode {
+    let mut o = dot_core::fresh::Options {
+        dry_run: std::env::var("DRY_RUN").is_ok_and(|v| v == "1"),
+        ..dot_core::fresh::Options::default()
+    };
+    for a in rest {
+        match a.as_str() {
+            "-y" | "--yes" | "--all" => o.yes = true,
+            "-n" | "--dry-run" => o.dry_run = true,
+            a => return usage_error(s, &format!("dot fresh: unknown option {a}"), Some("fresh")),
+        }
+    }
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    // Ctrl+C during the restart's countdown: stay. (Before it, it stops dot as usual.)
+    let _ = ctrlc::set_handler(|| {
+        if dot_core::fresh::COUNTING_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
+            dot_core::fresh::STAY.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            std::process::exit(130);
+        }
+    });
+    let ui = term::Terminal::new(o.yes);
+    o.yes = ui.yes_all;
+    let root = dot_core::root::Root::new(o.dry_run);
+    ExitCode::from(dot_core::fresh::run(&paths, &ui, &root, &o))
 }
 
 fn paths_or_say(s: &Style) -> Option<Paths> {

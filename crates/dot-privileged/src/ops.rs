@@ -51,6 +51,15 @@ pub enum Op {
     ClockSync {},
     /// Sets the clock (seconds since 1970), when the time service didn't correct it.
     ClockSet { unix: i64 },
+    /// Refreshes the list of firmware updates (BIOS, SSD, devices).
+    FirmwareRefresh {},
+    /// Installs the firmware updates there are ("nothing to update" counts as done). Only
+    /// on charger power: the app checks first.
+    FirmwareUpdate {},
+    /// Flathub, where the Flatpak apps come from.
+    AddFlathub {},
+    /// Restarts the computer (once apt is free: it refuses while something installs).
+    Reboot {},
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,9 +259,18 @@ impl Op {
             }
             Op::ClockSync {} => "sudo chronyc -a makestep".into(),
             Op::ClockSet { unix } => format!("sudo date -s @{unix}"),
+            Op::FirmwareRefresh {} => "sudo fwupdmgr refresh --force".into(),
+            Op::FirmwareUpdate {} => "sudo fwupdmgr update --assume-yes --no-reboot-check".into(),
+            Op::AddFlathub {} => {
+                format!("sudo flatpak remote-add --if-not-exists flathub {FLATHUB}")
+            }
+            Op::Reboot {} => "sudo reboot".into(),
         }
     }
 }
+
+/// Where Flathub's description is.
+const FLATHUB: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 
 /// add-apt-repository's arguments for OBS's PPA: -n leaves the refresh to later.
 fn obs_ppa(refresh: bool) -> Vec<&'static str> {
@@ -415,6 +433,20 @@ pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, St
         ],
         Op::ClockSync {} => vec![run("systemctl", &["restart", "systemd-timesyncd"])],
         Op::ClockSet { unix } => vec![run("date", &["-s", &format!("@{unix}")])],
+        Op::FirmwareRefresh {} => vec![run("fwupdmgr", &["refresh", "--force"])],
+        // fwupdmgr's exit code 2 means "nothing to update": that's done too.
+        Op::FirmwareUpdate {} => vec![run(
+            "sh",
+            &[
+                "-c",
+                "fwupdmgr update --assume-yes --no-reboot-check; c=$?; [ \"$c\" = 2 ] && exit 0; exit \"$c\"",
+            ],
+        )],
+        Op::AddFlathub {} => vec![run(
+            "flatpak",
+            &["remote-add", "--if-not-exists", "flathub", FLATHUB],
+        )],
+        Op::Reboot {} => vec![Action::WaitForApt, run("reboot", &[])],
     })
 }
 
@@ -668,6 +700,23 @@ mod tests {
             Op::AddObsPpa { refresh: true }.shown(),
             "sudo add-apt-repository -y ppa:obsproject/obs-studio"
         );
+    }
+
+    #[test]
+    fn firmware_flathub_and_restart() {
+        assert_eq!(
+            Op::AddFlathub {}.shown(),
+            "sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+        );
+        let reboot = plan(&Op::Reboot {}, Path::new("/s"), false).unwrap();
+        assert_eq!(reboot[0], Action::WaitForApt); // apt refuses a restart while it installs
+        // "Nothing to update" (exit code 2) is done, not failed.
+        let fw = plan(&Op::FirmwareUpdate {}, Path::new("/s"), false).unwrap();
+        let Action::Run { program, args, .. } = &fw[0] else {
+            panic!()
+        };
+        assert_eq!(*program, "sh");
+        assert!(args[1].contains("[ \"$c\" = 2 ] && exit 0"));
     }
 
     #[test]

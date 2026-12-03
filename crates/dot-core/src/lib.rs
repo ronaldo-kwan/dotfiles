@@ -7,6 +7,7 @@ pub mod apps;
 pub mod choices;
 pub mod commands;
 pub mod fonts;
+pub mod fresh;
 pub mod git;
 pub mod install;
 pub mod links;
