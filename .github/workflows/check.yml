@@ -141,11 +141,11 @@ jobs:
     # (no rustup), so a build that passes here builds there too.
     container: ubuntu:26.04
     steps:
-      - name: Tools (Rust; GTK's, libadwaita's and VTE's development files; stow, for the links parity test)
+      - name: Tools (Rust; GTK's, libadwaita's and VTE's development files; stow and python3, for the parity tests with install.sh)
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            git ca-certificates cargo rustc rustfmt rust-clippy pkg-config stow \
+            git ca-certificates cargo rustc rustfmt rust-clippy pkg-config stow python3 \
             libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev >/dev/null
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

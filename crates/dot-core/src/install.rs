@@ -1,0 +1,1269 @@
+//! dot install: sets up this computer from the dotfiles, without sudo. Safe to run more than
+//! once; if one step fails the others still run, and failures are listed at the end. The
+//! same as bin/install.sh (which fresh-install.sh still runs until it moves here too), step
+//! for step: config links, fonts, VS Code extensions, Flatpak apps, Roboto in them, GNOME
+//! extensions, the desktop's settings, wallpaper, app settings, Obsidian, and the safety checks.
+//!
+//! Settings from the environment, as install.sh's: DRY_RUN=1 (only say what it would change;
+//! downloads are still made and checked), DEFER_DESKTOP=1 (leave the look to the end:
+//! fresh-install.sh), FLATPAKS_WAIT=1, REINSTALL_EXTENSIONS=1, EXTENSIONS_SITE, FLATPAKS_BG,
+//! DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL (from the website).
+
+use crate::added;
+use crate::choices::{Choices, list_of};
+use crate::fonts;
+use crate::links;
+use crate::paths::Paths;
+use crate::step::{self, Ctx, cmd, env_on, have};
+use crate::ui::{Answer, Event, Outcome, Question, Ui};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Don't ask before starting (--yes).
+    pub yes: bool,
+    /// Only say what it would change.
+    pub dry_run: bool,
+    /// Only the visible part, in one go (fresh-install.sh runs this right before restarting).
+    pub desktop_only: bool,
+}
+
+type Step = fn(&Ctx) -> Outcome;
+
+/// The steps, in order: (title, step).
+pub const STEPS: &[(&str, Step)] = &[
+    ("Linking config files", links::link_configs),
+    (
+        "Fonts (Roboto Mono and RobotoMono Nerd Font)",
+        fonts::install_fonts,
+    ),
+    ("VS Code extensions", vscode_extensions),
+    ("Flatpak apps", flatpaks),
+    ("Roboto in Flatpak apps", flatpak_fonts),
+    ("GNOME extensions", gnome_extensions),
+    (
+        "Desktop look, shortcuts and settings, extension settings and dock",
+        gnome_settings,
+    ),
+    ("Wallpaper and lock screen", wallpaper_step),
+    (
+        "App settings (login apps, default apps, qBittorrent)",
+        app_settings,
+    ),
+    ("Obsidian vault and settings", obsidian),
+    (
+        "Secret check, signed commits and weekly reminder",
+        safety_checks,
+    ),
+];
+
+const DESKTOP_ONLY: &[(&str, Step)] = &[
+    (
+        "Desktop look, shortcuts and settings, extensions on or off",
+        gnome_settings,
+    ),
+    ("Allow GNOME extensions", allow_extensions),
+    ("Wallpaper and lock screen", wallpaper_step),
+];
+
+/// Runs dot install. The exit code: 0 everything worked (or skipped), 1 a step failed.
+pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
+    let choices = Choices::load(&paths.choices_file());
+    let ctx = Ctx {
+        paths,
+        choices: &choices,
+        ui,
+        dry_run: o.dry_run,
+    };
+    if o.desktop_only {
+        return run_steps(&ctx, DESKTOP_ONLY);
+    }
+    let mut title = "Set up configs and desktop".to_owned();
+    if o.dry_run {
+        title += " (dry run: changes nothing)";
+    }
+    ui.event(Event::Header {
+        title,
+        lines: vec![
+            "Config links, Roboto fonts, VS Code extensions, Flatpak apps, GNOME extensions,"
+                .into(),
+            "desktop look, shortcuts and settings, wallpaper, app settings, Obsidian,".into(),
+            "secret check before commits and a weekly reminder. No sudo needed.".into(),
+            "Files it replaces are kept as <name>.orig (the first time) or <name>.prev.".into(),
+        ],
+    });
+    if o.dry_run {
+        ctx.note("Dry run: shows what it would change; downloads are made and checked, nothing is installed.");
+    }
+    if !o.yes
+        && ui.ask(Question::YesNo {
+            text: "Continue?".into(),
+            default: true,
+        }) != Answer::Yes
+    {
+        ui.event(Event::Text("Nothing changed.".into()));
+        return 0;
+    }
+    if !o.dry_run {
+        git_identity(&ctx);
+    }
+    added::init(&ctx);
+    let code = run_steps(&ctx, STEPS);
+    if !o.dry_run {
+        ui.event(Event::Text("\nStill to do yourself".into()));
+        for n in [
+            "Run dot apps (apps, NVIDIA driver, weekly updates), then dot install again for VS Code's extensions and Obsidian",
+            "Log out and back in (starts the GNOME extensions), then open a new terminal",
+            "Sign in to your apps (Steam, browsers, Discord, Backups/Google Drive)",
+        ] {
+            ctx.note(n);
+        }
+    }
+    code
+}
+
+/// Runs steps in order, each to the end even when one fails, then the summary.
+pub fn run_steps(ctx: &Ctx, steps: &[(&str, Step)]) -> u8 {
+    ctx.ui.event(Event::Plan(
+        steps.iter().map(|(t, _)| t.to_string()).collect(),
+    ));
+    let mut results = Vec::new();
+    for (i, (title, step)) in steps.iter().enumerate() {
+        let id = i.to_string();
+        ctx.ui.event(Event::Begin {
+            id: id.clone(),
+            label: title.to_string(),
+        });
+        let t0 = Instant::now();
+        let outcome = step(ctx);
+        ctx.ui.event(Event::End {
+            id,
+            outcome: outcome.clone(),
+        });
+        results.push((title.to_string(), outcome, t0.elapsed().as_secs()));
+    }
+    let failed = results
+        .iter()
+        .any(|(_, o, _)| matches!(o, Outcome::Failed(_)));
+    ctx.ui.event(Event::Summary(results));
+    u8::from(failed)
+}
+
+/// Not chosen on the website: the step is skipped, saying so.
+fn not_chosen() -> Outcome {
+    Outcome::Skipped("not chosen".into())
+}
+
+fn setup_list(ctx: &Ctx, name: &str) -> Vec<String> {
+    list_of(&std::fs::read_to_string(ctx.paths.setup().join(name)).unwrap_or_default())
+}
+
+// --- Your name and email for git commits ----------------------------------------------------
+
+/// Asks once per computer (kept in ~/.config/git/user.gitconfig, not in the repo); the
+/// website's DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL answer it without asking.
+fn git_identity(ctx: &Ctx) {
+    let file = ctx.paths.home.join(".config/git/user.gitconfig");
+    if file.exists() {
+        return;
+    }
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let (mut name, mut email) = (env("DOTFILES_GIT_NAME"), env("DOTFILES_GIT_EMAIL"));
+    if name.is_empty() || email.is_empty() {
+        let git = |k: &str| {
+            ctx.output_of(cmd("git", &["config", "--get", k]))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        let (mut def_name, mut def_email) = (git("user.name"), git("user.email"));
+        if def_email.is_empty() {
+            let saved =
+                std::fs::read_to_string(ctx.paths.setup().join("git-identity")).unwrap_or_default();
+            let field = |k: &str| {
+                saved
+                    .lines()
+                    .find_map(|l| l.strip_prefix(k))
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            (def_name, def_email) = (field("name="), field("email="));
+        }
+        match ctx.ui.ask(Question::Identity {
+            name: def_name,
+            email: def_email,
+        }) {
+            Answer::Identity(n, e) if !n.trim().is_empty() && !e.trim().is_empty() => {
+                (name, email) = (n.trim().to_owned(), e.trim().to_owned());
+            }
+            Answer::Cancel => return,
+            _ => {
+                ctx.warn("skipped: git will ask when you first commit");
+                return;
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(file.parent().expect("a folder"));
+    let f = file.to_string_lossy().into_owned();
+    for (k, v) in [("user.name", &name), ("user.email", &email)] {
+        let _ = ctx.output_of(cmd("git", &["config", "--file", &f, k, v]));
+    }
+    ctx.ui
+        .event(Event::Done(format!("Commits will be by {name} <{email}>")));
+}
+
+// --- 3. VS Code extensions -------------------------------------------------------------------
+
+fn vscode_extensions(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("app:code") {
+        return not_chosen();
+    }
+    if !have("code") {
+        return Outcome::Skipped("VS Code isn't installed yet".into());
+    }
+    let mut failed = Vec::new();
+    for ext in setup_list(ctx, "vscode-extensions.txt") {
+        let c = cmd("code", &["--install-extension", &ext]);
+        if ctx.dry_run {
+            ctx.run(c);
+            continue;
+        }
+        // On a failure, VS Code's own last line says why ("not found", a network error, …).
+        let mut c = c;
+        match c.output() {
+            Ok(o) if o.status.success() => ctx.did(&ext),
+            out => {
+                let text = out
+                    .map(|o| {
+                        format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&o.stdout),
+                            String::from_utf8_lossy(&o.stderr)
+                        )
+                    })
+                    .unwrap_or_else(|e| e.to_string());
+                let why = text
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("");
+                ctx.warn(format!("{ext}: {why}"));
+                failed.push(ext);
+            }
+        }
+    }
+    if failed.is_empty() {
+        Outcome::Done
+    } else {
+        ctx.warn(format!(
+            "couldn't install: {} (run dot install again)",
+            failed.join(" ")
+        ));
+        Outcome::Failed(format!("{} not installed", failed.len()))
+    }
+}
+
+// --- 4. Flatpak apps -----------------------------------------------------------------------
+
+/// Where fresh-install.sh's background Flatpak install keeps its .pid and .log.
+fn flatpaks_bg() -> PathBuf {
+    std::env::var_os("FLATPAKS_BG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .or_else(|| std::env::var_os("TMPDIR"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| "/tmp".into());
+            dir.join("dotfiles-flatpaks")
+        })
+}
+
+/// Is fresh-install.sh's background Flatpak install still at it?
+fn flatpaks_installing() -> bool {
+    let pid =
+        std::fs::read_to_string(format!("{}.pid", flatpaks_bg().display())).unwrap_or_default();
+    let pid = pid.trim();
+    !pid.is_empty()
+        && pid.chars().all(|c| c.is_ascii_digit())
+        && std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+            String::from_utf8_lossy(&c)
+                .replace('\0', " ")
+                .contains("flatpak install ")
+        })
+}
+
+fn flatpaks(ctx: &Ctx) -> Outcome {
+    if !have("flatpak") {
+        return Outcome::Skipped("flatpak isn't installed (sudo apt install flatpak)".into());
+    }
+    let remotes = ctx
+        .output_of(cmd("flatpak", &["remotes", "--columns=name"]))
+        .unwrap_or_default();
+    if !remotes.lines().any(|l| l.trim() == "flathub") {
+        return Outcome::Skipped(
+            "Flathub isn't set up. Run: sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo".into(),
+        );
+    }
+    let apps = ctx
+        .choices
+        .chosen_from(&setup_list(ctx, "flatpaks.txt"), "flatpak:");
+    if apps.is_empty() {
+        return Outcome::Skipped("no Flatpak apps chosen".into());
+    }
+    // Started in the background by fresh-install.sh: the first run leaves them be, the second
+    // (FLATPAKS_WAIT=1) waits for them, then checks below that they're all there.
+    if flatpaks_installing() {
+        if !env_on("FLATPAKS_WAIT") {
+            ctx.line("installing in the background (since the terminal tools); checked when install.sh runs again");
+            return Outcome::Done;
+        }
+        ctx.line("Waiting for the Flatpak apps (installing since the terminal tools)…");
+        while flatpaks_installing() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    let new: Vec<&String> = apps
+        .iter()
+        .filter(|a| !ctx.run_quiet_ok(cmd("flatpak", &["info", a])))
+        .collect();
+    let mut c = cmd("flatpak", &["install", "-y", "--noninteractive", "flathub"]);
+    c.args(&apps);
+    let label = format!(
+        "Installing {} Flatpak apps (already installed ones are skipped)",
+        apps.len()
+    );
+    if !ctx.quiet(&label, c) {
+        return Outcome::Failed("flatpak install failed".into());
+    }
+    for a in new {
+        added::mark(ctx, &format!("flatpak:{a}")); // for dot uninstall
+    }
+    Outcome::Done
+}
+
+/// Flatpak apps read fontconfig from their own folder, not ~/.config/fontconfig, so each
+/// gets a copy of the Roboto settings.
+fn flatpak_fonts(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("desktop") {
+        return not_chosen();
+    }
+    if !have("flatpak") {
+        return Outcome::Skipped("flatpak isn't installed".into());
+    }
+    let conf = ctx
+        .paths
+        .config_dir()
+        .join("fontconfig/.config/fontconfig/fonts.conf");
+    let apps = ctx
+        .output_of(cmd("flatpak", &["list", "--app", "--columns=application"]))
+        .unwrap_or_default();
+    let mut n = 0;
+    for app in apps.lines().map(str::trim).filter(|a| !a.is_empty()) {
+        let dst = ctx
+            .paths
+            .home
+            .join(format!(".var/app/{app}/config/fontconfig/fonts.conf"));
+        if let Err(e) = ctx.put_file(&conf, &dst, false) {
+            ctx.warn(e);
+            return Outcome::Failed("couldn't write a fonts.conf".into());
+        }
+        n += 1;
+    }
+    ctx.did(format!("{n} Flatpak apps use Roboto"));
+    Outcome::Done
+}
+
+// --- 5. GNOME extensions --------------------------------------------------------------------
+
+/// Downloads the version of an extension made for this GNOME from extensions.gnome.org.
+/// If it can't, says why (no internet isn't the same problem as no version for this GNOME,
+/// which is common just after an Ubuntu upgrade).
+fn download_extension(uuid: &str, gnome: &str, zip: &Path) -> Result<(), String> {
+    let site =
+        std::env::var("EXTENSIONS_SITE").unwrap_or_else(|_| "https://extensions.gnome.org".into());
+    let shown = site.trim_start_matches("https://").to_owned();
+    let json = PathBuf::from(format!("{}.json", zip.display()));
+    let out = Command::new("curl")
+        .arg("-sSG")
+        .arg("-o")
+        .arg(&json)
+        .args(["-w", "%{http_code}"])
+        .arg(format!("{site}/extension-info/"))
+        .args(["--data-urlencode", &format!("uuid={uuid}")])
+        .args(["--data-urlencode", &format!("shell_version={gnome}")])
+        .output()
+        .map_err(|_| format!("couldn't reach {shown} (no internet?)"))?;
+    if !out.status.success() {
+        return Err(format!("couldn't reach {shown} (no internet?)"));
+    }
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "200" => {}
+        "404" => {
+            return Err(format!(
+                "{shown} has no version of it for GNOME {gnome} (yet)"
+            ));
+        }
+        code => {
+            return Err(format!(
+                "{shown} answered with an error (HTTP {code}); try again later"
+            ));
+        }
+    }
+    let url = std::fs::read_to_string(&json)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["download_url"].as_str().map(str::to_owned))
+        .ok_or_else(|| format!("unexpected answer from {shown}"))?;
+    let ok = Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(zip)
+        .arg(format!("{site}{url}"))
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "found a version for GNOME {gnome}, but its download failed"
+        ))
+    }
+}
+
+/// gsettings' list of strings ("['a', 'b']", or "@as []" when empty) as a list.
+pub fn gvariant_strings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text.trim().trim_start_matches("@as").trim();
+    while let Some(start) = rest.find(['\'', '"']) {
+        let quote = rest[start..].chars().next().expect("found");
+        let after = &rest[start + 1..];
+        let Some(end) = after.find(quote) else { break };
+        out.push(after[..end].to_owned());
+        rest = &after[end + 1..];
+    }
+    out
+}
+
+/// A list of strings for gsettings, the way Python prints one: ['a', 'b'].
+pub fn gvariant_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("'{i}'")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+fn gnome_extensions(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("desktop") {
+        return not_chosen();
+    }
+    let missing: Vec<&str> = ["gnome-extensions", "gnome-shell", "curl"]
+        .into_iter()
+        .filter(|c| !have(c))
+        .collect();
+    if !missing.is_empty() {
+        return Outcome::Skipped(format!("needs {}", missing.join(" ")));
+    }
+    let version = ctx
+        .output_of(cmd("gnome-shell", &["--version"]))
+        .unwrap_or_default();
+    let gnome: String = version
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|w| !w.is_empty())
+        .unwrap_or("")
+        .to_owned();
+    let Ok(tmp) = tempfile::tempdir() else {
+        return Outcome::Failed("no temporary folder".into());
+    };
+    let zip = tmp.path().join("ext.zip");
+    let defer = env_on("DEFER_DESKTOP");
+    let mut failed = Vec::new();
+    for uuid in setup_list(ctx, "gnome-extensions.txt") {
+        let was_there = ctx.run_quiet_ok(cmd("gnome-extensions", &["info", &uuid]));
+        if !env_on("REINSTALL_EXTENSIONS") && was_there {
+            ctx.line(format!("{uuid}: already installed"));
+        } else if let Err(why) = download_extension(&uuid, &gnome, &zip) {
+            // Not available for this GNOME (common just after an Ubuntu upgrade) or not
+            // downloaded: left out, saying why; the others still go ahead.
+            ctx.warn(format!("{uuid}: {why}"));
+            failed.push(uuid);
+            continue;
+        } else if !ctx.run(cmd(
+            "gnome-extensions",
+            &["install", "--force", &zip.to_string_lossy()],
+        )) {
+            ctx.warn(format!(
+                "{uuid}: downloaded, but gnome-extensions couldn't install it"
+            ));
+            failed.push(uuid);
+            continue;
+        } else {
+            ctx.did(format!("{uuid}: installed"));
+            if !was_there {
+                added::mark(ctx, &format!("extension:{uuid}")); // it wasn't yours before
+            }
+        }
+        // Added to the enabled list (keeping everything already on). Held back during
+        // fresh-install.sh, which switches everything on just before its restart.
+        if defer {
+            continue;
+        }
+        let now = ctx
+            .output_of(cmd(
+                "gsettings",
+                &["get", "org.gnome.shell", "enabled-extensions"],
+            ))
+            .unwrap_or_default();
+        let mut enabled = gvariant_strings(&now);
+        if !enabled.contains(&uuid) {
+            enabled.push(uuid.clone());
+        }
+        ctx.run(cmd(
+            "gsettings",
+            &[
+                "set",
+                "org.gnome.shell",
+                "enabled-extensions",
+                &gvariant_list(&enabled),
+            ],
+        ));
+    }
+    let missing = |ctx: &Ctx, failed: &[String]| {
+        ctx.warn(format!(
+            "missing: {}; try again later with dot install",
+            failed.join(" ")
+        ));
+        Outcome::Failed(format!("{} missing", failed.len()))
+    };
+    if defer {
+        ctx.note("downloaded; switched on at the end, just before the restart");
+        return if failed.is_empty() {
+            Outcome::Done
+        } else {
+            missing(ctx, &failed)
+        };
+    }
+    ctx.run(cmd(
+        "gsettings",
+        &["set", "org.gnome.shell", "disable-user-extensions", "false"],
+    ));
+    ctx.did("enabled (they start after you log out and back in)");
+    if failed.is_empty() {
+        Outcome::Done
+    } else {
+        missing(ctx, &failed)
+    }
+}
+
+fn allow_extensions(ctx: &Ctx) -> Outcome {
+    if have("gsettings") {
+        ctx.run(cmd(
+            "gsettings",
+            &["set", "org.gnome.shell", "disable-user-extensions", "false"],
+        ));
+    }
+    Outcome::Done
+}
+
+// --- 6. GNOME settings ---------------------------------------------------------------------
+
+/// The desktop settings in setup/ and where in dconf each goes (DCONF_FILES in lib.sh).
+pub const DCONF_FILES: &[(&str, &str)] = &[
+    ("gnome-desktop.dconf", "/org/gnome/"),
+    (
+        "gnome-shortcuts.dconf",
+        "/org/gnome/settings-daemon/plugins/media-keys/",
+    ),
+    (
+        "gnome-extension-settings.dconf",
+        "/org/gnome/shell/extensions/",
+    ),
+    ("desktop-settings.dconf", "/"),
+];
+
+/// fresh-install.sh sets DEFER_DESKTOP=1, so the desktop doesn't change look halfway
+/// through; it runs dot install --desktop-only right before restarting instead.
+fn held_back(ctx: &Ctx) -> Outcome {
+    ctx.note("held back: applied at the end, just before the restart");
+    Outcome::Done
+}
+
+fn gnome_settings(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("desktop") {
+        return not_chosen();
+    }
+    if !have("dconf") || !have("gsettings") {
+        return Outcome::Skipped("not a GNOME desktop".into());
+    }
+    if env_on("DEFER_DESKTOP") {
+        return held_back(ctx);
+    }
+    let setup = ctx.paths.setup();
+    for (file, path) in DCONF_FILES {
+        let f = setup.join(file);
+        let Ok(text) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        if ctx.dry_run {
+            ctx.line(format!("would load setup/{file} into dconf {path}"));
+            continue;
+        }
+        let text = step::fill_home(&text, &ctx.paths.home);
+        if !dconf_load(path, &text) {
+            ctx.warn(format!("couldn't load setup/{file} into dconf"));
+            return Outcome::Failed(format!("dconf load {path} failed"));
+        }
+    }
+    let dock = std::fs::read_to_string(setup.join("dock-favorites.txt")).unwrap_or_default();
+    ctx.run(cmd(
+        "gsettings",
+        &["set", "org.gnome.shell", "favorite-apps", dock.trim_end()],
+    ));
+    // Ptyxis keeps its colours in a profile with a different ID on each computer, made the
+    // first time it opens; on a new computer there's none yet: make one here (32 hex digits,
+    // as Ptyxis does), and Ptyxis uses it from its first start.
+    let palette = std::fs::read_to_string(setup.join("desktop-settings.dconf"))
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("# ptyxis-palette=").map(str::to_owned))
+        .unwrap_or_default();
+    if !palette.is_empty() {
+        let read = |key: &str| {
+            ctx.output_of(cmd("dconf", &["read", key]))
+                .unwrap_or_default()
+        };
+        let mut uuid = read("/org/gnome/Ptyxis/default-profile-uuid")
+            .trim()
+            .trim_matches('\'')
+            .to_owned();
+        if uuid.is_empty() {
+            // Profiles but none marked default: Ptyxis uses the first.
+            uuid = gvariant_strings(&read("/org/gnome/Ptyxis/profile-uuids"))
+                .into_iter()
+                .next()
+                .filter(|u| u.len() == 32 && u.chars().all(|c| c.is_ascii_hexdigit()))
+                .unwrap_or_default();
+        }
+        if uuid.is_empty() {
+            uuid = std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                .unwrap_or_default()
+                .trim()
+                .replace('-', "");
+            ctx.run(cmd(
+                "dconf",
+                &[
+                    "write",
+                    "/org/gnome/Ptyxis/profile-uuids",
+                    &format!("['{uuid}']"),
+                ],
+            ));
+            ctx.run(cmd(
+                "dconf",
+                &[
+                    "write",
+                    "/org/gnome/Ptyxis/default-profile-uuid",
+                    &format!("'{uuid}'"),
+                ],
+            ));
+        }
+        ctx.run(cmd(
+            "dconf",
+            &[
+                "write",
+                &format!("/org/gnome/Ptyxis/Profiles/{uuid}/palette"),
+                &palette,
+            ],
+        ));
+    }
+    ctx.did("restored");
+    Outcome::Done
+}
+
+fn dconf_load(path: &str, text: &str) -> bool {
+    use std::io::Write;
+    let Ok(mut child) = Command::new("dconf")
+        .args(["load", path])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|s| s.success()) && wrote
+}
+
+// --- 7. Wallpaper -------------------------------------------------------------------------
+
+/// Where the wallpaper is copied to, so the desktop keeps it even if the dotfiles move.
+pub fn wallpaper(ctx: &Ctx) -> PathBuf {
+    ctx.paths
+        .home
+        .join("Pictures/Wallpapers/current/catppuccin-tropic-island-night-16x9.jpg")
+}
+
+fn wallpaper_step(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("desktop") {
+        return not_chosen();
+    }
+    if !have("gsettings") {
+        return Outcome::Skipped("not a GNOME desktop".into());
+    }
+    if env_on("DEFER_DESKTOP") {
+        return held_back(ctx);
+    }
+    let wall = wallpaper(ctx);
+    let saved = ctx
+        .paths
+        .setup()
+        .join("wallpaper")
+        .join(wall.file_name().expect("a file"));
+    if std::fs::read(&saved).ok() != std::fs::read(&wall).ok()
+        && let Err(e) = ctx.copy_into(wall.parent().expect("a folder"), &[saved])
+    {
+        ctx.warn(e);
+        return Outcome::Failed("couldn't copy the wallpaper".into());
+    }
+    let uri = format!("file://{}", wall.display());
+    for (schema, key) in [
+        ("org.gnome.desktop.background", "picture-uri"),
+        ("org.gnome.desktop.background", "picture-uri-dark"),
+        ("org.gnome.desktop.screensaver", "picture-uri"), // the lock screen
+    ] {
+        ctx.run(cmd("gsettings", &["set", schema, key, &uri]));
+    }
+    ctx.did("set");
+    Outcome::Done
+}
+
+// --- 8. App settings ----------------------------------------------------------------------
+
+fn running(pattern: &[&str]) -> bool {
+    Command::new("pgrep")
+        .args(pattern)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn app_settings(ctx: &Ctx) -> Outcome {
+    let saved = ctx.paths.setup().join("apps");
+    if !saved.is_dir() {
+        return Outcome::Skipped("no saved app settings".into());
+    }
+    let home = &ctx.paths.home;
+    let problems = std::cell::RefCell::new(Vec::new());
+    // An app that's open is left for the next run: the step then counts as skipped.
+    let mut skipped = None;
+    let put = |src: &Path, dst: PathBuf| {
+        if let Err(e) = ctx.put_file(src, &dst, true) {
+            problems.borrow_mut().push(e);
+        }
+    };
+    // Apps that start at login, named after the app's Flatpak ID
+    let mut autostart: Vec<PathBuf> = std::fs::read_dir(saved.join("autostart"))
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    autostart.sort();
+    for f in autostart
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "desktop"))
+    {
+        let stem = f.file_stem().unwrap_or_default().to_string_lossy();
+        if ctx.choices.chosen(&format!("flatpak:{stem}")) {
+            put(
+                f,
+                home.join(".config/autostart")
+                    .join(f.file_name().expect("a file")),
+            );
+        }
+    }
+    let desktop = ctx.choices.chosen("desktop");
+    if desktop && saved.join("mimeapps.list").is_file() {
+        put(
+            &saved.join("mimeapps.list"),
+            home.join(".config/mimeapps.list"),
+        );
+    }
+    // Display settings (scale, resolution): only when the same screen is connected
+    if desktop && saved.join("monitors.xml").is_file() {
+        match std::fs::read_to_string(saved.join("monitors.xml"))
+            .ok()
+            .and_then(|xml| monitors_for_here(&xml))
+        {
+            Some(xml) => match tempfile::NamedTempFile::new()
+                .and_then(|mut f| std::io::Write::write_all(&mut f, xml.as_bytes()).map(|()| f))
+            {
+                Ok(f) => put(f.path(), home.join(".config/monitors.xml")),
+                Err(e) => problems.borrow_mut().push(e.to_string()),
+            },
+            None => ctx.note("saved display settings are for another screen (or no desktop is running); left alone"),
+        }
+    }
+    let qbit = saved.join("qBittorrent");
+    if qbit.join("qBittorrent.conf").is_file() && ctx.choices.chosen("pkg:qbittorrent") {
+        if running(&["-x", "qbittorrent"]) {
+            skipped = Some(
+                "qBittorrent is open; close it and run dot install again (it saves its settings on exit)",
+            );
+        } else {
+            put(
+                &qbit.join("qBittorrent.conf"),
+                home.join(".config/qBittorrent/qBittorrent.conf"),
+            );
+            let mut themes: Vec<PathBuf> = std::fs::read_dir(qbit.join("themes"))
+                .map(|d| {
+                    d.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file())
+                        .collect()
+                })
+                .unwrap_or_default();
+            themes.sort();
+            for t in themes {
+                let name = t.file_name().expect("a file").to_owned();
+                put(&t, home.join(".config/qBittorrent/themes").join(name));
+            }
+        }
+    }
+    // Brave Origin's own settings (scripts/brave-settings.py: an allowlist, merged into its
+    // profile). Brave rewrites its settings file while open and on closing, so only when closed.
+    let prefs = home.join(".config/BraveSoftware/Brave-Origin/Default/Preferences");
+    let local_state = home.join(".config/BraveSoftware/Brave-Origin/Local State");
+    if saved.join("brave-settings.json").is_file() && ctx.choices.chosen("app:brave-origin") {
+        if running(&["-f", "^/opt/brave.com/brave-origin/brave"]) {
+            skipped = Some(
+                "Brave Origin is open; close it and run dot install again to put back its settings",
+            );
+        } else if ctx.dry_run {
+            ctx.line(format!(
+                "would put back Brave Origin's saved settings in {}",
+                ctx.tilde(&prefs)
+            ));
+        } else {
+            for f in [&prefs, &local_state] {
+                let orig = PathBuf::from(format!("{}.orig", f.display()));
+                if f.is_file() && !orig.exists() {
+                    let _ = std::fs::copy(f, &orig);
+                }
+            }
+            let mut c = Command::new("python3");
+            c.arg("-I")
+                .arg(ctx.paths.dotfiles.join("scripts/brave-settings.py"))
+                .arg("restore")
+                .arg(saved.join("brave-settings.json"))
+                .arg(&prefs)
+                .arg(ctx.paths.setup().join("wallpaper"));
+            if ctx.run(c) {
+                ctx.did("Brave Origin's settings put back (from its next start)");
+            } else {
+                problems
+                    .borrow_mut()
+                    .push("Brave Origin's settings couldn't be put back".into());
+            }
+        }
+    }
+    ctx.note("apps that start at login, and display settings, apply from your next login");
+    let problems = problems.into_inner();
+    if problems.is_empty() {
+        skipped.map_or(Outcome::Done, |why| Outcome::Skipped(why.into()))
+    } else {
+        for p in &problems {
+            ctx.warn(p);
+        }
+        Outcome::Failed("some settings weren't put back".into())
+    }
+}
+
+/// The saved monitors.xml with each screen's serial number filled in from the screens
+/// connected now (dot push leaves the serials out): the screen on the same connector with
+/// the same maker and model, or else the only connected screen of that maker and model.
+/// None if a screen it names isn't connected (or two identical screens can't be told
+/// apart), so display settings saved on one computer are never used with another screen.
+fn monitors_for_here(saved: &str) -> Option<String> {
+    let live = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.gnome.Mutter.DisplayConfig",
+            "--object-path",
+            "/org/gnome/Mutter/DisplayConfig",
+            "--method",
+            "org.gnome.Mutter.DisplayConfig.GetCurrentState",
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    fill_serials(saved, &String::from_utf8_lossy(&live.stdout))
+}
+
+/// [`monitors_for_here`]'s work, given GNOME's answer (for tests).
+pub fn fill_serials(saved: &str, live: &str) -> Option<String> {
+    // Connected screens, from GNOME: (('eDP-1', 'maker', 'model', 'serial'), [modes…
+    let screens_re =
+        regex::Regex::new(r"\(\('([^']*)', '([^']*)', '([^']*)', '([^']*)'\), \[").ok()?;
+    let screens: Vec<[String; 4]> = screens_re
+        .captures_iter(live)
+        .map(|c| [1, 2, 3, 4].map(|i| c[i].to_owned()))
+        .collect();
+    let spec_re = regex::Regex::new(r"(?s)<monitorspec>.*?</monitorspec>").ok()?;
+    let tag = |spec: &str, name: &str| {
+        regex::Regex::new(&format!("<{name}>([^<]*)</{name}>"))
+            .ok()?
+            .captures(spec)
+            .map(|c| c[1].to_owned())
+    };
+    let mut missing = false;
+    let filled = spec_re.replace_all(saved, |m: &regex::Captures| {
+        let spec = &m[0];
+        let (conn, vendor, product) = (
+            tag(spec, "connector"),
+            tag(spec, "vendor"),
+            tag(spec, "product"),
+        );
+        let same_model: Vec<&String> = screens
+            .iter()
+            .filter(|s| Some(&s[1]) == vendor.as_ref() && Some(&s[2]) == product.as_ref())
+            .map(|s| &s[3])
+            .collect();
+        let on_connector: Vec<&String> = screens
+            .iter()
+            .filter(|s| {
+                Some(&s[0]) == conn.as_ref()
+                    && Some(&s[1]) == vendor.as_ref()
+                    && Some(&s[2]) == product.as_ref()
+            })
+            .map(|s| &s[3])
+            .collect();
+        // Two identical screens: only the connector tells them apart.
+        let serial = on_connector
+            .first()
+            .copied()
+            .or_else(|| (same_model.len() == 1).then(|| same_model[0]));
+        match serial {
+            Some(s) => spec.replace(
+                "<serial>@SERIAL@</serial>",
+                &format!("<serial>{s}</serial>"),
+            ),
+            None => {
+                missing = true;
+                spec.to_owned()
+            }
+        }
+    });
+    (!missing).then(|| filled.into_owned())
+}
+
+// --- 9. Obsidian --------------------------------------------------------------------------
+
+/// Notes come from your private GitHub repo "obsidian-vault" (not this repo); the vault's
+/// settings (theme, which plugins are on) from setup/apps/obsidian/ if the vault has none.
+fn obsidian(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("notes") {
+        return not_chosen();
+    }
+    let vault = &ctx.paths.vault;
+    let shown = ctx.tilde(vault);
+    if !vault.exists() {
+        let have_repo =
+            have("gh") && ctx.run_quiet_ok(cmd("gh", &["repo", "view", "obsidian-vault"]));
+        if !have_repo {
+            return Outcome::Skipped(
+                "no obsidian-vault repo found on GitHub (or gh isn't signed in), so no notes cloned".into(),
+            );
+        }
+        let mut c = cmd("gh", &["repo", "clone", "obsidian-vault"]);
+        c.arg(vault).args(["--", "--quiet"]);
+        if !ctx.run(c) {
+            return Outcome::Failed("couldn't clone the notes".into());
+        }
+        ctx.did(format!("notes cloned to {shown}"));
+    } else if vault.join(".git").is_dir()
+        && !ctx.run_quiet_ok(cmd_in(vault, &["rev-parse", "-q", "--verify", "HEAD"]))
+    {
+        // The vault was cloned while the notes repo was still empty: fetch the notes now.
+        if ctx.dry_run {
+            ctx.line(format!(
+                "would fetch the notes into {shown}, if the notes repo has any by now"
+            ));
+        } else if ctx.run_quiet_ok(cmd_in(vault, &["fetch", "-q", "origin"]))
+            && ctx.run_quiet_ok(cmd_in(
+                vault,
+                &["rev-parse", "-q", "--verify", "origin/main"],
+            ))
+        {
+            ctx.run_quiet_ok(cmd_in(
+                vault,
+                &["checkout", "-q", "-f", "-B", "main", "origin/main"],
+            ));
+            ctx.run_quiet_ok(cmd_in(vault, &["branch", "-q", "-u", "origin/main"]));
+            ctx.line(format!("notes fetched into {shown}"));
+        } else {
+            ctx.line("vault already there; the notes repo is still empty");
+        }
+    } else {
+        ctx.line(format!("vault already there: {shown}"));
+    }
+    // Only into a vault that's there: making the folder here would stop the notes from
+    // being cloned on a later run.
+    let saved = ctx.paths.setup().join("apps/obsidian");
+    if saved.is_dir() && vault.is_dir() && !vault.join(".obsidian/appearance.json").exists() {
+        let mut mk = Command::new("mkdir");
+        mk.arg("-p").arg(vault.join(".obsidian"));
+        let mut cp = Command::new("cp");
+        cp.args(["-r", "--update=none"])
+            .arg(format!("{}/.", saved.display()))
+            .arg(format!("{}/", vault.join(".obsidian").display()));
+        if ctx.run(mk) && ctx.run(cp) {
+            ctx.did("Obsidian settings and Catppuccin theme added to the vault");
+        }
+    }
+    register_obsidian_vault(ctx);
+    Outcome::Done
+}
+
+fn cmd_in(dir: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(args);
+    c
+}
+
+/// Adds the vault to Obsidian's list and makes it the one that opens, so Obsidian opens
+/// straight into it. Only while Obsidian is closed: it rewrites this list when it quits.
+fn register_obsidian_vault(ctx: &Ctx) {
+    let vault = &ctx.paths.vault;
+    if !vault.is_dir() {
+        return;
+    }
+    let home = &ctx.paths.home;
+    let list =
+        if have("flatpak") && ctx.run_quiet_ok(cmd("flatpak", &["info", "md.obsidian.Obsidian"])) {
+            home.join(".var/app/md.obsidian.Obsidian/config/obsidian/obsidian.json")
+        } else if have("obsidian") {
+            home.join(".config/obsidian/obsidian.json")
+        } else {
+            ctx.line("Obsidian isn't installed yet; run dot install again after installing it");
+            return;
+        };
+    if running(&["-x", "obsidian"]) {
+        ctx.line("Obsidian is open: close it and run dot install again, or choose \"Open folder as vault\"");
+        return;
+    }
+    if ctx.dry_run {
+        ctx.line(format!(
+            "would make Obsidian open your vault ({})",
+            ctx.tilde(&list)
+        ));
+        return;
+    }
+    match add_vault(&list, &vault.to_string_lossy()) {
+        Ok(true) => ctx.line("Obsidian will open your vault (already in its list)"),
+        Ok(false) => ctx.line("vault added to Obsidian; it opens straight into it"),
+        Err(e) => ctx.warn(format!("couldn't update Obsidian's list of vaults: {e}")),
+    }
+}
+
+/// Makes `vault` the one Obsidian opens in its list (obsidian.json), adding it if it isn't
+/// there. Ok(true) if it was there already.
+pub fn add_vault(list: &Path, vault: &str) -> Result<bool, String> {
+    use serde_json::{Value, json};
+    let mut data: Value = std::fs::read_to_string(list)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let vaults = data
+        .as_object_mut()
+        .expect("an object")
+        .entry("vaults")
+        .or_insert_with(|| json!({}));
+    if !vaults.is_object() {
+        *vaults = json!({});
+    }
+    let vaults = vaults.as_object_mut().expect("an object");
+    let mut known = false;
+    for v in vaults.values_mut() {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("open"); // only this vault opens
+            if !known && o.get("path").and_then(Value::as_str) == Some(vault) {
+                o.insert("open".into(), json!(true));
+                known = true;
+            }
+        }
+    }
+    if !known {
+        let id: String = {
+            use std::io::Read;
+            let mut b = [0u8; 8];
+            std::fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut b))
+                .map(|()| b.iter().map(|x| format!("{x:02x}")).collect())
+                .unwrap_or_else(|_| "d07f11e5d07f11e5".into())
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        vaults.insert(id, json!({"path": vault, "ts": ts, "open": true}));
+    }
+    std::fs::create_dir_all(list.parent().expect("a folder")).map_err(|e| e.to_string())?;
+    std::fs::write(list, data.to_string()).map_err(|e| e.to_string())?;
+    Ok(known)
+}
+
+// --- 10. Safety checks ----------------------------------------------------------------------
+
+/// The secret check before commits (in the dotfiles and the vault), signed commits if this
+/// computer has an SSH key, and the weekly reminder to save settings.
+fn safety_checks(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("safety") {
+        return not_chosen();
+    }
+    let hooks = ctx.paths.dotfiles.join(".githooks");
+    for d in [&ctx.paths.dotfiles, &ctx.paths.vault] {
+        if !d.join(".git").is_dir() {
+            continue;
+        }
+        let mut c = cmd_in(d, &["config", "core.hooksPath"]);
+        c.arg(&hooks);
+        ctx.run(c);
+        ctx.did(format!("secret check before commits: {}", ctx.tilde(d)));
+    }
+    let mut ssh = Command::new("bash");
+    ssh.arg(ctx.paths.dotfiles.join("scripts/ssh-setup.sh"))
+        .arg("--signing-only");
+    ctx.run(ssh);
+    let has_systemd =
+        have("systemctl") && ctx.run_quiet_ok(cmd("systemctl", &["--user", "show-environment"]));
+    if !has_systemd {
+        return Outcome::Skipped(
+            "no systemd user session, so the weekly reminder isn't switched on".into(),
+        );
+    }
+    reminder_folder(ctx);
+    // A link to the timer from before the repo's folders moved: enable makes a new one.
+    let wants = ctx
+        .paths
+        .home
+        .join(".config/systemd/user/timers.target.wants/dotfiles-reminder.timer");
+    if wants.is_symlink() && !wants.exists() {
+        let mut c = Command::new("rm");
+        c.arg(&wants);
+        ctx.run(c);
+    }
+    ctx.run(cmd("systemctl", &["--user", "daemon-reload"]));
+    let mut enable = cmd(
+        "systemctl",
+        &["--user", "enable", "--now", "dotfiles-reminder.timer"],
+    );
+    enable.stderr(std::process::Stdio::null());
+    ctx.run(enable);
+    ctx.did("weekly reminder on (see: systemctl --user list-timers dotfiles-reminder.timer)");
+    Outcome::Done
+}
+
+/// The reminder's unit runs ~/code/github/dotfiles/bin/check.sh; dotfiles kept somewhere
+/// else get a drop-in next to it that points it at the real folder.
+fn reminder_folder(ctx: &Ctx) {
+    let dropin = ctx
+        .paths
+        .home
+        .join(".config/systemd/user/dotfiles-reminder.service.d/dotfiles-folder.conf");
+    let dotfiles = &ctx.paths.dotfiles;
+    if *dotfiles == ctx.paths.home.join("code/github/dotfiles") {
+        if dropin.exists() {
+            let mut c = cmd("rm", &["-f"]);
+            c.arg(&dropin);
+            ctx.run(c);
+        }
+        return;
+    }
+    if ctx.dry_run {
+        ctx.line(format!(
+            "would point the weekly reminder at {}",
+            ctx.tilde(dotfiles)
+        ));
+        return;
+    }
+    let shown = dotfiles.to_string_lossy();
+    // (In unit files % starts a specifier, so a literal one is written %%.)
+    let text = format!(
+        "# Written by install.sh: the dotfiles are in {shown}, not ~/code/github/dotfiles.\n[Service]\nExecStart=\nExecStart=\"{}/bin/check.sh\" --notify\n",
+        shown.replace('%', "%%")
+    );
+    if std::fs::create_dir_all(dropin.parent().expect("a folder")).is_ok()
+        && std::fs::write(&dropin, text).is_ok()
+    {
+        ctx.did(format!(
+            "weekly reminder runs {}/bin/check.sh",
+            ctx.tilde(dotfiles)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gsettings_lists() {
+        assert!(gvariant_strings("@as []").is_empty());
+        assert_eq!(gvariant_strings("['a@b.c', \"d@e\"]\n"), ["a@b.c", "d@e"]);
+        assert_eq!(
+            gvariant_list(&["a@b".into(), "c@d".into()]),
+            "['a@b', 'c@d']"
+        );
+        assert_eq!(gvariant_list(&[]), "[]");
+    }
+
+    const LIVE: &str = "(uint32 1, [(('eDP-1', 'BOE', '0x0bca', '0x00000000'), [('1920x1080@60', 1920, 1080, 60.0, 1.0, [1.0], {})], {}), (('HDMI-1', 'DEL', 'U2720Q', 'ABC123'), [], {})], [], {})";
+
+    fn saved(conn: &str, vendor: &str, product: &str) -> String {
+        format!(
+            "<monitors><monitorspec><connector>{conn}</connector><vendor>{vendor}</vendor><product>{product}</product><serial>@SERIAL@</serial></monitorspec></monitors>"
+        )
+    }
+
+    #[test]
+    fn serials_come_from_the_screen_on_the_same_connector() {
+        let out = fill_serials(&saved("HDMI-1", "DEL", "U2720Q"), LIVE).unwrap();
+        assert!(out.contains("<serial>ABC123</serial>"));
+    }
+
+    #[test]
+    fn or_the_only_one_of_that_model_on_another_connector() {
+        let out = fill_serials(&saved("DP-2", "DEL", "U2720Q"), LIVE).unwrap();
+        assert!(out.contains("<serial>ABC123</serial>"));
+    }
+
+    #[test]
+    fn a_screen_that_isnt_connected_leaves_them_alone() {
+        assert_eq!(fill_serials(&saved("HDMI-1", "LG", "27GL"), LIVE), None);
+    }
+
+    #[test]
+    fn obsidian_opens_the_vault_whether_new_or_known() {
+        let t = tempfile::tempdir().unwrap();
+        let list = t.path().join("obsidian/obsidian.json");
+        assert_eq!(add_vault(&list, "/h/notes"), Ok(false));
+        assert_eq!(add_vault(&list, "/h/notes"), Ok(true));
+        let other = r#"{"vaults":{"x":{"path":"/other","open":true}},"theme":"dark"}"#;
+        std::fs::write(&list, other).unwrap();
+        assert_eq!(add_vault(&list, "/h/notes"), Ok(false));
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+        assert_eq!(v["theme"], "dark"); // the rest is kept
+        assert!(v["vaults"]["x"].get("open").is_none()); // only this vault opens
+        let ours: Vec<_> = v["vaults"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|v| v["path"] == "/h/notes")
+            .collect();
+        assert_eq!(ours.len(), 1);
+        assert_eq!(ours[0]["open"], true);
+    }
+}

@@ -7,9 +7,9 @@ use crate::Ui;
 use adw::prelude::*;
 use dot_core::git;
 use dot_core::pull::{self, Pulled};
-use dot_core::push;
 use dot_core::style::Style;
 use dot_core::ui::{self as core_ui, Answer, Event, Outcome, Preview, Question};
+use dot_core::{install, push};
 use gtk::glib;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ use std::sync::mpsc;
 pub enum Kind {
     Push,
     Pull,
+    Install,
 }
 
 enum Msg {
@@ -31,6 +32,7 @@ enum Msg {
 enum Finished {
     Push(u8),
     Pull(Pulled),
+    Install(u8),
 }
 
 /// The command's side: sends each event to the window, and waits for answers.
@@ -88,6 +90,15 @@ impl Ui {
                     },
                 )),
                 Kind::Pull => Finished::Pull(pull::run(&paths, &ui)),
+                // The window's button was the go-ahead: no "Continue?" here.
+                Kind::Install => Finished::Install(install::run(
+                    &paths,
+                    &ui,
+                    &install::Options {
+                        yes: true,
+                        ..install::Options::default()
+                    },
+                )),
             };
             let _ = tx.send_blocking(Msg::Finished(finished));
         });
@@ -104,8 +115,13 @@ impl Page {
         let title = match kind {
             Kind::Push => "Save to GitHub",
             Kind::Pull => "Get changes",
+            Kind::Install => "Configs and desktop",
         };
-        let steps = adw::PreferencesGroup::builder().title("Steps").build();
+        // Hidden until there are steps (dot install asks your name first, on a new computer).
+        let steps = adw::PreferencesGroup::builder()
+            .title("Steps")
+            .visible(false)
+            .build();
         let messages = adw::PreferencesGroup::builder()
             .title("What happened")
             .visible(false)
@@ -195,13 +211,37 @@ impl Page {
 
     fn event(&self, e: Event) {
         match e {
+            // All the steps, before they run: dimmed until their turn.
+            Event::Plan(steps) => {
+                self.steps.set_visible(true);
+                for (i, label) in steps.iter().enumerate() {
+                    let row = adw::ActionRow::builder()
+                        .title(glib::markup_escape_text(label))
+                        .css_classes(["dim-label"])
+                        .build();
+                    let spinner = adw::Spinner::builder().visible(false).build();
+                    row.add_prefix(&spinner);
+                    self.steps.add(&row);
+                    self.rows.borrow_mut().insert(i.to_string(), (row, spinner));
+                }
+            }
             Event::Begin { id, label } => {
-                let row = adw::ActionRow::builder().title(&label).build();
+                self.steps.set_visible(true);
+                if let Some((row, spinner)) = self.rows.borrow().get(&id) {
+                    row.remove_css_class("dim-label");
+                    spinner.set_visible(true);
+                    return;
+                }
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&label))
+                    .build();
                 let spinner = adw::Spinner::new();
                 row.add_prefix(&spinner);
                 self.steps.add(&row);
                 self.rows.borrow_mut().insert(id, (row, spinner));
             }
+            // The terminal's box and table: the page has its own title and steps.
+            Event::Header { .. } | Event::Summary(_) => {}
             Event::End { id, outcome } => {
                 if let Some((row, spinner)) = self.rows.borrow().get(&id) {
                     let (icon, class, why) = match outcome {
@@ -225,7 +265,7 @@ impl Page {
             Event::Warn(m) => self.message("dialog-warning-symbolic", "warning", &m),
             Event::Error(m) => self.message("dialog-error-symbolic", "error", &m),
             Event::Hint(m) => self.message("dialog-information-symbolic", "dim-label", &m),
-            Event::Text(t) | Event::Line(t) => {
+            Event::Text(t) => {
                 let label = gtk::Label::builder()
                     .label(&t)
                     .xalign(0.0)
@@ -240,7 +280,8 @@ impl Page {
                 self.messages.add(&label);
                 self.messages.set_visible(true);
             }
-            Event::Output(line) => {
+            // A step's own lines go with the commands' output, under Details.
+            Event::Output(line) | Event::Line(line) => {
                 let mut end = self.log.end_iter();
                 self.log.insert(&mut end, &format!("{line}\n"));
                 let mark = self.log.create_mark(None, &self.log.end_iter(), false);
@@ -345,7 +386,69 @@ impl Page {
             Question::YesNo { default, .. } => {
                 send(if default { Answer::Yes } else { Answer::No });
             }
+            Question::Identity { name, email } => self.ask_identity(&name, &email, send),
         }
+    }
+
+    /// Your name and email for git commits: asked once on a computer.
+    fn ask_identity(&self, name: &str, email: &str, send: impl Fn(Answer) + 'static) {
+        let group = adw::PreferencesGroup::builder()
+            .title("Your name and email for git commits")
+            .description("Asked once on this computer; kept in ~/.config/git/user.gitconfig.")
+            .build();
+        let name_row = adw::EntryRow::builder().title("Name").text(name).build();
+        let email_row = adw::EntryRow::builder().title("Email").text(email).build();
+        group.add(&name_row);
+        group.add(&email_row);
+        let skip = gtk::Button::builder()
+            .label("Skip")
+            .css_classes(["pill"])
+            .build();
+        let save = gtk::Button::builder()
+            .label("Use these")
+            .css_classes(["pill", "suggested-action"])
+            .build();
+        let buttons = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .build();
+        buttons.append(&skip);
+        buttons.append(&save);
+        self.slot.append(&group);
+        self.slot.append(&buttons);
+        let send = Rc::new(send);
+        let done = Rc::new(glib::clone!(
+            #[weak]
+            group,
+            #[weak]
+            buttons,
+            move || {
+                group.set_sensitive(false);
+                buttons.set_visible(false);
+            }
+        ));
+        save.connect_clicked(glib::clone!(
+            #[strong]
+            send,
+            #[strong]
+            done,
+            #[weak]
+            name_row,
+            #[weak]
+            email_row,
+            move |_| {
+                done();
+                send(Answer::Identity(
+                    name_row.text().to_string(),
+                    email_row.text().to_string(),
+                ));
+            }
+        ));
+        skip.connect_clicked(move |_| {
+            done();
+            send(Answer::No);
+        });
+        save.grab_focus();
     }
 
     fn finished(self: &Rc<Self>, f: Finished) {
@@ -355,6 +458,7 @@ impl Page {
         let (ok, name) = match &f {
             Finished::Push(code) => (*code == 0, "push"),
             Finished::Pull(p) => (p.code == 0, "pull"),
+            Finished::Install(code) => (*code == 0, "install"),
         };
         self.banner.set_title(&if ok {
             "Done".to_owned()

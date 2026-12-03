@@ -4,13 +4,21 @@
 
 use dot_core::git;
 use dot_core::style::Style;
-use dot_core::ui::{Answer, Event, Preview, Question, Ui};
+use dot_core::ui::{Answer, Event, Outcome, Preview, Question, Ui};
+use std::cell::Cell;
 use std::io::IsTerminal;
+use std::time::Instant;
 
 pub struct Terminal {
     pub s: Style,
     /// YES_ALL=1, or --yes: every question answers yes, and says so.
     pub yes_all: bool,
+    /// A setup command's steps (dot install): how many, which one is running, and when it
+    /// started. Push and pull have none, and show no steps.
+    steps: Cell<usize>,
+    step: Cell<usize>,
+    step_start: Cell<Option<Instant>>,
+    start: Instant,
 }
 
 impl Terminal {
@@ -18,6 +26,95 @@ impl Terminal {
         Terminal {
             s: Style::for_stdout(),
             yes_all: yes || std::env::var("YES_ALL").is_ok_and(|v| v == "1"),
+            steps: Cell::new(0),
+            step: Cell::new(0),
+            step_start: Cell::new(None),
+            start: Instant::now(),
+        }
+    }
+
+    /// Inside a step, messages are indented under its title.
+    fn indent(&self) -> &'static str {
+        if self.step_start.get().is_some() {
+            "    "
+        } else {
+            ""
+        }
+    }
+
+    /// The box at the start of a setup command.
+    fn header(&self, title: &str, lines: &[String]) {
+        let s = &self.s;
+        let w = lines
+            .iter()
+            .map(|l| l.chars().count())
+            .chain([title.chars().count()])
+            .max()
+            .unwrap_or(0);
+        let bar = "─".repeat(w + 4);
+        let pad = |text: &str| " ".repeat(w - text.chars().count());
+        println!("\n{}╭{bar}╮{}", s.acc, s.n);
+        println!(
+            "{}│{}  {}{title}{}{}  {}│{}",
+            s.acc,
+            s.n,
+            s.b,
+            s.n,
+            pad(title),
+            s.acc,
+            s.n
+        );
+        for l in lines {
+            println!("{}│{}  {l}{}  {}│{}", s.acc, s.n, pad(l), s.acc, s.n);
+        }
+        println!("{}╰{bar}╯{}", s.acc, s.n);
+    }
+
+    /// The table of steps at the end, and how it went.
+    fn summary(&self, results: &[(String, Outcome, u64)]) {
+        let s = &self.s;
+        let w = results
+            .iter()
+            .map(|(t, ..)| t.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(46);
+        println!("\n{}{}── Summary {}{}", s.acc, s.b, "─".repeat(w + 2), s.n);
+        let mut failed = 0;
+        for (title, outcome, secs) in results {
+            let title: String = if title.chars().count() > w {
+                title.chars().take(w - 1).chain(['…']).collect()
+            } else {
+                title.clone()
+            };
+            let (icon, col, word) = match outcome {
+                Outcome::Done => (
+                    "✔",
+                    s.ok,
+                    if *secs >= 2 {
+                        time(*secs)
+                    } else {
+                        String::new()
+                    },
+                ),
+                Outcome::Skipped(_) => ("↷", s.warn, "skipped".into()),
+                Outcome::Failed(_) => {
+                    failed += 1;
+                    ("✘", s.err, "FAILED".into())
+                }
+            };
+            let pad = " ".repeat(w - title.chars().count());
+            println!("  {col}{icon}{} {title}{pad}  {}{word}{}", s.n, s.dim, s.n);
+        }
+        let took = time(self.start.elapsed().as_secs());
+        if failed > 0 {
+            let steps = if failed == 1 { "step" } else { "steps" };
+            println!(
+                "\n{}{}✘ {failed} {steps} failed.{} Fix the cause (see its messages above) and run it again;\n  finished parts are skipped. Took {took}.",
+                s.err, s.b, s.n
+            );
+        } else {
+            println!("\n{}{}✔ All done{} in {took}.", s.ok, s.b, s.n);
         }
     }
 
@@ -74,12 +171,42 @@ impl Ui for Terminal {
     fn event(&self, event: Event) {
         let s = &self.s;
         match event {
+            Event::Plan(steps) => self.steps.set(steps.len()),
+            Event::Begin { label, .. } if self.steps.get() > 0 => {
+                self.step.set(self.step.get() + 1);
+                self.step_start.set(Some(Instant::now()));
+                println!(
+                    "\n{}{}[{}/{}] {}{}{label}{}",
+                    s.acc,
+                    s.b,
+                    self.step.get(),
+                    self.steps.get(),
+                    s.n,
+                    s.b,
+                    s.n
+                );
+            }
+            Event::End { outcome, .. } if self.steps.get() > 0 => {
+                let secs = self.step_start.take().map_or(0, |t| t.elapsed().as_secs());
+                let when = if secs >= 2 {
+                    format!(" {}{}{}", s.dim, time(secs), s.n)
+                } else {
+                    String::new()
+                };
+                match outcome {
+                    Outcome::Done => println!("    {}✔ done{}{when}", s.ok, s.n),
+                    Outcome::Skipped(why) => println!("    {}↷ skipped:{} {why}", s.warn, s.n),
+                    Outcome::Failed(why) => println!("    {}✘ failed ({why}){}{when}", s.err, s.n),
+                }
+            }
             Event::Begin { id, label } if id == "snapshot" && Terminal::interactive() => {
                 println!("{}{label}…{}", s.dim, s.n);
             }
             Event::Begin { .. } | Event::End { .. } => {}
-            Event::Done(m) => println!("{}✔{} {m}", s.ok, s.n),
-            Event::Warn(m) => println!("{}!{} {m}", s.warn, s.n),
+            Event::Header { title, lines } => self.header(&title, &lines),
+            Event::Summary(results) => self.summary(&results),
+            Event::Done(m) => println!("{}{}✔{} {m}", self.indent(), s.ok, s.n),
+            Event::Warn(m) => println!("{}{}!{} {m}", self.indent(), s.warn, s.n),
             Event::Error(m) => eprintln!("{}✘{} {m}", s.err, s.n),
             Event::Hint(m) => eprintln!("  {}{m}{}", s.dim, s.n),
             Event::Text(t) | Event::Output(t) => println!("{t}"),
@@ -111,6 +238,28 @@ impl Ui for Terminal {
                     default
                 };
                 if yes { Answer::Yes } else { Answer::No }
+            }
+            Question::Identity { name, email } => {
+                if !Terminal::interactive() {
+                    return Answer::Cancel; // asked again next time, in a terminal
+                }
+                let s = &self.s;
+                println!(
+                    "\n  {}Your name and email for git commits{} {}(asked once on this computer; Enter keeps it){}",
+                    s.b, s.n, s.dim, s.n
+                );
+                let ask = |prompt: &str, initial: &str| {
+                    dialoguer::Input::<String>::with_theme(&theme)
+                        .with_prompt(prompt)
+                        .with_initial_text(initial)
+                        .allow_empty(true)
+                        .interact_text()
+                        .ok()
+                };
+                match (ask("Name", &name), ask("Email", &email)) {
+                    (Some(n), Some(e)) => Answer::Identity(n, e),
+                    _ => Answer::Cancel,
+                }
             }
             Question::Save { mut message } => {
                 if !Terminal::interactive() {
@@ -152,5 +301,14 @@ impl Ui for Terminal {
 
     fn captures_output(&self) -> bool {
         false
+    }
+}
+
+/// A time as the bash scripts say it: 42s, 3m 05s.
+fn time(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
     }
 }

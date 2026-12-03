@@ -2,10 +2,12 @@
 //! share it. It grows as each command moves here from bin/*.sh in its own phase
 //! (docs/maintenance.md, "The Rust app"); until then the commands run the bash scripts.
 
+pub mod added;
 pub mod choices;
 pub mod commands;
 pub mod fonts;
 pub mod git;
+pub mod install;
 pub mod links;
 pub mod paths;
 pub mod pull;

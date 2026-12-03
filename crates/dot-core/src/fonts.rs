@@ -117,24 +117,6 @@ pub fn fetch_checked(
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
 
-/// Copies files into a folder (made if needed), or in a dry run says it would.
-fn copy_into(ctx: &Ctx, dir: &Path, files: &[PathBuf]) -> Result<(), String> {
-    if ctx.dry_run {
-        ctx.line(format!(
-            "would copy {} file(s) into {}",
-            files.len(),
-            ctx.tilde(dir)
-        ));
-        return Ok(());
-    }
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    for f in files {
-        let name = f.file_name().expect("a file");
-        std::fs::copy(f, dir.join(name)).map_err(|e| format!("{}: {e}", f.display()))?;
-    }
-    Ok(())
-}
-
 /// The step: downloads whichever of the two is chosen and isn't the pinned version.
 pub fn install_fonts(ctx: &Ctx) -> Outcome {
     let home = &ctx.paths.home;
@@ -195,7 +177,7 @@ pub fn install_fonts(ctx: &Ctx) -> Outcome {
             if files.is_empty() {
                 return Err("the Nerd Font archive has no RobotoMonoNerdFont files".into());
             }
-            copy_into(ctx, &nerd_font_dir(home), &files)?;
+            ctx.copy_into(&nerd_font_dir(home), &files)?;
             if !ctx.dry_run {
                 std::fs::write(pin_file(home), format!("{NERD_FONT_SHA256}\n"))
                     .map_err(|e| e.to_string())?;
@@ -221,7 +203,7 @@ pub fn install_fonts(ctx: &Ctx) -> Outcome {
                 )?;
                 files.push(to);
             }
-            copy_into(ctx, &mono_font_dir(home), &files)?;
+            ctx.copy_into(&mono_font_dir(home), &files)?;
             ctx.did("Roboto Mono");
         }
         Ok(())

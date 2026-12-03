@@ -239,6 +239,7 @@ impl Ui {
             "edit" => self.edit(),
             "push" => self.start_native(native::Kind::Push),
             "pull" => self.start_native(native::Kind::Pull),
+            "install" => self.start_native(native::Kind::Install),
             _ => self.start_terminal(name, Vec::new()),
         }
     }

@@ -30,6 +30,12 @@ pub enum Event {
     Output(String),
     /// What a save would commit, before it's asked about.
     Preview(Vec<Preview>),
+    /// The title and what a setup command does, before it starts (the terminal's box).
+    Header { title: String, lines: Vec<String> },
+    /// The steps about to run, in order (the terminal numbers them: [3/11]).
+    Plan(Vec<String>),
+    /// How each step went, with its time in seconds, at the end.
+    Summary(Vec<(String, Outcome, u64)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +65,8 @@ pub enum Question {
     Save { message: String },
     /// Yes or no; Enter (or no one to ask) gives `default`.
     YesNo { text: String, default: bool },
+    /// Your name and email for git commits (asked once on a computer), with suggestions.
+    Identity { name: String, email: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +76,8 @@ pub enum Answer {
     Cancel,
     Yes,
     No,
+    /// A name and an email.
+    Identity(String, String),
 }
 
 pub trait Ui {

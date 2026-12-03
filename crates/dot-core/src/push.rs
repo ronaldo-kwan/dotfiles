@@ -79,7 +79,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
         }) {
             Answer::Save(m) if !m.trim().is_empty() => message = m.trim().to_owned(),
             Answer::Save(_) | Answer::Yes => {}
-            Answer::Cancel | Answer::No => {
+            Answer::Cancel | Answer::No | Answer::Identity(..) => {
                 ui.event(Event::Text("Nothing was saved.".into()));
                 return 0;
             }

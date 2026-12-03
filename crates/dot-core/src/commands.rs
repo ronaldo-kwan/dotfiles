@@ -111,7 +111,7 @@ you say yes.
         label: "Configs and desktop",
         what: "Config links, fonts, Flatpaks, extensions, desktop settings",
         help: "\
-Runs install.sh: config links, fonts, Flatpak apps, GNOME extensions, desktop and app
+Sets up config links, fonts, Flatpak apps, GNOME extensions, desktop and app
 settings, the secret check and the weekly reminder. Safe to run again.
 
   dot install

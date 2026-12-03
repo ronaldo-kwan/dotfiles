@@ -60,7 +60,7 @@
       "group": "setup",
       "label": "Configs and desktop",
       "what": "Config links, fonts, Flatpaks, extensions, desktop settings",
-      "help": "Runs install.sh: config links, fonts, Flatpak apps, GNOME extensions, desktop and app\nsettings, the secret check and the weekly reminder. Safe to run again.\n\n  dot install\n  dot install --yes        yes to every question"
+      "help": "Sets up config links, fonts, Flatpak apps, GNOME extensions, desktop and app\nsettings, the secret check and the weekly reminder. Safe to run again.\n\n  dot install\n  dot install --yes        yes to every question"
     },
     {
       "name": "apps",
