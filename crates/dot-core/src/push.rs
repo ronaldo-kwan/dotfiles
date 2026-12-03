@@ -1,0 +1,208 @@
+//! dot push: saves this computer's settings and your notes to GitHub. Refreshes the
+//! snapshots in setup/ first, shows what will be saved, and asks before committing and
+//! pushing. The same as cmd_push in the bash dot.
+
+use crate::git;
+use crate::paths::Paths;
+use crate::repo;
+use crate::ui::{self, Answer, Event, Outcome, Preview, Question, Ui};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Only show what would be saved.
+    pub dry_run: bool,
+    /// Refresh the snapshots in setup/ first (scripts/snapshot.sh).
+    pub snapshot: bool,
+    /// Don't ask.
+    pub yes: bool,
+    /// The dotfiles' commit message; empty: one that says what changed.
+    pub message: String,
+}
+
+/// How long to wait for GitHub before saying it's offline, in seconds.
+const FETCH_TIMEOUT: u32 = 10;
+
+/// Saves to GitHub. The exit code: 0 saved (or nothing to save, or cancelled), 1 failed.
+pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
+    let repos = repo::repos(paths);
+    ui.event(Event::Begin {
+        id: "fetch".into(),
+        label: "Ask GitHub what's new".into(),
+    });
+    let reached = repo::fetch(&repos, FETCH_TIMEOUT);
+    ui.event(Event::End {
+        id: "fetch".into(),
+        outcome: if reached.iter().all(|r| *r) {
+            Outcome::Done
+        } else {
+            Outcome::Skipped("couldn't reach GitHub: offline?".into())
+        },
+    });
+    for dir in &repos {
+        if !ready(paths, dir, ui) {
+            return 1;
+        }
+    }
+    if o.snapshot {
+        snapshot(paths, ui);
+    }
+
+    let todo: Vec<&PathBuf> = repos
+        .iter()
+        .filter(|d| repo::status(d, String::new()).unsaved)
+        .collect();
+    if todo.is_empty() {
+        ui.event(Event::Done(
+            "Nothing to save: everything is on GitHub".into(),
+        ));
+        return 0;
+    }
+    let mut message = if o.message.is_empty() {
+        git::auto_message(&git::changed_files(&paths.dotfiles))
+    } else {
+        o.message.clone()
+    };
+    ui.event(Event::Preview(
+        todo.iter().map(|d| preview(paths, d, &message)).collect(),
+    ));
+    if o.dry_run {
+        ui.event(Event::Hint(
+            "Dry run: nothing was committed. To save it: dot push".into(),
+        ));
+        return 0;
+    }
+    if !o.yes {
+        match ui.ask(Question::Save {
+            message: message.clone(),
+        }) {
+            Answer::Save(m) if !m.trim().is_empty() => message = m.trim().to_owned(),
+            Answer::Save(_) | Answer::Yes => {}
+            Answer::Cancel | Answer::No => {
+                ui.event(Event::Text("Nothing was saved.".into()));
+                return 0;
+            }
+        }
+    }
+    let mut code = 0;
+    for dir in todo {
+        let message = if *dir == paths.vault {
+            "Update notes"
+        } else {
+            &message
+        };
+        if !save(paths, dir, message, ui) {
+            code = 1;
+        }
+    }
+    code
+}
+
+/// Can it be pushed? Not when it isn't on a branch, or GitHub has commits it doesn't.
+fn ready(paths: &Paths, dir: &Path, ui: &dyn Ui) -> bool {
+    let name = paths.name(dir);
+    if !git::on_branch(dir) {
+        ui.event(Event::Error(format!(
+            "{name} isn't on a branch, so it can't take new commits"
+        )));
+        ui.event(Event::Hint(
+            "Get it back on main: dot pull, then dot push".into(),
+        ));
+        return false;
+    }
+    let behind = repo::behind(dir);
+    if behind > 0 {
+        let s = if behind > 1 { "s" } else { "" };
+        ui.event(Event::Error(format!(
+            "{name}: GitHub has {behind} commit{s} this computer doesn't"
+        )));
+        ui.event(Event::Hint(
+            "Get them first: dot pull, then dot push".into(),
+        ));
+        return false;
+    }
+    true
+}
+
+/// Refreshes the snapshots in setup/ (scripts/snapshot.sh). If one couldn't be, it says so
+/// and carries on: that snapshot is left as it was.
+fn snapshot(paths: &Paths, ui: &dyn Ui) {
+    ui.event(Event::Begin {
+        id: "snapshot".into(),
+        label: "Refresh the snapshots".into(),
+    });
+    let mut c = Command::new("bash");
+    c.arg(paths.dotfiles.join("scripts/snapshot.sh"));
+    let ok = ui::run(ui, c).is_ok_and(|s| s.success());
+    if ok {
+        ui.event(Event::End {
+            id: "snapshot".into(),
+            outcome: Outcome::Done,
+        });
+    } else {
+        let why = "a snapshot couldn't be refreshed; it was left as it was";
+        ui.event(Event::End {
+            id: "snapshot".into(),
+            outcome: Outcome::Failed(why.into()),
+        });
+        ui.event(Event::Warn(why.into()));
+    }
+}
+
+fn preview(paths: &Paths, dir: &Path, message: &str) -> Preview {
+    let is_notes = dir == paths.vault;
+    Preview {
+        name: paths.name(dir),
+        message: if is_notes { "Update notes" } else { message }.to_owned(),
+        files: git::status_short(dir),
+        diff: (!is_notes).then(|| {
+            (
+                git::diff_head(dir),
+                format!("git -C {} diff", paths.tilde(dir)),
+            )
+        }),
+    }
+}
+
+/// Commits what's changed (if anything), and pushes.
+fn save(paths: &Paths, dir: &Path, message: &str, ui: &dyn Ui) -> bool {
+    let name = paths.name(dir);
+    let id = format!("save {name}");
+    ui.event(Event::Begin {
+        id: id.clone(),
+        label: format!("Save {name}"),
+    });
+    let fail = |what: &str| {
+        let why = format!("{name}: couldn't {what} (see above)");
+        ui.event(Event::End {
+            id: id.clone(),
+            outcome: Outcome::Failed(format!("couldn't {what}")),
+        });
+        ui.event(Event::Error(why));
+        false
+    };
+    let git_run = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(dir).args(args);
+        ui::run(ui, c).is_ok_and(|s| s.success())
+    };
+    if git::has_changes(dir)
+        && !(git_run(&["add", "-A"]) && git_run(&["commit", "-q", "-m", message]))
+    {
+        return fail("commit");
+    }
+    if !git_run(&["push", "-q"]) {
+        return fail("push");
+    }
+    let last = git::output(dir, &["log", "--format=%h %s", "-1"]).unwrap_or_default();
+    ui.event(Event::End {
+        id,
+        outcome: Outcome::Done,
+    });
+    ui.event(Event::Done(format!(
+        "{name} saved to GitHub: {}",
+        last.trim()
+    )));
+    true
+}

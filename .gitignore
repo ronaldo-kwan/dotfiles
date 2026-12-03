@@ -28,3 +28,6 @@ setup/apps/obsidian/plugins/
 
 # The website linter's packages (npm ci installs them from package-lock.json)
 node_modules/
+
+# The Rust app's build output (cargo build)
+/target/

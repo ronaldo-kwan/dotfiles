@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Lets the dot app start its root helper with pkexec. GNOME asks for your password once,
+  then keeps the answer for a few minutes (auth_admin_keep), like sudo does. Only this one
+  program, at this path, which the .deb installs as root (crates/dot-helper). Installed as
+  /usr/share/polkit-1/actions/io.github.ronaldo_kwan.Dotfiles.policy.
+-->
+<policyconfig>
+  <vendor>dotfiles</vendor>
+  <vendor_url>https://github.com/ronaldo-kwan/dotfiles</vendor_url>
+  <icon_name>io.github.ronaldo_kwan.Dotfiles</icon_name>
+
+  <action id="io.github.ronaldo_kwan.Dotfiles.helper">
+    <description>Set up this computer with the dotfiles</description>
+    <message>Authentication is required to install apps and change system settings for the dotfiles</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/dotfiles/dot-helper</annotate>
+  </action>
+</policyconfig>

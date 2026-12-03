@@ -1,0 +1,297 @@
+//! dot push and dot pull, on real git repos: a stand-in GitHub (bare repos) for the
+//! dotfiles and the notes, this computer's clones, and another computer's.
+
+use dot_core::paths::Paths;
+use dot_core::ui::{Answer, Event, Recorder};
+use dot_core::{pull, push};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A clone with its own name and no signing (whatever your own git config says).
+fn clone(remote: &Path, to: &Path) {
+    git(
+        remote.parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
+    for (k, v) in [
+        ("user.name", "t"),
+        ("user.email", "t@t"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(to, &["config", k, v]);
+    }
+}
+
+fn commit(dir: &Path, file: &str, text: &str, message: &str) {
+    std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+    std::fs::write(dir.join(file), text).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", message]);
+}
+
+struct World {
+    _t: tempfile::TempDir,
+    paths: Paths,
+    /// The other computer's clones of the dotfiles and the notes.
+    other: PathBuf,
+    other_notes: PathBuf,
+}
+
+fn world() -> World {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let home = root.join("home");
+    let (dotfiles, vault) = (
+        home.join("code/github/dotfiles"),
+        home.join("Documents/Obsidian Vault"),
+    );
+    for (name, first) in [("dotfiles.git", "README.md"), ("notes.git", "note.md")] {
+        git(root, &["init", "-q", "--bare", "-b", "main", name]);
+        let seed = root.join(format!("seed-{name}"));
+        clone(&root.join(name), &seed);
+        commit(&seed, first, "first\n", "First");
+        git(&seed, &["push", "-q", "origin", "HEAD"]);
+    }
+    std::fs::create_dir_all(vault.parent().unwrap()).unwrap();
+    clone(&root.join("dotfiles.git"), &dotfiles);
+    clone(&root.join("notes.git"), &vault);
+    let (other, other_notes) = (root.join("other"), root.join("other-notes"));
+    clone(&root.join("dotfiles.git"), &other);
+    clone(&root.join("notes.git"), &other_notes);
+    World {
+        paths: Paths {
+            home,
+            dotfiles,
+            vault,
+        },
+        other,
+        other_notes,
+        _t: t,
+    }
+}
+
+fn opts(yes: bool) -> push::Options {
+    push::Options {
+        yes,
+        ..push::Options::default()
+    }
+}
+
+#[test]
+fn push_commits_and_pushes_both_with_their_messages() {
+    let w = world();
+    std::fs::create_dir_all(w.paths.dotfiles.join("bash")).unwrap();
+    std::fs::write(w.paths.dotfiles.join("bash/.bashrc"), "x").unwrap();
+    std::fs::write(w.paths.vault.join("today.md"), "notes").unwrap();
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &opts(true)), 0);
+    git(&w.other, &["pull", "-q"]);
+    git(&w.other_notes, &["pull", "-q"]);
+    assert_eq!(
+        git(&w.other, &["log", "-1", "--format=%s"]),
+        "Update bash config"
+    );
+    assert_eq!(
+        git(&w.other_notes, &["log", "-1", "--format=%s"]),
+        "Update notes"
+    );
+    let messages = ui.messages();
+    assert!(
+        messages[0].starts_with("✔ ~/code/github/dotfiles saved to GitHub: "),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].starts_with("✔ notes saved to GitHub: "),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn push_shows_what_it_would_save_and_asks_first() {
+    let w = world();
+    std::fs::write(w.paths.dotfiles.join("README.md"), "changed\n").unwrap();
+    let ui = Recorder::answering(vec![Answer::Save("My own message".into())]);
+    assert_eq!(push::run(&w.paths, &ui, &opts(false)), 0);
+    let preview = ui
+        .events()
+        .into_iter()
+        .find_map(|e| match e {
+            Event::Preview(p) => Some(p),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(preview.len(), 1); // the notes have nothing new
+    assert_eq!(preview[0].message, "Update docs");
+    assert_eq!(preview[0].files, [" M README.md"]);
+    assert!(preview[0].diff.as_ref().unwrap().0.contains("+changed"));
+    git(&w.other, &["pull", "-q"]);
+    assert_eq!(
+        git(&w.other, &["log", "-1", "--format=%s"]),
+        "My own message"
+    );
+}
+
+#[test]
+fn push_cancelled_or_dry_run_commits_nothing() {
+    let w = world();
+    std::fs::write(w.paths.dotfiles.join("README.md"), "changed\n").unwrap();
+    let ui = Recorder::answering(vec![Answer::Cancel]);
+    assert_eq!(push::run(&w.paths, &ui, &opts(false)), 0);
+    assert_eq!(ui.messages(), ["Nothing was saved."]);
+    let dry = push::Options {
+        dry_run: true,
+        ..opts(true)
+    };
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &dry), 0);
+    assert!(ui.messages()[0].contains("Dry run"));
+    assert_eq!(
+        git(&w.paths.dotfiles, &["log", "-1", "--format=%s"]),
+        "First"
+    );
+}
+
+#[test]
+fn push_with_nothing_to_save_says_so() {
+    let w = world();
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &opts(true)), 0);
+    assert_eq!(
+        ui.messages(),
+        ["✔ Nothing to save: everything is on GitHub"]
+    );
+}
+
+#[test]
+fn push_waits_for_pull_while_github_has_newer_commits() {
+    let w = world();
+    commit(&w.other, "a.txt", "a", "From the other computer");
+    git(&w.other, &["push", "-q"]);
+    std::fs::write(w.paths.dotfiles.join("README.md"), "mine\n").unwrap();
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &opts(true)), 1);
+    assert_eq!(
+        ui.messages(),
+        [
+            "✘ ~/code/github/dotfiles: GitHub has 1 commit this computer doesn't",
+            "  Get them first: dot pull, then dot push"
+        ]
+    );
+}
+
+#[test]
+fn push_wont_commit_when_not_on_a_branch() {
+    let w = world();
+    let head = git(&w.paths.dotfiles, &["rev-parse", "HEAD"]);
+    git(
+        &w.paths.dotfiles,
+        &["-c", "advice.detachedHead=false", "checkout", "-q", &head],
+    );
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &opts(true)), 1);
+    assert!(ui.messages()[0].contains("isn't on a branch"));
+}
+
+#[test]
+fn pull_fast_forwards_both_and_lists_the_commits() {
+    let w = world();
+    commit(&w.other, "setup/apt-packages.txt", "vlc\n", "Add VLC");
+    git(&w.other, &["push", "-q"]);
+    commit(&w.other_notes, "n.md", "n", "A note");
+    git(&w.other_notes, &["push", "-q"]);
+    let ui = Recorder::default();
+    let pulled = pull::run(&w.paths, &ui);
+    assert_eq!(pulled.code, 0);
+    assert_eq!(pulled.changed, ["setup/apt-packages.txt"]);
+    assert!(pulled.apps_changed());
+    let m = ui.messages();
+    assert_eq!(m[0], "✔ ~/code/github/dotfiles: 1 new commit(s)");
+    assert!(
+        m[1].starts_with("    ") && m[1].contains(" Add VLC ("),
+        "{m:?}"
+    );
+    assert_eq!(m[2], "✔ notes: 1 new commit(s)");
+    assert_eq!(git(&w.paths.vault, &["log", "-1", "--format=%s"]), "A note");
+}
+
+#[test]
+fn pull_with_nothing_new_changes_nothing() {
+    let w = world();
+    let ui = Recorder::default();
+    let pulled = pull::run(&w.paths, &ui);
+    assert_eq!(
+        pulled,
+        pull::Pulled {
+            code: 0,
+            changed: vec![]
+        }
+    );
+    assert_eq!(
+        ui.messages(),
+        [
+            "✔ ~/code/github/dotfiles is up to date",
+            "✔ notes is up to date"
+        ]
+    );
+}
+
+#[test]
+fn pull_never_merges_and_says_how_to_go_on() {
+    let w = world();
+    commit(&w.other, "a.txt", "theirs", "Theirs");
+    git(&w.other, &["push", "-q"]);
+    commit(&w.paths.dotfiles, "b.txt", "mine", "Mine");
+    let ui = Recorder::default();
+    assert_eq!(pull::run(&w.paths, &ui).code, 1);
+    let m = ui.messages();
+    assert!(
+        m.iter()
+            .any(|l| l.contains("couldn't get the changes for ~/code/github/dotfiles")),
+        "{m:?}"
+    );
+    assert!(
+        m.iter()
+            .any(|l| l.contains("git -C ~/code/github/dotfiles pull --rebase")),
+        "{m:?}"
+    );
+    assert_eq!(
+        git(&w.paths.dotfiles, &["log", "-1", "--format=%s"]),
+        "Mine"
+    );
+}
+
+#[test]
+fn pull_puts_a_release_checkout_back_on_main() {
+    let w = world();
+    let head = git(&w.paths.dotfiles, &["rev-parse", "HEAD"]);
+    git(
+        &w.paths.dotfiles,
+        &["-c", "advice.detachedHead=false", "checkout", "-q", &head],
+    );
+    assert_eq!(pull::run(&w.paths, &Recorder::default()).code, 0);
+    assert_eq!(
+        git(&w.paths.dotfiles, &["symbolic-ref", "--short", "HEAD"]),
+        "main"
+    );
+}

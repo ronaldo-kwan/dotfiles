@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- The app's icon: a terminal-dark tile with the dotfiles' dot, in Catppuccin Mocha colours. -->
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#1e1e2e"/>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="none" stroke="#45475a" stroke-width="2"/>
+  <path d="M34 46 L52 64 L34 82" fill="none" stroke="#89b4fa" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="84" cy="76" r="12" fill="#cba6f7"/>
+</svg>

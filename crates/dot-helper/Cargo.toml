@@ -1,0 +1,14 @@
+[package]
+name = "dot-helper"
+description = "The dot app's root helper: does the few things that need root, started through pkexec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dot-privileged.workspace = true
+
+[lints]
+workspace = true

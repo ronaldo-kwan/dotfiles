@@ -1,0 +1,373 @@
+//! dot: one command for everything in ~/code/github/dotfiles, in a terminal or a window.
+//!   dot                 opens the window (in a terminal without a screen: where things
+//!                       stand, and the commands)
+//!   dot <command>       runs one (dot help lists them)
+//!   dot help <command>  what one does, with examples (or: dot <command> --help)
+//!   dot --gui           the window (what the app launcher runs)
+//! push and pull are Rust (dot-core); the other commands still run the bash scripts (the
+//! bash dot, bin/*.sh) until each moves here (docs/maintenance.md, "The Rust app").
+//! `dot cd` is the dot() function in .bashrc.
+//!
+//! Exit codes: 0 done, 1 something failed, 2 the command line was wrong.
+//!
+//! Its arguments are read by hand, not with clap: the help and the errors are dot's own
+//! (the same as the bash dot's), and a command's arguments go to its script as they are.
+
+mod term;
+
+use dot_core::commands::{self, Command as DotCommand};
+use dot_core::paths::Paths;
+use dot_core::style::Style;
+use dot_core::ui::{Answer, Question, Ui};
+use dot_core::{pull, push, repo};
+use dot_privileged::{Client, Event, HELPER_PATH, Op};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, ExitCode, Stdio};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (cmd, rest) = match args.split_first() {
+        Some((cmd, rest)) => (cmd.as_str(), rest),
+        None => ("", &[][..]),
+    };
+    let s = Style::for_stdout();
+    match cmd {
+        "" => no_command(&s),
+        "-h" | "--help" => {
+            print!("{}", commands::usage(&s));
+            ExitCode::SUCCESS
+        }
+        "-V" | "--version" => version(),
+        "--gui" => gui(),
+        // Not in the help: for the build (site/commands.json, the .deb's tab completion).
+        "commands" => commands_out(rest),
+        "helper-ping" => helper_ping(rest),
+        _ => match commands::find(cmd) {
+            Some(c) if rest.iter().any(|a| a == "-h" || a == "--help") => {
+                // Before anything runs: the scripts would take --help as an ordinary
+                // option and start.
+                print!("{}", commands::details(c, &s));
+                ExitCode::SUCCESS
+            }
+            Some(c) => run(c, rest, &s),
+            // The old name: what dot push would save.
+            None if cmd == "save" => {
+                let mut args = vec!["--dry-run".to_owned()];
+                args.extend_from_slice(rest);
+                push(&args, &s)
+            }
+            None => unknown(cmd, &s),
+        },
+    }
+}
+
+/// `dot` alone: the window when there's a screen to show it on, else where things stand and
+/// the commands (DOT_PLAIN=1 asks for that too).
+fn no_command(s: &Style) -> ExitCode {
+    let plain = std::env::var_os("DOT_PLAIN").is_some_and(|v| !v.is_empty());
+    if has_display() && !plain && cfg!(feature = "gui") {
+        // Its own process, so this terminal is free again and Ctrl+C here doesn't close it.
+        let opened = std::env::current_exe().and_then(|exe| {
+            Command::new(exe)
+                .arg("--gui")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+        });
+        match opened {
+            Ok(_) => {
+                println!(
+                    "{}Opening the dotfiles window… (dot help: the commands for here){}",
+                    s.dim, s.n
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => err(s, &format!("couldn't open the window: {e}")),
+        }
+    }
+    println!();
+    if let Ok(paths) = Paths::discover() {
+        for status in repo::statuses(&paths) {
+            println!("{}", status.line(s));
+        }
+    }
+    print!("{}", commands::usage(s));
+    ExitCode::SUCCESS
+}
+
+fn has_display() -> bool {
+    ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
+}
+
+/// The app's version, and the dotfiles' (git describe, as the bash dot says it).
+fn version() -> ExitCode {
+    let dotfiles = Paths::discover().ok().and_then(|p| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&p.dotfiles)
+            .args(["describe", "--tags", "--always", "--dirty"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    });
+    match dotfiles {
+        Some(d) => println!("dot {} (dotfiles {d})", dot_core::VERSION),
+        None => println!("dot {}", dot_core::VERSION),
+    }
+    ExitCode::SUCCESS
+}
+
+/// Runs one of dot's commands.
+fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
+    match c.name {
+        "help" => match rest.first() {
+            None => {
+                print!("{}", commands::usage(s));
+                ExitCode::SUCCESS
+            }
+            Some(name) => match commands::find(name) {
+                Some(c) => {
+                    print!("{}", commands::details(c, s));
+                    ExitCode::SUCCESS
+                }
+                None => usage_error(s, &format!("no command called {name}"), None),
+            },
+        },
+        "cd" => {
+            err(
+                s,
+                "dot cd works from the dot() function in ~/.bashrc, which this terminal doesn't have yet",
+            );
+            hint(s, "Open a new terminal, or: cd ~/code/github/dotfiles");
+            ExitCode::FAILURE
+        }
+        "push" => push(rest, s),
+        "pull" => pull(rest, s),
+        // Everything else is still the bash dot's (it starts bin/*.sh).
+        name => run_bash(name, rest),
+    }
+}
+
+/// `dot push [message] [--dry-run|-n] [--no-snapshot] [--yes|-y]`.
+fn push(rest: &[String], s: &Style) -> ExitCode {
+    let mut o = push::Options {
+        snapshot: true,
+        ..push::Options::default()
+    };
+    let mut words = Vec::new();
+    for a in rest {
+        match a.as_str() {
+            "-n" | "--dry-run" => o.dry_run = true,
+            "--no-snapshot" => o.snapshot = false,
+            "-y" | "--yes" => o.yes = true,
+            a if a.starts_with('-') => {
+                return usage_error(s, &format!("dot push: unknown option {a}"), Some("push"));
+            }
+            a => words.push(a),
+        }
+    }
+    o.message = words.join(" ");
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    let ui = term::Terminal::new(o.yes);
+    o.yes = ui.yes_all;
+    ExitCode::from(push::run(&paths, &ui, &o))
+}
+
+/// `dot pull [--yes|-y]`: gets the changes, then offers to apply them.
+fn pull(rest: &[String], s: &Style) -> ExitCode {
+    let mut yes = false;
+    for a in rest {
+        match a.as_str() {
+            "-y" | "--yes" => yes = true,
+            a => return usage_error(s, &format!("dot pull: unknown option {a}"), Some("pull")),
+        }
+    }
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    let ui = term::Terminal::new(yes);
+    let pulled = pull::run(&paths, &ui);
+    if pulled.code != 0 || pulled.changed.is_empty() {
+        return ExitCode::from(pulled.code);
+    }
+    // Config files are links, so they're live already; settings, extensions and new links
+    // need install.sh. New apps need install-apps.sh.
+    println!();
+    let script = |name: &str, args: &[&str]| {
+        Command::new(paths.dotfiles.join("bin").join(name))
+            .args(args)
+            .status()
+            .is_ok_and(|st| st.success())
+    };
+    let asked = |text: &str| {
+        ui.ask(Question::YesNo {
+            text: text.into(),
+            default: true,
+        }) == Answer::Yes
+    };
+    if asked("Apply the changes to this computer now (dot install)?") {
+        if !script("install.sh", &["--yes"]) {
+            return ExitCode::FAILURE;
+        }
+    } else {
+        hint(s, "Apply them later: dot install");
+    }
+    if pulled.apps_changed() {
+        if asked("The app list changed. Install the new apps too (dot apps)?") {
+            if !script("install-apps.sh", &[]) {
+                return ExitCode::FAILURE;
+            }
+        } else {
+            hint(s, "Install them later: dot apps");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn paths_or_say(s: &Style) -> Option<Paths> {
+    Paths::discover()
+        .inspect_err(|e| err(s, &format!("couldn't find the dotfiles: {e}")))
+        .ok()
+}
+
+/// Hands the command to the bash dot in the dotfiles folder, in this process's place.
+fn run_bash(name: &str, rest: &[String]) -> ExitCode {
+    let s = Style::for_stdout();
+    let paths = match Paths::discover() {
+        Ok(p) => p,
+        Err(e) => {
+            err(&s, &format!("couldn't run dot {name}: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let e = Command::new(paths.dotfiles.join("dot"))
+        .arg(name)
+        .args(rest)
+        .exec();
+    err(&s, &format!("couldn't run dot {name}: {e}"));
+    ExitCode::FAILURE
+}
+
+fn unknown(cmd: &str, s: &Style) -> ExitCode {
+    if let Some(now) = commands::moved(cmd) {
+        return usage_error(s, &format!("dot {cmd} is now: {now}"), None);
+    }
+    err(s, &format!("dot has no command called {cmd}"));
+    if let Some(guess) = commands::suggest(cmd) {
+        hint(s, &format!("Did you mean: {guess}?"));
+    }
+    hint(s, "See all of them: dot help");
+    ExitCode::from(2)
+}
+
+fn err(s: &Style, msg: &str) {
+    eprintln!("{}✘{} {msg}", s.err, s.n);
+}
+
+fn hint(s: &Style, msg: &str) {
+    eprintln!("  {}{msg}{}", s.dim, s.n);
+}
+
+/// A wrong command line: says so, and where to look; exit code 2.
+fn usage_error(s: &Style, msg: &str, command: Option<&str>) -> ExitCode {
+    err(s, msg);
+    let more = command.map(|c| format!(" {c}")).unwrap_or_default();
+    hint(s, &format!("See: dot help{more}"));
+    ExitCode::from(2)
+}
+
+/// `dot commands --json | --names | --bash-completion`.
+fn commands_out(rest: &[String]) -> ExitCode {
+    match rest.first().map(String::as_str) {
+        Some("--json") => print!("{}", commands::json()),
+        Some("--names") => {
+            for c in commands::COMMANDS {
+                println!("{}", c.name);
+            }
+        }
+        Some("--bash-completion") => print!("{}", commands::bash_completion()),
+        _ => {
+            return usage_error(
+                &Style::for_stdout(),
+                "dot commands takes --json, --names or --bash-completion",
+                None,
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(feature = "gui")]
+fn gui() -> ExitCode {
+    dot_gui::run()
+}
+
+#[cfg(not(feature = "gui"))]
+fn gui() -> ExitCode {
+    eprintln!("dot: this build has no window (built without the gui feature)");
+    ExitCode::from(2)
+}
+
+/// `dot helper-ping [--helper PATH] [--no-pkexec]`: starts the root helper and checks that
+/// it answers (GNOME asks for your password).
+fn helper_ping(rest: &[String]) -> ExitCode {
+    let s = Style::for_stdout();
+    let mut helper = HELPER_PATH.to_owned();
+    let mut no_pkexec = false;
+    let mut args = rest.iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--no-pkexec" => no_pkexec = true,
+            "--helper" => match args.next() {
+                Some(p) => helper = p.clone(),
+                None => return usage_error(&s, "--helper needs a path", None),
+            },
+            _ => return usage_error(&s, &format!("dot helper-ping: unknown option {a}"), None),
+        }
+    }
+    let mut command = if no_pkexec {
+        Command::new(&helper)
+    } else {
+        let mut c = Command::new("pkexec");
+        c.arg(&helper);
+        c
+    };
+    command.arg("--serve");
+    let result = Client::spawn(command).and_then(|mut client| {
+        let mut pong = None;
+        let last = client.request(&Op::Ping {}, |e| {
+            if let Event::Pong { version, uid } = e {
+                pong = Some((version.clone(), *uid));
+            }
+        })?;
+        Ok((pong, last))
+    });
+    match result {
+        Ok((Some((version, uid)), Event::Exit { code: 0 })) => {
+            let who = if uid == 0 { "root" } else { "not root" };
+            println!("✔ the helper answered: version {version}, running as {who} (uid {uid})");
+            ExitCode::SUCCESS
+        }
+        Ok((_, last)) => {
+            err(&s, &format!("the helper answered oddly: {last:?}"));
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            err(&s, &format!("the helper didn't answer: {e}"));
+            hint(
+                &s,
+                &format!("(cancelled the password dialog, or {helper} isn't installed?)"),
+            );
+            ExitCode::FAILURE
+        }
+    }
+}

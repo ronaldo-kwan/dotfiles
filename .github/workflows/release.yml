@@ -1,0 +1,95 @@
+# Builds the Rust app's .deb (dotfiles_<version>_amd64.deb: dot, its root helper, the
+# polkit policy, the app launcher and icon) on Ubuntu 26.04.
+# - A v3.* tag: adds the .deb and its SHA-256 to that tag's GitHub release (made if there
+#   isn't one), with a build provenance attestation, so you can check where it came from:
+#     gh attestation verify dotfiles_*.deb --repo ronaldo-kwan/dotfiles
+#   bootstrap.sh will download it from there and check it against the SHA-256 pinned in
+#   the repo (docs/maintenance.md, "The Rust app").
+# - By hand (gh workflow run release.yml): builds it and keeps it with the run for a week,
+#   publishing nothing. A quick way to try the .deb before tagging.
+name: release
+
+on:
+  push:
+    tags: ["v3.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: the .deb
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    container: ubuntu:26.04
+    permissions:
+      contents: write       # add the .deb to the tag's release
+      id-token: write       # the build provenance attestation
+      attestations: write
+    env:
+      CARGO_DEB_VERSION: 3.8.0
+    steps:
+      - name: Tools (Ubuntu's Rust and GTK, dpkg-dev for the dependencies, gh for the release)
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            git ca-certificates cargo rustc pkg-config dpkg-dev gh \
+            libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev desktop-file-utils >/dev/null
+          git config --system --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-deb ${{ env.CARGO_DEB_VERSION }}
+        run: cargo install --locked --root /usr/local cargo-deb --version "$CARGO_DEB_VERSION"
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release --locked -p dot -p dot-helper
+          deb="$(cargo deb -p dot --no-build --locked)"
+          mv "$deb" .
+          deb="${deb##*/}"
+          sha256sum "$deb" > "$deb.sha256"
+          cat "$deb.sha256"
+          echo "DEB=$deb" >> "$GITHUB_ENV"
+      - name: The .deb has what it should
+        shell: bash
+        run: |
+          dpkg -c "$DEB" | tee contents.txt
+          for f in ./usr/bin/dotfiles ./usr/libexec/dotfiles/dot-helper \
+                   ./usr/share/polkit-1/actions/io.github.ronaldo_kwan.Dotfiles.policy \
+                   ./usr/share/applications/io.github.ronaldo_kwan.Dotfiles.desktop \
+                   ./usr/share/icons/hicolor/scalable/apps/io.github.ronaldo_kwan.Dotfiles.svg \
+                   ./usr/share/dotfiles/dot.bash-completion; do
+            grep -q " $f\$" contents.txt || { echo "missing from the .deb: $f"; exit 1; }
+          done
+          desktop-file-validate packaging/io.github.ronaldo_kwan.Dotfiles.desktop
+      - name: It installs, and its helper answers (as root here, so without pkexec)
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "./$DEB" >/dev/null
+          dotfiles --version
+          dotfiles helper-ping --no-pkexec | grep -q 'running as root'
+      - name: Keep it with the run (by hand)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb
+          path: |
+            ${{ env.DEB }}
+            ${{ env.DEB }}.sha256
+          retention-days: 7
+      - name: Build provenance attestation
+        if: startsWith(github.ref, 'refs/tags/v3.')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.DEB }}
+      - name: Add it to the tag's release
+        if: startsWith(github.ref, 'refs/tags/v3.')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes ""
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$DEB" "$DEB.sha256"

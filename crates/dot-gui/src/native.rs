@@ -1,0 +1,460 @@
+//! The window's own pages for the commands that are Rust (push, pull): a list of steps with
+//! spinners and ticks, what a save would commit with its message to change, what happened,
+//! and the commands' own output under Details. The command runs on a thread of its own and
+//! sends its events here; a question waits there until a button answers it.
+
+use crate::Ui;
+use adw::prelude::*;
+use dot_core::git;
+use dot_core::pull::{self, Pulled};
+use dot_core::push;
+use dot_core::style::Style;
+use dot_core::ui::{self as core_ui, Answer, Event, Outcome, Preview, Question};
+use gtk::glib;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::mpsc;
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Push,
+    Pull,
+}
+
+enum Msg {
+    Event(Event),
+    Ask(Question, mpsc::Sender<Answer>),
+    Finished(Finished),
+}
+
+enum Finished {
+    Push(u8),
+    Pull(Pulled),
+}
+
+/// The command's side: sends each event to the window, and waits for answers.
+struct Sender(async_channel::Sender<Msg>);
+
+impl core_ui::Ui for Sender {
+    fn event(&self, event: Event) {
+        let _ = self.0.send_blocking(Msg::Event(event));
+    }
+
+    fn ask(&self, question: Question) -> Answer {
+        let (tx, rx) = mpsc::channel();
+        if self.0.send_blocking(Msg::Ask(question, tx)).is_err() {
+            return Answer::Cancel;
+        }
+        rx.recv().unwrap_or(Answer::Cancel)
+    }
+
+    fn captures_output(&self) -> bool {
+        true
+    }
+}
+
+struct Page {
+    ui: Rc<Ui>,
+    page: adw::NavigationPage,
+    spinner: adw::Spinner,
+    banner: adw::Banner,
+    steps: adw::PreferencesGroup,
+    rows: RefCell<HashMap<String, (adw::ActionRow, adw::Spinner)>>,
+    messages: adw::PreferencesGroup,
+    log: gtk::TextBuffer,
+    log_view: gtk::TextView,
+    /// Where the preview, the question and the buttons at the end go.
+    slot: gtk::Box,
+}
+
+impl Ui {
+    /// Opens a page for push or pull, and starts it.
+    pub(crate) fn start_native(self: &Rc<Self>, kind: Kind) {
+        let p = Page::new(self, kind);
+        self.nav.push(&p.page);
+        self.running.set(true);
+        let (tx, rx) = async_channel::unbounded();
+        let paths = self.paths.clone();
+        std::thread::spawn(move || {
+            let ui = Sender(tx.clone());
+            let finished = match kind {
+                Kind::Push => Finished::Push(push::run(
+                    &paths,
+                    &ui,
+                    &push::Options {
+                        snapshot: true,
+                        ..push::Options::default()
+                    },
+                )),
+                Kind::Pull => Finished::Pull(pull::run(&paths, &ui)),
+            };
+            let _ = tx.send_blocking(Msg::Finished(finished));
+        });
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                p.handle(msg);
+            }
+        });
+    }
+}
+
+impl Page {
+    fn new(ui: &Rc<Ui>, kind: Kind) -> Rc<Page> {
+        let title = match kind {
+            Kind::Push => "Save to GitHub",
+            Kind::Pull => "Get changes",
+        };
+        let steps = adw::PreferencesGroup::builder().title("Steps").build();
+        let messages = adw::PreferencesGroup::builder()
+            .title("What happened")
+            .visible(false)
+            .build();
+        let slot = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        let log_view = gtk::TextView::builder()
+            .editable(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .top_margin(8)
+            .bottom_margin(8)
+            .left_margin(8)
+            .right_margin(8)
+            .build();
+        let details = gtk::Expander::builder()
+            .label("Details")
+            .child(
+                &gtk::Frame::builder()
+                    .child(
+                        &gtk::ScrolledWindow::builder()
+                            .min_content_height(160)
+                            .max_content_height(320)
+                            .propagate_natural_height(true)
+                            .child(&log_view)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(24)
+            .margin_top(24)
+            .margin_bottom(24)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        body.append(&steps);
+        body.append(&slot);
+        body.append(&messages);
+        body.append(&details);
+        let clamp = adw::Clamp::builder().maximum_size(720).child(&body).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&clamp)
+            .vexpand(true)
+            .build();
+        let spinner = adw::Spinner::new();
+        let header = adw::HeaderBar::new();
+        header.pack_end(&spinner);
+        let banner = adw::Banner::builder().revealed(false).build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.add_top_bar(&banner);
+        view.set_content(Some(&scroll));
+        let page = adw::NavigationPage::builder()
+            .title(title)
+            .child(&view)
+            .can_pop(false)
+            .build();
+        let p = Rc::new(Page {
+            ui: ui.clone(),
+            page,
+            spinner,
+            banner,
+            steps,
+            rows: RefCell::default(),
+            messages,
+            log: log_view.buffer(),
+            log_view,
+            slot,
+        });
+        let nav = ui.nav.clone();
+        p.banner.connect_button_clicked(move |_| {
+            nav.pop();
+        });
+        p
+    }
+
+    fn handle(self: &Rc<Self>, msg: Msg) {
+        match msg {
+            Msg::Event(e) => self.event(e),
+            Msg::Ask(q, reply) => self.ask(q, reply),
+            Msg::Finished(f) => self.finished(f),
+        }
+    }
+
+    fn event(&self, e: Event) {
+        match e {
+            Event::Begin { id, label } => {
+                let row = adw::ActionRow::builder().title(&label).build();
+                let spinner = adw::Spinner::new();
+                row.add_prefix(&spinner);
+                self.steps.add(&row);
+                self.rows.borrow_mut().insert(id, (row, spinner));
+            }
+            Event::End { id, outcome } => {
+                if let Some((row, spinner)) = self.rows.borrow().get(&id) {
+                    let (icon, class, why) = match outcome {
+                        Outcome::Done => ("object-select-symbolic", "success", None),
+                        Outcome::Skipped(why) => {
+                            ("action-unavailable-symbolic", "dim-label", Some(why))
+                        }
+                        Outcome::Failed(why) => ("dialog-error-symbolic", "error", Some(why)),
+                    };
+                    // The spinner goes; the tick (or cross) takes its place.
+                    row.remove(spinner);
+                    let image = gtk::Image::from_icon_name(icon);
+                    image.add_css_class(class);
+                    row.add_prefix(&image);
+                    if let Some(why) = why {
+                        row.set_subtitle(&why);
+                    }
+                }
+            }
+            Event::Done(m) => self.message("object-select-symbolic", "success", &m),
+            Event::Warn(m) => self.message("dialog-warning-symbolic", "warning", &m),
+            Event::Error(m) => self.message("dialog-error-symbolic", "error", &m),
+            Event::Hint(m) => self.message("dialog-information-symbolic", "dim-label", &m),
+            Event::Text(t) => {
+                let label = gtk::Label::builder()
+                    .label(&t)
+                    .xalign(0.0)
+                    .selectable(true)
+                    .wrap(true)
+                    .css_classes(["monospace", "dim-label"])
+                    .margin_top(6)
+                    .margin_bottom(6)
+                    .margin_start(12)
+                    .margin_end(12)
+                    .build();
+                self.messages.add(&label);
+                self.messages.set_visible(true);
+            }
+            Event::Output(line) => {
+                let mut end = self.log.end_iter();
+                self.log.insert(&mut end, &format!("{line}\n"));
+                let mark = self.log.create_mark(None, &self.log.end_iter(), false);
+                self.log_view.scroll_mark_onscreen(&mark);
+            }
+            Event::Preview(previews) => {
+                for p in &previews {
+                    self.slot.append(&preview_group(p));
+                }
+            }
+        }
+    }
+
+    fn message(&self, icon: &str, class: &str, text: &str) {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(text))
+            .title_lines(0)
+            .build();
+        let image = gtk::Image::from_icon_name(icon);
+        image.add_css_class(class);
+        row.add_prefix(&image);
+        self.messages.add(&row);
+        self.messages.set_visible(true);
+    }
+
+    /// Asks with buttons, and answers the command's thread when one is pressed.
+    fn ask(self: &Rc<Self>, q: Question, reply: mpsc::Sender<Answer>) {
+        let reply = Rc::new(RefCell::new(Some(reply)));
+        let send = move |a: Answer| {
+            if let Some(r) = reply.borrow_mut().take() {
+                let _ = r.send(a);
+            }
+        };
+        match q {
+            Question::Save { message } => {
+                let entry = adw::EntryRow::builder()
+                    .title("Commit message")
+                    .text(&message)
+                    .build();
+                let group = adw::PreferencesGroup::builder()
+                    .title("Save to GitHub?")
+                    .description(
+                        "Commits what's above and pushes it. The notes get “Update notes”.",
+                    )
+                    .build();
+                group.add(&entry);
+                let cancel = gtk::Button::builder()
+                    .label("Cancel")
+                    .css_classes(["pill"])
+                    .build();
+                let save = gtk::Button::builder()
+                    .label("Save to GitHub")
+                    .css_classes(["pill", "suggested-action"])
+                    .build();
+                let buttons = gtk::Box::builder()
+                    .spacing(12)
+                    .halign(gtk::Align::Center)
+                    .build();
+                buttons.append(&cancel);
+                buttons.append(&save);
+                self.slot.append(&group);
+                self.slot.append(&buttons);
+                self.spinner.set_visible(false);
+                let send = Rc::new(send);
+                let done = glib::clone!(
+                    #[weak]
+                    group,
+                    #[weak]
+                    buttons,
+                    #[weak(rename_to = spinner)]
+                    self.spinner,
+                    move || {
+                        group.set_sensitive(false);
+                        buttons.set_visible(false);
+                        spinner.set_visible(true);
+                    }
+                );
+                let done = Rc::new(done);
+                save.connect_clicked(glib::clone!(
+                    #[strong]
+                    send,
+                    #[strong]
+                    done,
+                    #[weak]
+                    entry,
+                    move |_| {
+                        done();
+                        send(Answer::Save(entry.text().to_string()));
+                    }
+                ));
+                entry.connect_entry_activated(glib::clone!(
+                    #[weak]
+                    save,
+                    move |_| save.emit_clicked()
+                ));
+                cancel.connect_clicked(move |_| {
+                    done();
+                    send(Answer::Cancel);
+                });
+                save.grab_focus();
+            }
+            Question::YesNo { default, .. } => {
+                send(if default { Answer::Yes } else { Answer::No });
+            }
+        }
+    }
+
+    fn finished(self: &Rc<Self>, f: Finished) {
+        self.ui.running.set(false);
+        self.page.set_can_pop(true);
+        self.spinner.set_visible(false);
+        let (ok, name) = match &f {
+            Finished::Push(code) => (*code == 0, "push"),
+            Finished::Pull(p) => (p.code == 0, "pull"),
+        };
+        self.banner.set_title(&if ok {
+            "Done".to_owned()
+        } else {
+            format!("dot {name} didn't finish (see What happened)")
+        });
+        self.banner.set_button_label(Some("Back"));
+        self.banner.set_revealed(true);
+        if let Finished::Pull(pulled) = f {
+            self.offer_to_apply(&pulled);
+        }
+    }
+
+    /// After a pull that brought changes: buttons for dot install (and dot apps when the app
+    /// list changed), which run in a terminal page.
+    fn offer_to_apply(self: &Rc<Self>, pulled: &Pulled) {
+        if pulled.code != 0 || pulled.changed.is_empty() {
+            return;
+        }
+        let group = adw::PreferencesGroup::builder()
+            .title("Apply them to this computer")
+            .description(
+                "Config files are links, so they're live already. Settings, extensions and \
+                 new links need dot install.",
+            )
+            .build();
+        let mut offers = vec![(
+            "Apply the changes",
+            "dot install: settings, extensions, new links",
+            "install",
+        )];
+        if pulled.apps_changed() {
+            offers.push((
+                "Install the new apps",
+                "dot apps: the app list changed",
+                "apps",
+            ));
+        }
+        for (title, subtitle, name) in offers {
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            row.connect_activated(glib::clone!(
+                #[weak(rename_to = ui)]
+                self.ui,
+                move |_| {
+                    let args = if name == "install" {
+                        vec!["--yes".to_owned()]
+                    } else {
+                        Vec::new()
+                    };
+                    ui.start_terminal(name, args);
+                }
+            ));
+            group.add(&row);
+        }
+        self.slot.append(&group);
+    }
+}
+
+/// What a save would commit in one repo: its files, and for the dotfiles the lines that
+/// changed (under an expander: they can be long).
+fn preview_group(p: &Preview) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title(glib::markup_escape_text(&p.name))
+        .description(glib::markup_escape_text(&format!("“{}”", p.message)))
+        .build();
+    let mut files: Vec<String> = p.files.iter().take(12).cloned().collect();
+    if p.files.len() > 12 {
+        files.push(format!("… and {} more", p.files.len() - 12));
+    }
+    if files.is_empty() {
+        files.push("(commits not on GitHub yet)".into());
+    }
+    group.add(&mono(&files.join("\n")));
+    if let Some((diff, all)) = &p.diff {
+        let lines = git::diff_lines(diff, 40, all, &Style::PLAIN);
+        if !lines.is_empty() {
+            let expander = gtk::Expander::builder()
+                .label("What changed")
+                .child(&mono(&lines.join("\n")))
+                .margin_top(6)
+                .build();
+            group.add(&expander);
+        }
+    }
+    group
+}
+
+fn mono(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .selectable(true)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes(["monospace"])
+        .margin_top(6)
+        .build()
+}

@@ -51,7 +51,7 @@ Explained step by step in [Setting up a new computer](docs/new-computer.md).
 
 ## Everyday use
 
-Everything goes through one command, `dot`. On its own, **`dot` opens a menu** that shows whether anything is unsaved or new on GitHub, with the cursor already on what to do next. Or type a command directly: `dot help` lists them, `dot help push` (or `dot push --help`) explains one with examples, and <kbd>Tab</kbd> completes commands and options.
+Everything goes through one command, `dot`. On its own, **`dot` opens a window** that shows whether anything is unsaved or new on GitHub, with a button for what to do next and the commands below it ([more](docs/maintenance.md#the-dot-window)). Or type a command directly: `dot help` lists them, `dot help push` (or `dot push --help`) explains one with examples, and <kbd>Tab</kbd> completes commands and options.
 
 | Command | What it does |
 |---|---|

@@ -3,9 +3,12 @@
 # the linter shellcheck (every level, with .shellcheckrc), pyflakes for the Python, and
 # node --check and ESLint (eslint.config.mjs) for the website's scripts. Changes nothing
 # but node_modules/, where npm puts ESLint the first time (from package-lock.json).
+# When cargo is installed, also rustfmt and clippy for the Rust app (crates/); without it
+# they're skipped, and GitHub's rust job runs them.
 # Run by GitHub's checks (.github/workflows/check.yml) on Ubuntu 26.04, so the same
 # versions as here, or by hand:
 #   sudo apt install shellcheck pyflakes3 nodejs npm
+#   sudo apt install cargo rustc rustfmt rust-clippy libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev   (Rust)
 #   bash scripts/lint.sh
 
 set -uo pipefail
@@ -18,7 +21,8 @@ if (( ${#missing[@]} )); then
   exit 1
 fi
 
-bash_files=(bootstrap.sh bin/*.sh dot scripts/*.sh .githooks/pre-commit .githooks/pre-push home/bash/.bashrc)
+bash_files=(bootstrap.sh bin/*.sh dot scripts/*.sh .githooks/pre-commit .githooks/pre-push home/bash/.bashrc
+            packaging/dot.bash-completion)
 sh_files=(system/etc/cron.*/*)
 rc=0
 step() {   # step "what" command...: run one check, and say how it went
@@ -54,4 +58,10 @@ step "shellcheck $(shellcheck --version | sed -n 's/^version: //p')" shellcheck_
 step "pyflakes (scripts/*.py)" pyflakes3 scripts/*.py
 step "node --check (site/**/*.js)" node_check
 step "ESLint (site/**/*.js)" eslint
+if command -v cargo >/dev/null; then
+  step "rustfmt (crates/)" cargo fmt --all --check
+  step "clippy (crates/)" cargo clippy --workspace --all-targets --locked --quiet -- -D warnings
+else
+  echo "– rustfmt and clippy skipped: cargo isn't installed"
+fi
 exit "$rc"

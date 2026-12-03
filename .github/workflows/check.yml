@@ -133,6 +133,36 @@ jobs:
             echo "$impl: ok"
           done
 
+  rust:
+    name: Rust app (rustfmt, clippy, tests)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    # Ubuntu 26.04's own Rust and GTK, the versions `sudo apt install` gives on the computers
+    # (no rustup), so a build that passes here builds there too.
+    container: ubuntu:26.04
+    steps:
+      - name: Tools (Rust, and GTK's, libadwaita's and VTE's development files)
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            git ca-certificates cargo rustc rustfmt rust-clippy pkg-config \
+            libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev >/dev/null
+          git config --system --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests (scripts/test-rust.sh)
+        shell: bash
+        run: bash scripts/test-rust.sh
+      - name: dot builds without GTK (the logic must never come to need it)
+        run: |
+          cargo build -p dot --no-default-features --locked
+          ! cargo tree -p dot --no-default-features -e normal --locked | grep -q gtk
+
   install:
     name: install.sh on a clean Ubuntu 26.04
     runs-on: ubuntu-26.04

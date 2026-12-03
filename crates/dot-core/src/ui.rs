@@ -1,0 +1,219 @@
+//! How a command tells you what it's doing, and asks you things: the same events for the
+//! terminal (which prints them as the bash dot did) and the window (which shows a list of
+//! steps, and asks with buttons). A command runs on its own thread and talks only to a
+//! [`Ui`], so it never knows which one it has.
+
+use std::io::{self, BufRead, BufReader, Read};
+use std::process::{Command, ExitStatus, Stdio};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A step begins: the window lists it with a spinner; the terminal shows nothing.
+    Begin { id: String, label: String },
+    /// That step ended.
+    End { id: String, outcome: Outcome },
+    /// It worked: "✔ notes saved to GitHub".
+    Done(String),
+    /// Worth knowing, not a failure: "! a snapshot couldn't be refreshed".
+    Warn(String),
+    /// Something failed: "✘ couldn't push".
+    Error(String),
+    /// What to do about it: "Get them first: dot pull".
+    Hint(String),
+    /// Lines to show as they are (a list of commits).
+    Text(String),
+    /// A line from a command it ran (git's own messages, a hook's checks). Only when the
+    /// Ui [captures](Ui::captures_output) them; otherwise they went straight to the terminal.
+    Output(String),
+    /// What a save would commit, before it's asked about.
+    Preview(Vec<Preview>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Skipped(String),
+    Failed(String),
+}
+
+/// What a save would commit, in one repo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// "~/code/github/dotfiles", "notes".
+    pub name: String,
+    /// The commit message it would get.
+    pub message: String,
+    /// `git status --short`: "M  setup/x", "?? new". Empty: only commits not pushed yet.
+    pub files: Vec<String>,
+    /// For the dotfiles: the lines that changed (`git diff -U0`), and the command that
+    /// shows all of them. (Not for the notes: they can be long.)
+    pub diff: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    /// Save to GitHub, with this message (which you can change)?
+    Save { message: String },
+    /// Yes or no; Enter (or no one to ask) gives `default`.
+    YesNo { text: String, default: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// Save, with this message (empty: the automatic one).
+    Save(String),
+    Cancel,
+    Yes,
+    No,
+}
+
+pub trait Ui {
+    fn event(&self, event: Event);
+    /// Asks, and waits for the answer.
+    fn ask(&self, question: Question) -> Answer;
+    /// Should the commands it runs have their output caught, as [`Event::Output`] lines
+    /// (the window), or go straight to the terminal (where git's colours and a hook's
+    /// progress line work as usual)?
+    fn captures_output(&self) -> bool;
+}
+
+/// Runs a command for `ui`: in a terminal, as you'd run it; for the window, with its
+/// output caught line by line, no input, and no password prompts (git would wait forever
+/// for an answer no one can type).
+pub fn run(ui: &dyn Ui, mut command: Command) -> io::Result<ExitStatus> {
+    if !ui.captures_output() {
+        return command.status();
+    }
+    let mut child = command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let readers = [
+        reader(
+            child
+                .stdout
+                .take()
+                .map(|o| Box::new(o) as Box<dyn Read + Send>),
+            tx.clone(),
+        ),
+        reader(
+            child
+                .stderr
+                .take()
+                .map(|e| Box::new(e) as Box<dyn Read + Send>),
+            tx,
+        ),
+    ];
+    // In the order they come, from either one.
+    for line in rx {
+        ui.event(Event::Output(line));
+    }
+    for r in readers.into_iter().flatten() {
+        let _ = r.join();
+    }
+    child.wait()
+}
+
+fn reader(
+    from: Option<Box<dyn Read + Send>>,
+    to: std::sync::mpsc::Sender<String>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let from = from?;
+    Some(std::thread::spawn(move || {
+        for line in BufReader::new(from).lines().map_while(Result::ok) {
+            if to.send(line).is_err() {
+                break;
+            }
+        }
+    }))
+}
+
+/// A Ui that writes down what happens and gives set answers: for tests.
+#[derive(Default)]
+pub struct Recorder {
+    pub events: std::sync::Mutex<Vec<Event>>,
+    pub answers: std::sync::Mutex<Vec<Answer>>,
+    pub asked: std::sync::Mutex<Vec<Question>>,
+}
+
+impl Recorder {
+    pub fn answering(answers: Vec<Answer>) -> Recorder {
+        Recorder {
+            answers: std::sync::Mutex::new(answers),
+            ..Recorder::default()
+        }
+    }
+
+    pub fn events(&self) -> Vec<Event> {
+        self.events.lock().unwrap().clone()
+    }
+
+    /// The messages (done, warnings, errors, hints, text), in order, as the terminal would
+    /// start them: "✔ x", "! x", "✘ x", "  x".
+    pub fn messages(&self) -> Vec<String> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Done(m) => Some(format!("✔ {m}")),
+                Event::Warn(m) => Some(format!("! {m}")),
+                Event::Error(m) => Some(format!("✘ {m}")),
+                Event::Hint(m) => Some(format!("  {m}")),
+                Event::Text(m) => Some(m),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl Ui for Recorder {
+    fn event(&self, event: Event) {
+        self.events.lock().unwrap().push(event);
+    }
+
+    fn ask(&self, question: Question) -> Answer {
+        self.asked.lock().unwrap().push(question);
+        let mut answers = self.answers.lock().unwrap();
+        if answers.is_empty() {
+            Answer::Cancel
+        } else {
+            answers.remove(0)
+        }
+    }
+
+    fn captures_output(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caught_output_comes_line_by_line_from_stdout_and_stderr() {
+        let ui = Recorder::default();
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo one; echo two >&2; exit 3"]);
+        let status = run(&ui, c).unwrap();
+        assert_eq!(status.code(), Some(3));
+        let mut lines: Vec<String> = ui
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Output(l) => Some(l),
+                _ => None,
+            })
+            .collect();
+        lines.sort();
+        assert_eq!(lines, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_command_that_cant_start_is_an_error() {
+        let ui = Recorder::default();
+        assert!(run(&ui, Command::new("/nonexistent/x")).is_err());
+    }
+}

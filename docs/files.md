@@ -78,7 +78,7 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 
 | File | What it is |
 |---|---|
-| `dot` | The `dot` command (`save`, `push`, `pull`, `check`, ...): a menu on its own, or `dot help`. `.bashrc` adds `dot cd` and <kbd>Tab</kbd> completion |
+| `dot` | The bash `dot` command (`push`, `pull`, `check`, ...): a menu on its own, or `dot help`. The [Rust app](maintenance.md#the-rust-app) runs it for the commands not yet in Rust, and computers without the app use it directly. `.bashrc` adds `dot cd` and <kbd>Tab</kbd> completion |
 | `bin/check.sh` | The health check (`dot check`); `--notify` is the weekly reminder |
 | `scripts/ssh-setup.sh` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
 | `scripts/snapshot.sh` | Writes the snapshots in `setup/` (used by `dot push`, and by `check.sh` into a temporary copy) |

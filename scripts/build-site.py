@@ -2,6 +2,7 @@
 """Write the dotfiles website's data from the repo itself, so the site can't drift from it:
   site/options.json  what the picker offers, from the repo's own lists (what the scripts install)
   site/docs/docs.json  the docs site (site/docs/), from README.md, docs/*.md and the dot command's own help
+                       (site/commands.json, which `dot commands --json` writes and the Rust tests keep current)
 Run by the GitHub Pages workflow (and by hand to preview:
 python3 scripts/build-site.py && python3 -m http.server -d site, then localhost:8000 and
 localhost:8000/docs/).
@@ -326,32 +327,21 @@ def doc_source(source):
 
 
 def dot_commands():
-    """The dot command's table and help, read from the dot script itself."""
-    text = (ROOT / "dot").read_text()
-    table = re.search(r"^COMMANDS=\(\n(.*?)^\)", text, re.S | re.M).group(1)
-    commands = []
-    for line in table.splitlines():
-        m = re.match(r'\s*"([^"]*)"', line)
-        if m:
-            name, args, group, label, what = m.group(1).split("|")
-            commands.append({"name": name, "args": args, "group": group, "label": label, "what": what})
-    groups = dict(re.findall(r'\[(\w+)\]="([^"]*)"', re.search(r"^declare -A GROUP_TITLES=\((.*)\)", text, re.M).group(1)))
-    moved = dict(re.findall(r'\[(\w+)\]="([^"]*)"', re.search(r"^declare -A MOVED=\((.*)\)", text, re.M).group(1)))
-    body = re.search(r"^details\(\) \{\n(.*?)^\}", text, re.S | re.M).group(1)
-    help_text = {}
-    for m in re.finditer(r"^    (\w+)\) +cat <<'EOF'\n(.*?)\nEOF\n|^    (\w+)\) +echo \"((?:[^\"\\]|\\.)*)\" ;;", body, re.S | re.M):
-        name = m.group(1) or m.group(3)
-        help_text[name] = m.group(2) if m.group(1) else re.sub(r"\\(.)", r"\1", m.group(4))
-    missing = [c["name"] for c in commands if c["name"] not in help_text]
-    if missing:
-        sys.exit(f"build-site.py: dot has no help (in details) for: {' '.join(missing)}")
+    """The dot command's table and help, from site/commands.json: `dot commands --json`,
+    which the Rust app's tests keep the same as its table (crates/dot-core/src/commands.rs),
+    so this needs no Rust to build."""
+    table = json.loads((ROOT / "site" / "commands.json").read_text())
+    commands = [{k: c[k] for k in ("name", "args", "group", "label", "what")} for c in table["commands"]]
+    groups = {g["id"]: g["title"] for g in table["groups"]}
+    moved = {m["old"]: m["new"] for m in table["moved"]}
+    help_text = {c["name"]: c["help"] for c in table["commands"]}
     return commands, groups, moved, help_text
 
 
 def dot_markdown():
     """The dot page, as Markdown: each command's line from the table, then its own help."""
     commands, groups, moved, help_text = dot_commands()
-    md = ["Everything goes through one command. `dot` on its own opens a menu ([how it works](docs/maintenance.md#the-dot-menu)); "
+    md = ["Everything goes through one command. `dot` on its own opens a window ([how it works](docs/maintenance.md#the-dot-window)); "
           "`dot help` lists the commands below and `dot help <command>` explains one, the same as here. "
           "<kbd>Tab</kbd> completes commands and options.", ""]
     for group, title in groups.items():
@@ -359,7 +349,7 @@ def dot_markdown():
         for c in (c for c in commands if c["group"] == group):
             usage = f"dot {c['name']}" + (f" {c['args']}" if c["args"] else "")
             md += [f"### `{usage}`", ""]
-            md += [f"{c['what']}." + (f" In the menu: **{c['label']}**." if c["label"] else ""), ""]
+            md += [f"{c['what']}." + (f" In the window: **{c['label']}**." if c["label"] else ""), ""]
             prose, examples = [], []
             for line in help_text[c["name"]].splitlines():
                 if line.startswith("  "):

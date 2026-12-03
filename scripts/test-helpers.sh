@@ -326,6 +326,13 @@ each_lints() { local f; for f in "$@"; do lints "$f" || { echo "      $f"; retur
 t "pre-push: so do dot, the hooks, .bashrc, the cron jobs, Python and the website's scripts" each_lints \
   dot .githooks/pre-push home/bash/.bashrc system/etc/cron.weekly/system-update scripts/brave-settings.py site/docs/docs.js package-lock.json
 t "pre-push: saved settings and docs alone don't" not lints setup/flatpaks.txt setup/apps/brave-settings.json docs/maintenance.md README.md
+t "pre-push: the Rust app needs lint.sh too (rustfmt, clippy)" each_lints \
+  crates/dot/src/main.rs crates/dot-core/Cargo.toml Cargo.toml Cargo.lock
+rust_tests() { bash -c 'source "$1/.githooks/pre-push"; needs_rust "${@:2}"' _ "$ROOT" "$@"; }
+each_rust() { local f; for f in "$@"; do rust_tests "$f" || { echo "      $f"; return 1; }; done; }
+t "pre-push: the Rust tests run when the Rust app changes" rust_tests README.md crates/dot-helper/tests/serve.rs
+t "pre-push: ... or a file made from its table" each_rust site/commands.json packaging/dot.bash-completion
+t "pre-push: and not for anything else" not rust_tests dot bin/lib.sh setup/flatpaks.txt packaging/io.github.ronaldo_kwan.Dotfiles.desktop
 t "pre-push: in another repo (the Obsidian vault) it does nothing" bash -c '
   git init -q "$1/vault" && cd "$1/vault" && echo "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000" \
     | bash "$2/.githooks/pre-push" origin url >/dev/null' _ "$T" "$ROOT"

@@ -17,6 +17,19 @@ updates:
     commit-message:
       prefix: CI
 
+  # The Rust app's crates (Cargo.toml, Cargo.lock), in one pull request. The check workflow's
+  # rust job builds and tests it with Ubuntu 26.04's Rust, so an update that needs a newer
+  # Rust than Ubuntu's (rust-version in Cargo.toml) fails there rather than on a computer.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      crates:
+        patterns: ["*"]
+    commit-message:
+      prefix: CI
+
   # The website's linter (package.json): ESLint and its two helpers, in one pull request.
   - package-ecosystem: npm
     directory: /

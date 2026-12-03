@@ -1,0 +1,16 @@
+[package]
+name = "dot-privileged"
+description = "What the dot app may ask its root helper to do, and the helper's side of it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Only serde: everything here runs as root, so it pulls in as little as it can.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

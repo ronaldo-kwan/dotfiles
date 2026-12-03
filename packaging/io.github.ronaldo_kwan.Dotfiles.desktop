@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dotfiles
+Comment=Set up this computer and keep it in step with the dotfiles
+Exec=dotfiles --gui
+Icon=io.github.ronaldo_kwan.Dotfiles
+Terminal=false
+Categories=System;
+Keywords=dotfiles;setup;install;sync;
+StartupNotify=true

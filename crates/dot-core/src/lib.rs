@@ -1,0 +1,15 @@
+//! The dot app's logic, without GTK, so the terminal commands, the window and the tests all
+//! share it. It grows as each command moves here from bin/*.sh in its own phase
+//! (docs/maintenance.md, "The Rust app"); until then the commands run the bash scripts.
+
+pub mod commands;
+pub mod git;
+pub mod paths;
+pub mod pull;
+pub mod push;
+pub mod repo;
+pub mod style;
+pub mod ui;
+
+/// The app's version, from the workspace's Cargo.toml.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

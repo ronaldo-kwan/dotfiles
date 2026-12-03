@@ -2,7 +2,9 @@
 # Checks before each push to GitHub, so a mistake shows up here rather than in GitHub's
 # checks after it's public: the quick tests (scripts/test-helpers.sh), and when the push
 # changes anything lint.sh looks at, scripts/lint.sh too (shellcheck and the rest), side
-# by side: about 7 seconds (2 for settings or docs). It checks the commits being pushed,
+# by side: about 7 seconds (2 for settings or docs). When the push changes the Rust app
+# (crates/, Cargo.*), also its tests (scripts/test-rust.sh), and lint.sh's rustfmt and
+# clippy: longer the first time, while cargo builds. It checks the commits being pushed,
 # unpacked into a temporary folder, not the files as they are now, so edits you haven't
 # committed don't count either way. Stops the push if a check fails.
 #
@@ -20,7 +22,17 @@ needs_lint() {
     case "$f" in
       *.sh|dot|.githooks/*|home/bash/.bashrc|system/etc/cron.*/*|*.py|site/*.js|\
       eslint.config.mjs|package.json|package-lock.json|.shellcheckrc) return 0 ;;
+      *) needs_rust "$f" && return 0 ;;   # rustfmt and clippy
     esac
+  done
+  return 1
+}
+# needs_rust <file>...: does any of these changed files change the Rust app (crates/), or the
+# files made from its table (which its tests check)?
+needs_rust() {
+  local f
+  for f in "$@"; do
+    case "$f" in crates/*|Cargo.toml|Cargo.lock|site/commands.json|packaging/dot.bash-completion) return 0 ;; esac
   done
   return 1
 }
@@ -37,10 +49,11 @@ while read -r _ local_id _ remote_id; do
   [[ "$local_id" == "$zero" || "$checked" == *" $local_id "* ]] && continue   # deleting a branch, or done
   checked+="$local_id "
   # What changed since GitHub's copy; everything, if GitHub doesn't have the branch yet.
-  lint=1
+  lint=1 rust=1
   if [[ "$remote_id" != "$zero" ]] && git cat-file -e "$remote_id^{commit}" 2>/dev/null; then
     mapfile -t changed < <(git diff --name-only "$remote_id" "$local_id")
     needs_lint "${changed[@]}" || lint=0
+    needs_rust "${changed[@]}" || rust=0
   fi
 
   tmp="$(mktemp -d)"
@@ -57,6 +70,7 @@ while read -r _ local_id _ remote_id; do
     checks=(scripts/test-helpers.sh)
     if (( lint )); then checks=(scripts/lint.sh "${checks[@]}")
     else echo "  – scripts/lint.sh: nothing it checks has changed"; fi
+    (( rust )) && checks+=(scripts/test-rust.sh)
     # failures <output>: what failed. The tests' ✘ lines, each with the two lines before it
     # (a check's "expected" and "got"); for lint.sh, which says why above its ✘ line, the end.
     failures() {
@@ -67,8 +81,11 @@ while read -r _ local_id _ remote_id; do
     # Each in a clean environment, as in GitHub's checks: only these few settings, none from
     # whatever is pushing (dot check's fixes pass on their answers, their progress panel and
     # their own settings, which made the tests fail when a push came from there).
+    # The Rust app builds into one folder kept between pushes, not the temporary copy, so
+    # clippy and cargo test only build what changed (seconds, not a minute or two).
     clean_env=(env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LANG="${LANG:-C.UTF-8}"
-               TERM="${TERM:-dumb}" TMPDIR="${TMPDIR:-/tmp}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}")
+               TERM="${TERM:-dumb}" TMPDIR="${TMPDIR:-/tmp}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}"
+               CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/dotfiles/cargo-target}")
     for c in "${checks[@]}"; do "${clean_env[@]}" bash "$c" > "$tmp.${c##*/}.out" 2>&1 & pid[$c]=$!; done
     [[ -t 1 ]] && printf '  … %s' "${checks[*]}"   # in a terminal, replaced by the results
     ok=0 first=1

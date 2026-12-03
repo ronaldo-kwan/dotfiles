@@ -6,7 +6,7 @@ Day-to-day use after the setup: saving changes, checking the computer, and what 
 
 **Contents**
 
-- Everyday: [Saving changes](#saving-changes) · [More than one computer](#more-than-one-computer) · [The `dot` menu](#the-dot-menu) · [Health check](#health-check)
+- Everyday: [Saving changes](#saving-changes) · [More than one computer](#more-than-one-computer) · [The `dot` window](#the-dot-window) · [Health check](#health-check)
 - Runs by itself: [Weekly reminder](#weekly-reminder) · [Weekly updates and monthly clean-up](#weekly-updates-and-monthly-clean-up) · [Secret check before commits](#secret-check-before-commits) · [Checks before pushing](#checks-before-pushing)
 - Once in a while: [Signed commits](#signed-commits) · [After upgrading Ubuntu](#after-upgrading-ubuntu)
 - The repo: [GitHub checks](#github-checks) · [The website and choices](#the-website-and-choices) · [The README screenshot](#the-readme-screenshot) · [Releases](#releases)
@@ -23,7 +23,7 @@ dot push --yes                 # don't ask (-y)
 dot push --no-snapshot         # save what's changed, without refreshing the snapshots first
 ```
 
-It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles` and your Obsidian notes (message "Update notes"), and asks first. With gum you can also change the message there. Then it commits everything (`git add -A`) and pushes; the [secret check](#secret-check-before-commits) runs before each commit, and the [checks before pushing](#checks-before-pushing) before the push. If GitHub has commits this computer doesn't, it stops before changing anything and asks you to `dot pull` first.
+It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles` and your Obsidian notes (message "Update notes"), and asks first; you can change the message there (in the window, or in the terminal with the arrow keys). Then it commits everything (`git add -A`) and pushes; the [secret check](#secret-check-before-commits) runs before each commit, and the [checks before pushing](#checks-before-pushing) before the push. If GitHub has commits this computer doesn't, it stops before changing anything and asks you to `dot pull` first.
 
 **The snapshots.** The files in `setup/` are snapshots of extensions, apps, shortcuts, the dock and desktop settings like the theme, so they don't update themselves: `dot push` refreshes them with `scripts/snapshot.sh` first. To see what changed without committing anything, run `dot push --dry-run`.
 
@@ -48,9 +48,11 @@ dot pull
 
 If both computers have new commits, `dot pull` stops and tells you what to run (`git -C ~/code/github/dotfiles pull --rebase`, then `dot push`). `dot check` and the [weekly reminder](#weekly-reminder) tell you when GitHub has commits this computer doesn't.
 
-## The `dot` menu
+## The `dot` window
 
-`dot` on its own opens a menu: arrow keys to move, <kbd>Enter</kbd> to run, <kbd>Esc</kbd> to quit. It checks GitHub first (5 seconds at most), then shows for `~/code/github/dotfiles` and your notes whether anything is unsaved, not pushed or new on GitHub, and when you last pushed. The cursor starts on what needs doing: **Get changes** if GitHub has new commits, **Save to GitHub** if something is unsaved, otherwise **Health check**. The setup scripts are under **Set up and repair**. After each action it says whether it worked; <kbd>Enter</kbd> goes back to the menu, <kbd>q</kbd> quits. Without `gum`, `dot` prints the same status lines and the list of commands.
+`dot` on its own opens the **Dotfiles** window (it's in the app grid too). It asks GitHub what's new (5 seconds at most), then shows for `~/code/github/dotfiles` and your notes whether anything is unsaved, not pushed or new on GitHub, and when you last pushed. The big button is what needs doing: **Get changes** if GitHub has new commits, **Save to GitHub** if something is unsaved, otherwise **Health check**. Below it are the everyday commands, and the setup scripts under **Set up and repair**. A command runs in a terminal inside the window, with its own questions (<kbd>Ctrl</kbd>+<kbd>C</kbd> stops it); when it's done, **Back** returns to the start, which shows what changed. Closing the window while a command runs asks first.
+
+The window is the [Rust app](#the-rust-app). On a computer without it, `dot` opens the same choices as a menu in the terminal (with gum: arrow keys, <kbd>Enter</kbd> to run, <kbd>Esc</kbd> to quit). Without a screen (over SSH), or with `DOT_PLAIN=1`, `dot` prints the status lines and the list of commands instead.
 
 Every command explains itself: `dot help <command>` or `dot <command> --help` (which never starts the script). A mistyped command gets a suggestion (`dot psuh` → *Did you mean: dot push?*), and old names say what replaced them (`dot notes` → `dot push`; `dot save` still works, as `dot push --dry-run`). `dot` exits with 0 when it worked, 1 when something failed and 2 when the command line was wrong.
 
@@ -169,7 +171,8 @@ It names the file, line and commit. A secret it finds there has been on GitHub: 
 [`.githooks/pre-push`](../.githooks/pre-push) runs before every push of `~/code/github/dotfiles` (also from `dot push`), so a mistake shows up on this computer rather than in the [GitHub checks](#github-checks) after it's public. It checks the commits being pushed, unpacked into a temporary folder, so edits you haven't committed don't count either way:
 
 - [`scripts/test-helpers.sh`](../scripts/test-helpers.sh), every time (about 2 seconds: its sections run in five groups at once)
-- [`scripts/lint.sh`](../scripts/lint.sh) (shellcheck and the rest), when the push changes something it looks at: the scripts, `.bashrc`, the cron jobs, the Python and the website's scripts. Saved settings and docs alone, like most `dot push`es, skip it
+- [`scripts/lint.sh`](../scripts/lint.sh) (shellcheck and the rest), when the push changes something it looks at: the scripts, `.bashrc`, the cron jobs, the Python, the website's scripts and [the Rust app](#the-rust-app) (rustfmt and clippy). Saved settings and docs alone, like most `dot push`es, skip it
+- [`scripts/test-rust.sh`](../scripts/test-rust.sh), the Rust app's tests, when the push changes `crates/` or `Cargo.*`. Cargo keeps its builds in `~/.cache/dotfiles/cargo-target` between pushes, so only the first one waits for a full build
 
 The two run side by side, and `lint.sh` runs shellcheck on every script at once: a push waits about 7 seconds when `lint.sh` runs, and about 2 for settings and docs.
 
@@ -360,3 +363,40 @@ To make one, after a setup has worked:
 To set up a new computer from a release instead of `main`, tick **The latest release** on the website. That adds `DOTFILES_REF=v1.1.0` to the command, and `bootstrap.sh` sets up from that release: it puts the computer's `main` back to that version.
 
 From then on it's like any computer that's behind GitHub: `dot check` and the weekly reminder say GitHub has new commits, and `dot pull` brings it up to the newest version. `dot push` waits until you've pulled.
+
+## The Rust app
+
+`dot` is moving from bash and gum to a Rust app: a GNOME window, plus the same commands in a terminal. It moves one part at a time, and the bash scripts keep doing the work until the Rust version of each one matches it, so there's always a working `dot`. So far the Rust app is [the window](#the-dot-window), `dot help`, the status lines, tab completion, its root helper, and `dot push` and `dot pull`: in the window they have pages of their own (the steps as they go, what a save would commit with its message to change, and after a pull, buttons to apply it). The other commands still run the bash `dot` (and through it `bin/*.sh`), in the window's terminal or yours.
+
+Once the app is installed, the `dot()` function in `.bashrc` runs it (`/usr/bin/dotfiles`: Graphviz has `/usr/bin/dot`), and the bash `dot` otherwise, or with `DOT_BASH=1`. The bash `dot` keeps its own copy of the commands and their help (its `COMMANDS` table and `details`) for computers without the app; the Rust tests check that both say the same (`crates/dot/tests/parity_help.rs`), so a change to a command's help goes in both. The same goes for the commit message `dot push` writes (`auto_message`) and the lines it shows as changed (`diff_lines`, which `dot check` uses too): `crates/dot-core/tests/parity_git.rs` runs the bash and Rust ones on the same inputs. Two files are made from the Rust table, and the tests check they're up to date: `site/commands.json` (the website's `dot` page reads it) and `packaging/dot.bash-completion` (tab completion, which the .deb installs). After changing the table, write them again with `UPDATE_GENERATED=1 cargo test -p dot`.
+
+| Folder | What it is |
+|---|---|
+| [`crates/dot-core`](../crates/dot-core) | The logic, without GTK, so the terminal, the window and the tests share it |
+| [`crates/dot-privileged`](../crates/dot-privileged) | The short, fixed list of things the root helper will do, and how the app asks |
+| [`crates/dot-helper`](../crates/dot-helper) | The root helper. The window starts it with `pkexec`, so GNOME asks for your password once per run, instead of sudo in a terminal |
+| [`crates/dot-gui`](../crates/dot-gui) | The window (GTK 4 and libadwaita) |
+| [`crates/dot`](../crates/dot) | The `dot` command: the terminal commands, and `dot --gui` for the window |
+| [`packaging/`](../packaging) | The polkit policy, the app launcher and the icon, which the .deb installs |
+
+It's built with Ubuntu 26.04's own Rust, like the GitHub checks:
+
+```bash
+sudo apt install cargo rustc rustfmt rust-clippy libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev
+cargo run -p dot -- --gui          # the window
+bash scripts/test-rust.sh          # the tests (also run before a push that changes crates/)
+```
+
+The helper only runs as root once it's installed, because `pkexec` only starts the copy in `/usr/libexec/dotfiles`, which nothing running as you can swap. So after changing the helper or `packaging/`, build and install the .deb, then check that it answers:
+
+```bash
+cargo install --locked cargo-deb --version 3.8.0   # once
+bash scripts/dev-install.sh
+dot helper-ping                                     # GNOME asks for your password
+```
+
+`sudo apt remove dotfiles` takes it off again.
+
+### Its releases
+
+A `v3.*` tag makes [`.github/workflows/release.yml`](../.github/workflows/release.yml) build the .deb on Ubuntu 26.04, check it installs and that its helper answers, and add it with its SHA-256 and a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) to the tag's release (it makes the release if there isn't one; then use `gh release edit` for the notes in [Releases](#releases)). `gh workflow run release.yml --repo ronaldo-kwan/dotfiles` builds it without publishing, kept with the run for a week. `bootstrap.sh` doesn't use the .deb yet: that comes when `dot fresh` has moved to Rust.

@@ -1,0 +1,51 @@
+[package]
+name = "dot"
+description = "Set up and keep this computer's dotfiles in step, in a terminal or a window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["gui"]
+# The window. Without it (cargo build --no-default-features) dot builds without GTK, which
+# GitHub's checks try, so the logic never comes to need it.
+gui = ["dep:dot-gui"]
+
+[dependencies]
+dot-core.workspace = true
+dot-privileged.workspace = true
+dot-gui = { workspace = true, optional = true }
+dialoguer.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+# The .deb (cargo deb, scripts/dev-install.sh and .github/workflows/release.yml). Build both
+# binaries first (cargo build --release -p dot -p dot-helper), then: cargo deb -p dot --no-build
+[package.metadata.deb]
+name = "dotfiles"
+maintainer = "ronaldo kwan <ronaldokwan.work@gmail.com>"
+copyright = "2026, ronaldo kwan"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+The dot command and its window: sets up an Ubuntu GNOME computer from the dotfiles \
+repository and keeps it in step. Includes a small root helper that pkexec starts, so \
+the window asks for your password once."""
+section = "admin"
+priority = "optional"
+# pkexec: starts the helper as root. git: the dotfiles repository.
+depends = "$auto, pkexec, git"
+assets = [
+  # /usr/bin/dotfiles, not dot: Graphviz has /usr/bin/dot. .bashrc's dot() function runs it.
+  ["target/release/dot", "usr/bin/dotfiles", "755"],
+  ["target/release/dot-helper", "usr/libexec/dotfiles/", "755"],
+  ["../../packaging/io.github.ronaldo_kwan.Dotfiles.policy", "usr/share/polkit-1/actions/", "644"],
+  ["../../packaging/io.github.ronaldo_kwan.Dotfiles.desktop", "usr/share/applications/", "644"],
+  ["../../packaging/io.github.ronaldo_kwan.Dotfiles.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../../packaging/dot.bash-completion", "usr/share/dotfiles/dot.bash-completion", "644"],
+]
