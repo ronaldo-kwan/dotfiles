@@ -4,8 +4,9 @@
 //! - A dry run says "would run: sudo …" and does nothing.
 //! - Running as root already (GitHub's containers), the op is done right here.
 //! - Otherwise the helper is started once, at the first op, and kept for the rest of the
-//!   run: through pkexec, so GNOME asks for your password once (in a terminal with no desktop,
-//!   over SSH say, through sudo instead). Cancelling the password dialog fails that op and
+//!   run: through sudo when it's signed in already (bootstrap.sh just used it, on a new
+//!   computer), else through pkexec, so GNOME asks for your password once (in a terminal with
+//!   no desktop, over SSH say, through sudo instead). Cancelling the password dialog fails that op and
 //!   every later one, without asking again.
 //! - Without the helper installed (the dot app's .deb), every op fails, saying how to get it.
 
@@ -53,11 +54,14 @@ impl Root {
             let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]
                 .iter()
                 .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()));
-            let via = if !desktop && std::io::stdin().is_terminal() && have("sudo") {
-                "sudo"
-            } else {
-                "pkexec"
-            };
+            // sudo already signed in (just now, by bootstrap.sh on a new computer, or without a
+            // password, as in dot vm's machine): sudo, not a second password in a dialog.
+            let via =
+                if sudo_ready() || (!desktop && std::io::stdin().is_terminal() && have("sudo")) {
+                    "sudo"
+                } else {
+                    "pkexec"
+                };
             How::Helper {
                 via: Some(via),
                 helper: HELPER_PATH.into(),
@@ -159,6 +163,18 @@ impl Root {
         ui.event(Event::Warn(why));
         false
     }
+}
+
+/// Is sudo signed in already (or without a password), so it won't ask? (`sudo -n true`.)
+fn sudo_ready() -> bool {
+    have("sudo")
+        && Command::new("sudo")
+            .args(["-n", "true"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]

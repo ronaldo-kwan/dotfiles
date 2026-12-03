@@ -1571,14 +1571,25 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
 
 /// The real time, from GitHub's answer (its Date), in seconds since 1970; None offline.
 fn server_time() -> Option<i64> {
-    let out = Command::new("curl")
-        .args(["-fsSI", "--max-time", "10", "https://github.com"])
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let head = String::from_utf8_lossy(&out.stdout);
+    // curl; or wget, which a new computer has before its tools are installed (it prints the
+    // headers on stderr).
+    let head = if have("curl") {
+        let out = Command::new("curl")
+            .args(["-fsSI", "--max-time", "10", "https://github.com"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    } else {
+        let out = Command::new("wget")
+            .args(["-qS", "--spider", "--timeout=10", "https://github.com"])
+            .stdout(Stdio::null())
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
     let date = head.lines().find_map(|l| {
-        let (k, v) = l.split_once(": ")?;
+        let (k, v) = l.trim().split_once(": ")?;
         k.eq_ignore_ascii_case("date").then(|| v.trim().to_owned())
     })?;
     let parsed = Command::new("date")
