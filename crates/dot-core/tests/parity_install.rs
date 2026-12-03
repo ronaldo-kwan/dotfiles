@@ -78,9 +78,17 @@ fn path_with_only_the_tools(dir: &Path) -> String {
     dir.display().to_string()
 }
 
+/// A copy of the repo's files as they are now (not a git clone: the checks before a push
+/// test a copy with nothing committed in it, and edits not committed yet count too), made
+/// a git repo of its own, as the dotfiles folder is.
 fn clone_to(dir: &Path) {
-    let ok = Command::new("git")
-        .args(["clone", "-q", "--no-hardlinks"])
+    std::fs::create_dir_all(dir).unwrap();
+    let ok = Command::new("bash")
+        .args([
+            "-c",
+            r#"tar -C "$1" --exclude=./.git --exclude=./target --exclude=./node_modules -cf - . | tar -C "$2" -xf - && git -C "$2" init -q"#,
+            "_",
+        ])
         .arg(repo())
         .arg(dir)
         .status()
