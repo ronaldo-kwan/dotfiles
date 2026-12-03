@@ -14,4 +14,4 @@ if ! command -v cargo >/dev/null; then
   echo "– the Rust tests were skipped: cargo isn't installed (sudo apt install cargo rustc)"
   exit 0
 fi
-cargo test --workspace --locked --quiet
+cargo test --workspace --locked --quiet --no-fail-fast   # every failure, not only the first file's

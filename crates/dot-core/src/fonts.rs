@@ -97,15 +97,20 @@ pub fn fetch_checked(
 ) -> Result<(), String> {
     ctx.line(format!("{label}…"));
     let part = PathBuf::from(format!("{}.part", to.display()));
-    let ok = Command::new("curl")
+    let status = Command::new("curl")
         .args(["-fsSL", "--retry", "3", "-o"])
         .arg(&part)
         .arg(url)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("couldn't download {url} (offline?)"));
+        .status();
+    match status {
+        Ok(s) if s.success() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("curl isn't installed (sudo apt install curl)".into());
+        }
+        _ => {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("couldn't download {url} (offline?)"));
+        }
     }
     if sha256_of(&part).as_deref() != Some(sha256) {
         let _ = std::fs::remove_file(&part);
