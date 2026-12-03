@@ -83,6 +83,7 @@ impl Ui for Terminal {
             Event::Error(m) => eprintln!("{}✘{} {m}", s.err, s.n),
             Event::Hint(m) => eprintln!("  {}{m}{}", s.dim, s.n),
             Event::Text(t) | Event::Output(t) => println!("{t}"),
+            Event::Line(l) => println!("    {l}"),
             Event::Preview(previews) => {
                 for p in &previews {
                     self.preview(p);

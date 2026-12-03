@@ -22,6 +22,9 @@ pub enum Event {
     Hint(String),
     /// Lines to show as they are (a list of commits).
     Text(String),
+    /// A line inside the step that's running: what it changed ("kept existing ~/.bashrc
+    /// as ~/.bashrc.orig"), or in a dry run what it would ("would run: fc-cache -f …").
+    Line(String),
     /// A line from a command it ran (git's own messages, a hook's checks). Only when the
     /// Ui [captures](Ui::captures_output) them; otherwise they went straight to the terminal.
     Output(String),

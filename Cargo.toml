@@ -29,6 +29,7 @@ async-channel = "2.5.0"
 dialoguer = { version = "0.12.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.3"
 tempfile = "3.27.0"
 # gnome_50 and v1_9: GTK 4.22 and libadwaita 1.9, the versions on Ubuntu 26.04. vte4: a
 # terminal inside the window, for the bash scripts while they're still the ones doing the work.

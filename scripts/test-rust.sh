@@ -3,6 +3,7 @@
 # the Rust app, and by GitHub's checks (the rust job in check.yml). Needs Ubuntu's Rust and
 # GTK's development files:
 #   sudo apt install cargo rustc rustfmt rust-clippy libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev
+#   sudo apt install stow        (the links parity test compares with install.sh's stow)
 #   bash scripts/test-rust.sh
 # Without cargo it says so and passes: GitHub's checks still run them.
 

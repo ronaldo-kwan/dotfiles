@@ -1,0 +1,185 @@
+//! What was chosen on the website: DOTFILES_CHOICES (only these) and DOTFILES_SKIP
+//! (everything but these), which bootstrap.sh saves in ~/.config/dotfiles/choices so later
+//! runs keep following them. Nothing chosen means everything. The same as chosen, need,
+//! chosen_from, list_of and chosen_packages in bin/lib.sh.
+//!
+//! The words: terminal desktop notes safety updates firewall nvidia firmware claude-md
+//! nosnapfirefox, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>.
+
+use std::path::Path;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// Only these (empty: everything).
+    pub only: Vec<String>,
+    /// Never these.
+    pub skip: Vec<String>,
+}
+
+/// The config file folders in home/ (stow packages before), in the order they're linked.
+pub const PACKAGES: &[&str] = &[
+    "bash",
+    "git",
+    "starship",
+    "ghostty",
+    "btop",
+    "lazygit",
+    "bat",
+    "eza",
+    "fzf",
+    "fastfetch",
+    "terminal-default",
+    "vscode",
+    "claude",
+    "systemd",
+    "fontconfig",
+];
+
+impl Choices {
+    /// From DOTFILES_CHOICES and DOTFILES_SKIP; if neither is set, from the choices file.
+    pub fn load(file: &Path) -> Choices {
+        let env = |k: &str| std::env::var(k).unwrap_or_default();
+        Choices::from(
+            &env("DOTFILES_CHOICES"),
+            &env("DOTFILES_SKIP"),
+            std::fs::read_to_string(file).ok(),
+        )
+    }
+
+    /// [`Choices::load`] with the environment's values and the file's text given. In the
+    /// file, a line "-name" means skip it and "#" starts a comment line.
+    pub fn from(only: &str, skip: &str, file: Option<String>) -> Choices {
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        // (Only when both are unset or empty: as lib.sh, which reads the file then.)
+        if only.is_empty()
+            && skip.is_empty()
+            && let Some(text) = file
+        {
+            let lines = text.lines().filter(|l| !l.starts_with('#'));
+            let (skipped, chosen): (Vec<&str>, Vec<&str>) = lines.partition(|l| l.starts_with('-'));
+            return Choices {
+                only: chosen.iter().flat_map(|l| words(l)).collect(),
+                skip: skipped.iter().flat_map(|l| words(&l[1..])).collect(),
+            };
+        }
+        Choices {
+            only: words(only),
+            skip: words(skip),
+        }
+    }
+
+    /// Was it chosen? (Not if skipped; yes if nothing in particular was chosen.)
+    pub fn chosen(&self, what: &str) -> bool {
+        !self.skip.iter().any(|s| s == what)
+            && (self.only.is_empty() || self.only.iter().any(|c| c == what))
+    }
+
+    /// Was anything starting with `prefix` ("pkg:") chosen?
+    pub fn chosen_any(&self, prefix: &str) -> bool {
+        self.only.is_empty() || self.only.iter().any(|c| c.starts_with(prefix))
+    }
+
+    /// The entries of a list in setup/ that were chosen as `<prefix><entry>`
+    /// (flatpaks.txt with "flatpak:", apt-packages.txt with "pkg:").
+    pub fn chosen_from(&self, list: &[String], prefix: &str) -> Vec<String> {
+        list.iter()
+            .filter(|e| self.chosen(&format!("{prefix}{e}")))
+            .cloned()
+            .collect()
+    }
+
+    /// The config folders in home/ to link, for what was chosen (git always: your name,
+    /// email and signing).
+    pub fn packages(&self) -> Vec<&'static str> {
+        PACKAGES
+            .iter()
+            .copied()
+            .filter(|p| match *p {
+                "bash" | "starship" | "ghostty" | "btop" | "lazygit" | "bat" | "eza" | "fzf"
+                | "fastfetch" | "terminal-default" => self.chosen("terminal"),
+                "vscode" => self.chosen("app:code"),
+                "claude" => self.chosen("claude-md"),
+                "systemd" => self.chosen("safety"),
+                "fontconfig" => self.chosen("desktop"),
+                _ => true,
+            })
+            .collect()
+    }
+}
+
+/// The entries of a list in setup/: the first word of each line, without comments, blank
+/// lines and "-name" lines (apt-packages.txt: on purpose not for new computers).
+pub fn list_of(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split('#').next()?.split_whitespace().next())
+        .filter(|w| !w.starts_with('-'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(only: &str, skip: &str) -> Choices {
+        Choices::from(only, skip, None)
+    }
+
+    #[test]
+    fn nothing_chosen_means_everything() {
+        let all = c("", "");
+        assert!(all.chosen("terminal") && all.chosen("app:steam"));
+        assert_eq!(all.packages(), PACKAGES);
+    }
+
+    #[test]
+    fn only_these_or_all_but_these() {
+        let only = c(" terminal   safety ", "");
+        assert!(only.chosen("terminal") && !only.chosen("desktop"));
+        assert_eq!(only.only, ["terminal", "safety"]);
+        let but = c("", "desktop app:steam");
+        assert!(but.chosen("terminal") && !but.chosen("desktop") && !but.chosen("app:steam"));
+    }
+
+    #[test]
+    fn a_whole_word_not_part_of_one() {
+        assert!(!c("app:code-insiders", "").chosen("app:code"));
+        assert!(c("app:code", "app:code-insiders").chosen("app:code"));
+    }
+
+    #[test]
+    fn the_file_when_neither_is_set() {
+        let file = Some(
+            "# made by bootstrap.sh\nterminal desktop\n-app:steam\n-pkg:vlc pkg:gimp\n".to_owned(),
+        );
+        let f = Choices::from("", "", file.clone());
+        assert_eq!(f.only, ["terminal", "desktop"]);
+        assert_eq!(f.skip, ["app:steam", "pkg:vlc", "pkg:gimp"]);
+        // The environment wins over the file.
+        assert_eq!(Choices::from("notes", "", file).only, ["notes"]);
+    }
+
+    #[test]
+    fn packages_follow_the_choices() {
+        assert_eq!(c("safety", "").packages(), ["git", "systemd"]);
+        assert_eq!(
+            c("", "terminal").packages(),
+            ["git", "vscode", "claude", "systemd", "fontconfig"]
+        );
+    }
+
+    #[test]
+    fn any_with_a_prefix() {
+        assert!(c("", "").chosen_any("pkg:"));
+        assert!(c("terminal pkg:vlc", "").chosen_any("pkg:"));
+        assert!(!c("terminal", "").chosen_any("pkg:"));
+    }
+
+    #[test]
+    fn lists_skip_comments_blanks_and_minus_lines() {
+        let text = "# Apps\nvlc   # the player\n\n  gimp extra words\n-steam\n";
+        assert_eq!(list_of(text), ["vlc", "gimp"]);
+        let only = c("pkg:gimp", "");
+        assert_eq!(only.chosen_from(&list_of(text), "pkg:"), ["gimp"]);
+    }
+}

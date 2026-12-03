@@ -1,0 +1,235 @@
+//! Links the config files in home/ into your home folder: each file in home/<app>/ gets a
+//! link at the same place under ~ (home/bat/.config/bat/config → ~/.config/bat/config).
+//! What GNU stow did for install.sh (`stow --no-folding --restow`), so the links are the same:
+//! relative, one per file (never a link to a whole folder, so apps that write extra files
+//! into their config folder, like btop's log, don't write them into the repo).
+//!
+//! Before linking, a real file in the way is kept as <name>.orig (or <name>.orig.<date>
+//! when there's already one: that's yours from before the dotfiles), and a broken link
+//! is removed (left over when the repo's folders moved, before v2.0.0).
+
+use crate::step::{self, Ctx};
+use crate::ui::Outcome;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// One config file: where it is in the repo, and where its link goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigFile {
+    pub source: PathBuf,
+    /// Its place in the home folder, relative to it: ".config/bat/config".
+    pub rel: PathBuf,
+}
+
+/// Every file in these folders of home/ (not links, as stow), each folder's in name order.
+pub fn config_files(config_dir: &Path, packages: &[&str]) -> Vec<ConfigFile> {
+    let mut out = Vec::new();
+    for p in packages {
+        let root = config_dir.join(p);
+        let mut files = Vec::new();
+        walk(&root, &mut files);
+        files.sort();
+        out.extend(files.into_iter().map(|source| {
+            ConfigFile {
+                rel: source
+                    .strip_prefix(&root)
+                    .expect("under root")
+                    .to_path_buf(),
+                source,
+            }
+        }));
+    }
+    out
+}
+
+fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
+            walk(&e.path(), files);
+        } else if kind.is_file() {
+            files.push(e.path());
+        }
+    }
+}
+
+/// `to` as seen from the folder `from`, without resolving links: both absolute.
+pub fn relative(from: &Path, to: &Path) -> PathBuf {
+    let (from, to) = (normal(from), normal(to));
+    let from: Vec<Component> = from.components().collect();
+    let to_c: Vec<Component> = to.components().collect();
+    let same = from.iter().zip(&to_c).take_while(|(a, b)| a == b).count();
+    let mut rel = PathBuf::new();
+    for _ in same..from.len() {
+        rel.push("..");
+    }
+    for c in &to_c[same..] {
+        rel.push(c.as_os_str());
+    }
+    rel
+}
+
+/// A path with its "." and ".." taken out, as written (links aren't followed).
+fn normal(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The step: moves aside what's in the way, links every chosen config file, and builds
+/// bat's theme cache.
+pub fn link_configs(ctx: &Ctx) -> Outcome {
+    let packages = ctx.choices.packages();
+    let files = config_files(&ctx.paths.config_dir(), &packages);
+    let home = &ctx.paths.home;
+    let mut failed = false;
+    for f in &files {
+        let target = home.join(&f.rel);
+        let Ok(meta) = std::fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if !target.exists() {
+                let mut c = Command::new("rm");
+                c.arg(&target);
+                failed |= !ctx.run(c);
+                ctx.did(format!("removed the broken link {}", ctx.tilde(&target)));
+            }
+            continue;
+        }
+        let mut backup = PathBuf::from(format!("{}.orig", target.display()));
+        if std::fs::symlink_metadata(&backup).is_ok() {
+            backup = PathBuf::from(format!("{}.orig.{}", target.display(), now()));
+        }
+        let mut c = Command::new("mv");
+        c.arg(&target).arg(&backup);
+        failed |= !ctx.run(c);
+        ctx.did(format!(
+            "kept existing {} as {}",
+            ctx.tilde(&target),
+            ctx.tilde(&backup)
+        ));
+    }
+
+    if ctx.dry_run {
+        ctx.line(format!(
+            "would link {} config files: {}",
+            files.len(),
+            packages.join(" ")
+        ));
+    } else {
+        let mut elsewhere = Vec::new();
+        for f in &files {
+            match link(&home.join(&f.rel), &f.source) {
+                Ok(()) => {}
+                Err(LinkError::Elsewhere) => elsewhere.push(ctx.tilde(&home.join(&f.rel))),
+                Err(LinkError::Io(e)) => {
+                    ctx.warn(format!("{}: {e}", ctx.tilde(&home.join(&f.rel))));
+                    failed = true;
+                }
+            }
+        }
+        if !elsewhere.is_empty() {
+            ctx.warn(format!(
+                "left as they are, since they link somewhere else: {} (remove them, then dot install)",
+                elsewhere.join(", ")
+            ));
+            failed = true;
+        }
+        ctx.did(format!("linked: {}", packages.join(" ")));
+    }
+
+    // bat reads its themes from a cache: add the Catppuccin one from ~/.config/bat/themes.
+    if packages.contains(&"bat") && step::have("batcat") && !bat_theme_ok() {
+        let mut c = Command::new("batcat");
+        c.args(["cache", "--build"]);
+        if ctx.run_quiet(c) {
+            ctx.did("bat: Catppuccin Mocha theme ready");
+        }
+    }
+    if failed {
+        Outcome::Failed("some files weren't linked".into())
+    } else {
+        Outcome::Done
+    }
+}
+
+enum LinkError {
+    /// A link that points somewhere else is in the way (not one of the dotfiles').
+    Elsewhere,
+    Io(std::io::Error),
+}
+
+/// Makes `target` a relative link to `source`: nothing to do if it is one already; a link
+/// to the same file written another way is replaced.
+fn link(target: &Path, source: &Path) -> Result<(), LinkError> {
+    let dir = target.parent().expect("in the home folder");
+    let want = relative(dir, source);
+    match std::fs::read_link(target) {
+        Ok(now) if now == want => return Ok(()),
+        Ok(_) => {
+            let same = std::fs::canonicalize(target).ok() == std::fs::canonicalize(source).ok();
+            if !same {
+                return Err(LinkError::Elsewhere);
+            }
+            std::fs::remove_file(target).map_err(LinkError::Io)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(LinkError::Io(e)),
+    }
+    std::fs::create_dir_all(dir).map_err(LinkError::Io)?;
+    std::os::unix::fs::symlink(&want, target).map_err(LinkError::Io)
+}
+
+/// Does bat know its Catppuccin theme? (It reads themes from a cache that `batcat cache
+/// --build` makes from ~/.config/bat/themes.)
+fn bat_theme_ok() -> bool {
+    Command::new("batcat")
+        .arg("--list-themes")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Catppuccin Mocha"))
+}
+
+/// Now, as 20261203-211500 (for a second backup's name).
+fn now() -> String {
+    Command::new("date")
+        .arg("+%Y%m%d-%H%M%S")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_else(|_| "new".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths() {
+        assert_eq!(
+            relative(
+                Path::new("/h/.config/bat"),
+                Path::new("/h/code/d/home/bat/.config/bat/config")
+            ),
+            PathBuf::from("../../code/d/home/bat/.config/bat/config")
+        );
+        assert_eq!(
+            relative(Path::new("/h"), Path::new("/h/code/d/home/bash/.bashrc")),
+            PathBuf::from("code/d/home/bash/.bashrc")
+        );
+        assert_eq!(
+            relative(Path::new("/h/./a/../b"), Path::new("/x/y")),
+            PathBuf::from("../../x/y")
+        );
+    }
+}

@@ -58,6 +58,21 @@ impl Paths {
         self.tilde(dir)
     }
 
+    /// setup/: the snapshots and lists.
+    pub fn setup(&self) -> PathBuf {
+        self.dotfiles.join("setup")
+    }
+
+    /// home/: the config files, one folder per app, linked into the home folder.
+    pub fn config_dir(&self) -> PathBuf {
+        self.dotfiles.join("home")
+    }
+
+    /// What was chosen on the website (bootstrap.sh writes it).
+    pub fn choices_file(&self) -> PathBuf {
+        self.home.join(".config/dotfiles/choices")
+    }
+
     /// A folder's path, with ~ for the home folder: for commands to type.
     pub fn tilde(&self, dir: &Path) -> String {
         match dir.strip_prefix(&self.home) {

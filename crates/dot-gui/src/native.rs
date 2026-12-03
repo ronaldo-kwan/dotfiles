@@ -225,7 +225,7 @@ impl Page {
             Event::Warn(m) => self.message("dialog-warning-symbolic", "warning", &m),
             Event::Error(m) => self.message("dialog-error-symbolic", "error", &m),
             Event::Hint(m) => self.message("dialog-information-symbolic", "dim-label", &m),
-            Event::Text(t) => {
+            Event::Text(t) | Event::Line(t) => {
                 let label = gtk::Label::builder()
                     .label(&t)
                     .xalign(0.0)
