@@ -7,6 +7,11 @@ use dot_privileged::{AptAction, Op};
 
 #[test]
 fn the_helper_refuses_root_work_when_it_isnt_root() {
+    // Only as a normal user: as root (GitHub's containers) the helper does the work.
+    if dot_privileged::effective_uid() == 0 {
+        eprintln!("skipped: running as root, where the helper does root work");
+        return;
+    }
     let ui = Recorder::default();
     let root = Root::unprivileged(env!("CARGO_BIN_EXE_dot-helper").into());
     let update = Op::AptGet {

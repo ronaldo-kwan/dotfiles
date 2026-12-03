@@ -145,7 +145,7 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            git ca-certificates curl gpg gpgv cargo rustc rustfmt rust-clippy pkg-config stow python3 \
+            git ca-certificates curl gpg gpgv gpg-agent cargo rustc rustfmt rust-clippy pkg-config stow python3 \
             libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev >/dev/null
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
