@@ -5,7 +5,8 @@
 #
 # (wget, because a fresh Ubuntu has it but not curl.) It installs git, gum and gh,
 # downloads the dotfiles to ~/code/github/dotfiles (no GitHub sign-in needed: the repo is public)
-# and starts fresh-install.sh. Options are passed on, e.g. ... bootstrap.sh) --yes
+# and sets the computer up: with the dot app's .deb pinned in the repo (dist/app.pin), dot
+# fresh; else the bash fresh-install.sh. Options are passed on, e.g. ... bootstrap.sh) --yes
 #
 # The website (site/) adds what you picked in front of the command:
 #   DOTFILES_CHOICES='terminal desktop app:chrome ...'   what to set up (default: everything)
@@ -94,6 +95,29 @@ if [[ -n "$REF" ]]; then
   fi
   git -C "$DIR" checkout --quiet -B main "$REF^{commit}" --
   echo "Setting up from $REF (dot pull later brings it up to date)"
+fi
+# The dot app (a window, and dot's commands): a release's .deb, pinned in the repo
+# (dist/app.pin, from scripts/pin-release.sh), installed only if its SHA-256 is the pinned
+# one. It then sets this computer up: dot fresh. Without a pin (a release from before the
+# app, or a fork without one), the bash scripts below do it instead.
+if [[ -f "$DIR/dist/app.pin" ]]; then
+  pin() { sed -n "s/^$1=//p" "$DIR/dist/app.pin" | head -n 1; }
+  url="$(pin url)" sum="$(pin sha256)"
+  if [[ "$url" != https://* || ! "$sum" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "dist/app.pin isn't readable (it needs a url and a sha256). Nothing was installed."
+    exit 1
+  fi
+  deb="$(mktemp -d)/${url##*/}"
+  echo "Downloading the dot app ($(pin tag))"
+  wget -qO "$deb" "$url" || { echo "Couldn't download $url. Nothing was installed."; exit 1; }
+  if [[ "$(sha256sum "$deb" | cut -d' ' -f1)" != "$sum" ]]; then
+    echo "The download isn't the pinned dot app (its SHA-256 differs), so it isn't used. Nothing was installed."
+    exit 1
+  fi
+  echo "✔ The download is the pinned dot app (its SHA-256 matches)"
+  sudo apt-get install -y -qq "$deb"
+  rm -f "$deb"
+  DOTFILES="$DIR" exec dotfiles fresh "$@"
 fi
 # The scripts are in bin/; releases before v2.0.0 had them at the top of the repo.
 if [[ -x "$DIR/bin/fresh-install.sh" ]]; then exec "$DIR/bin/fresh-install.sh" "$@"; fi

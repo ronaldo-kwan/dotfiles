@@ -802,6 +802,32 @@ git -C "$T/clone" checkout -q main
 git -C "$T/clone" -c user.name=t -c user.email=t@e commit -q --allow-empty -m mine
 t "DOTFILES_REF stops when main has commits not on GitHub" not get v0.1.0
 t "... and leaves them" same "$(on)" "main|mine"
+# bootstrap.sh's part that installs the dot app from the pin, with stand-ins for wget (a local
+# file), sudo and dotfiles that write down what they were asked.
+sed -n '/^# The dot app (a window/,/^fi$/p' "$ROOT/bootstrap.sh" > "$T/app.sh"
+mkdir -p "$T/appdir/dist" "$T/appbin"
+printf 'the deb\n' > "$T/app.deb"
+good_sum="$(sha256sum "$T/app.deb" | cut -d' ' -f1)"
+printf '#!/bin/sh\necho "dotfiles $* in $DOTFILES" > "%s/app.ran"\n' "$T" > "$T/appbin/dotfiles"
+chmod +x "$T/appbin/dotfiles"
+app() {   # app <url> <sha256>: run that part with this pin; what ran is in $T/app.sudo, $T/app.ran
+  printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/appdir/dist/app.pin"
+  rm -f "$T/app.sudo" "$T/app.ran"
+  ( wget() { cp "$T/app.deb" "$2"; }   # wget -qO <file> <url>
+    sudo() { echo "sudo $*" > "$T/app.sudo"; }
+    export -f wget sudo; export T
+    DIR="$T/appdir" PATH="$T/appbin:$PATH" bash -e "$T/app.sh" --yes ) >/dev/null 2>&1
+}
+deb_url=https://example.invalid/r/dotfiles_9.9.9-1_amd64.deb
+app "$deb_url" "$good_sum"
+t "app.pin: the pinned .deb is installed" grep -q '^sudo apt-get install -y -qq /.*/dotfiles_9.9.9-1_amd64.deb$' "$T/app.sudo"
+t "... then dot fresh sets the computer up, with the options and the dotfiles folder" \
+  same "$(cat "$T/app.ran")" "dotfiles fresh --yes in $T/appdir"
+nothing_ran() { [[ ! -e "$T/app.sudo" && ! -e "$T/app.ran" ]]; }
+wrong_sum() { ! app "$deb_url" "$(printf '0%.0s' {1..64})" && nothing_ran; }
+bad_pins() { ! app http://example.invalid/x.deb "$good_sum" && nothing_ran && ! app "$deb_url" "" && nothing_ran; }
+t "a download that isn't the pinned one is refused: nothing installed, nothing run" wrong_sum
+t "a pin that isn't https, or has no checksum, is refused too" bad_pins
 # The website offers the newest v1.2.3 tag (by version, not by name: v1.10.0 > v1.9.0).
 for v in v1.2.0 v1.10.0 v1.9.0 test-tag; do git -C "$T/origin" tag "$v"; done
 newest="$(python3 -I -B - "$ROOT/scripts/build-site.py" "$T/origin" <<'PY'

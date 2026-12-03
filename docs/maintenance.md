@@ -402,4 +402,14 @@ dot helper-ping                                     # GNOME asks for your passwo
 
 ### Its releases
 
-A `v3.*` tag makes [`.github/workflows/release.yml`](../.github/workflows/release.yml) build the .deb on Ubuntu 26.04, check it installs and that its helper answers, and add it with its SHA-256 and a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) to the tag's release (it makes the release if there isn't one; then use `gh release edit` for the notes in [Releases](#releases)). `gh workflow run release.yml --repo ronaldo-kwan/dotfiles` builds it without publishing, kept with the run for a week. `bootstrap.sh` doesn't use the .deb yet: that comes when `dot fresh` has moved to Rust.
+A `v3.*` tag makes [`.github/workflows/release.yml`](../.github/workflows/release.yml) build the .deb on Ubuntu 26.04, check it installs and that its helper answers, and add it with its SHA-256 and a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) to the tag's release (it makes the release if there isn't one; then use `gh release edit` for the notes in [Releases](#releases)). `gh workflow run release.yml --repo ronaldo-kwan/dotfiles` builds it without publishing, kept with the run for a week.
+
+**New computers get the app from a pinned release.** `bootstrap.sh` reads `dist/app.pin` (a release's .deb and its SHA-256), downloads that .deb, installs it only if its SHA-256 matches, then runs `dotfiles fresh`. Without a pin (a release from before the app) it runs the bash `fresh-install.sh` as before. To pin a new release of the app:
+
+```bash
+git tag -s v3.1.0 -m "v3.1.0: <what's new>" && git push origin v3.1.0   # release.yml builds the .deb
+bash scripts/pin-release.sh v3.1.0     # checks its SHA-256 and build provenance, writes dist/app.pin
+git add dist/app.pin && git commit -m "Pin the dot app v3.1.0" && git push
+```
+
+A tag can't hold its own pin (the .deb is built after it), so a new computer set up from the latest release on the website gets the app pinned before it, or the bash scripts for the first one; set up from `main`, it gets the newest pin. Pin again when the app changes in a way new computers need, then [test it in a virtual machine](#a-test-in-a-virtual-machine).

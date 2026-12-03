@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "dot"
-version = "3.0.0-alpha.1"
+version = "3.0.0"
 dependencies = [
  "ctrlc",
  "dialoguer",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "dot-core"
-version = "3.0.0-alpha.1"
+version = "3.0.0"
 dependencies = [
  "dot-privileged",
  "regex",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "dot-gui"
-version = "3.0.0-alpha.1"
+version = "3.0.0"
 dependencies = [
  "async-channel",
  "dot-core",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "dot-helper"
-version = "3.0.0-alpha.1"
+version = "3.0.0"
 dependencies = [
  "dot-core",
  "dot-privileged",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "dot-privileged"
-version = "3.0.0-alpha.1"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
