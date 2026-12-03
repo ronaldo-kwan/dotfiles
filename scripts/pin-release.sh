@@ -28,9 +28,23 @@ got="$(sha256sum "$tmp/$deb" | cut -d' ' -f1)"
 echo "✔ checksum matches the release's"
 
 # Made by the release workflow from this repo, on GitHub (not uploaded by hand).
-gh attestation verify "$tmp/$deb" --repo "$repo" >/dev/null \
-  || { echo "$deb has no build provenance from $repo's release workflow: not pinned" >&2; exit 1; }
-echo "✔ built by $repo's release workflow (gh attestation verify)"
+no_provenance() { echo "$deb has no build provenance from $repo's release workflow for $tag: not pinned" >&2; exit 1; }
+if gh attestation --help >/dev/null 2>&1; then
+  gh attestation verify "$tmp/$deb" --repo "$repo" >/dev/null || no_provenance
+  echo "✔ built by $repo's release workflow (gh attestation verify)"
+else
+  # Ubuntu 26.04's gh (2.46) has no `gh attestation` (2.49 and later do). The weaker check:
+  # through GitHub's API, an attestation in this repo for this exact file, whose statement
+  # says this repo's release workflow built it from this tag. (Not its signature: that's what
+  # gh attestation verify adds.)
+  want_build="https://github.com/$repo .github/workflows/release.yml refs/tags/$tag"
+  builds="$(gh api "repos/$repo/attestations/sha256:$got" --jq '.attestations[].bundle.dsseEnvelope.payload
+    | @base64d | fromjson | .predicate.buildDefinition.externalParameters.workflow
+    | "\(.repository) \(.path) \(.ref)"' 2>/dev/null)" || no_provenance
+  grep -qxF "$want_build" <<< "$builds" || no_provenance
+  echo "✔ $repo holds an attestation that its release workflow built this file from $tag"
+  echo "  (checked through GitHub's API, not its signature: this gh can't; gh 2.49 or later checks it fully)"
+fi
 
 mkdir -p dist
 cat > dist/app.pin <<EOF

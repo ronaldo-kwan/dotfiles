@@ -412,4 +412,6 @@ bash scripts/pin-release.sh v3.1.0     # checks its SHA-256 and build provenance
 git add dist/app.pin && git commit -m "Pin the dot app v3.1.0" && git push
 ```
 
+`pin-release.sh` checks the build provenance with `gh attestation verify` when `gh` has it (2.49 or later). Ubuntu 26.04's `gh` (2.46) doesn't, so it then checks through GitHub's API that the repo holds an attestation saying its release workflow built that exact file from that tag, and says it's the weaker check: not the attestation's signature.
+
 A tag can't hold its own pin (the .deb is built after it), so a new computer set up from the latest release on the website gets the app pinned before it, or the bash scripts for the first one; set up from `main`, it gets the newest pin. Pin again when the app changes in a way new computers need, then [test it in a virtual machine](#a-test-in-a-virtual-machine).
