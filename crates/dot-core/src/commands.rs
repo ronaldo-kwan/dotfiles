@@ -125,8 +125,8 @@ settings, the secret check and the weekly reminder. Safe to run again.
         label: "Apps and firewall",
         what: "Apps, NVIDIA driver, weekly updates, firewall",
         help: "\
-Runs install-apps.sh: apps from their makers' sources, the NVIDIA driver, weekly
-updates and the firewall. Safe to run again.
+Installs apps from their makers' sources, the NVIDIA driver, weekly updates and
+the firewall. Safe to run again.
 
   dot apps
   dot apps --yes           yes to every question",
@@ -147,7 +147,7 @@ updates and the firewall. Safe to run again.
         group: "setup",
         label: "After an Ubuntu upgrade",
         what: "Put things back after upgrading Ubuntu to a new release",
-        help: "Runs post-upgrade.sh: after upgrading Ubuntu (26.04 -> 28.04), switches the apps' update sources back on and puts everything back.",
+        help: "After upgrading Ubuntu (26.04 -> 28.04): switches the apps' update sources back on and puts everything back.",
         completes: &[],
     },
     Command {
@@ -156,7 +156,7 @@ updates and the firewall. Safe to run again.
         group: "setup",
         label: "",
         what: "Set up a freshly installed Ubuntu from scratch",
-        help: "Runs fresh-install.sh: sets up a freshly installed Ubuntu, from the clock to the apps. bootstrap.sh starts it on a new computer.",
+        help: "Sets up a freshly installed Ubuntu, from the clock to the apps. bootstrap.sh starts it on a new computer.",
         completes: &[],
     },
     Command {

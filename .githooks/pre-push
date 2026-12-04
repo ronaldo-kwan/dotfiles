@@ -8,7 +8,7 @@
 # unpacked into a temporary folder, not the files as they are now, so edits you haven't
 # committed don't count either way. Stops the push if a check fails.
 #
-# install.sh points the Obsidian vault at this folder too (for the secret check): for any
+# dot install points the Obsidian vault at this folder too (for the secret check): for any
 # repo but the dotfiles this does nothing. scripts/test-vm.sh isn't run: it tests what's on
 # GitHub, so it comes after the push (docs/maintenance.md).
 # If you need to push anyway: git push --no-verify

@@ -26,7 +26,7 @@ impl Pulled {
     pub fn apps_changed(&self) -> bool {
         self.changed
             .iter()
-            .any(|f| f == "bin/install-apps.sh" || f == "setup/apt-packages.txt")
+            .any(|f| f == "bin/apps-list.sh" || f == "setup/apt-packages.txt")
     }
 }
 

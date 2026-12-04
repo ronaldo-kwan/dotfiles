@@ -1,8 +1,8 @@
-//! dot apps against bin/install-apps.sh: the same entries, the same files for the login
-//! screen, and update sources checked the same way (local keys and file:// sources, so no
-//! network). The last test runs both as dry runs on this computer, over the network, and
-//! compares every step: cargo test -p dot-core --test parity_apps -- --ignored
-//! (Delete with install-apps.sh.)
+//! dot apps: the same entries and login screen files as bin/apps-list.sh (which dot check
+//! and dot uninstall still read: delete those two tests with them), and update sources
+//! checked against the maker's key (local keys and file:// sources, so no network). The
+//! last test is a dry run on this computer, over the network, where no step may fail:
+//! cargo test -p dot-core --test parity_apps -- --ignored
 
 use dot_core::apps::{self, Apps};
 use dot_core::choices::Choices;
@@ -24,12 +24,12 @@ fn repo() -> PathBuf {
     .unwrap()
 }
 
-/// What install-apps.sh says, with its functions loaded (it stops before running when sourced).
+/// What apps-list.sh says (with lib.sh, as check.sh loads it).
 fn bash(script: &str) -> String {
     let out = Command::new("bash")
         .args([
             "-c",
-            &format!(r#"source "$1/bin/install-apps.sh"; {script}"#),
+            &format!(r#"source "$1/bin/lib.sh"; source "$1/bin/apps-list.sh"; {script}"#),
             "_",
         ])
         .arg(repo())
@@ -56,7 +56,7 @@ fn paths() -> Paths {
 #[test]
 fn the_same_entries_in_the_same_order() {
     let bash = bash(
-        r#"for e in "${APPS[@]}"; do IFS='|' read -r c n _ _ v <<< "$e"; echo "$c|$n|${v:-Install}"; done"#,
+        r#"for e in "${APPS[@]}"; do IFS='|' read -r c n _ v <<< "$e"; echo "$c|$n|${v:-Install}"; done"#,
     );
     let rust: Vec<String> = apps::entries()
         .iter()
@@ -217,6 +217,26 @@ fn update_sources_are_checked_against_the_makers_key() {
         check("both", &both, &format!("{fpr_x} {fpr_a}"), &inline),
         Ok(())
     );
+    // An expected key missing from the file: refused.
+    assert!(check("missing", &key_a, &format!("{fpr_a} {fpr_x}"), &inline).is_err());
+    // Someone else's key, or a file that isn't a key at all: refused.
+    assert!(check("other", &key_x, &fpr_a, &inline).is_err());
+    let readme = repo().join("README.md");
+    assert!(check("readme", &readme, &fpr_a, &inline).is_err());
+    // An armoured key file works too.
+    let armoured = t.path().join("key-a.asc");
+    let out = Command::new("gpg")
+        .arg("--homedir")
+        .arg(&gnupg)
+        .args(["--batch", "--armor", "--export", "a@test.invalid"])
+        .output()
+        .unwrap();
+    std::fs::write(&armoured, out.stdout).unwrap();
+    assert_eq!(check("asc", &armoured, &fpr_a, &inline), Ok(()));
+    // Release.gpg from someone else's key: refused.
+    let theirs_detached = source(&repos, &gnupg, "theirs-detached", "x", false);
+    assert!(check("theirs-det", &key_a, &fpr_a, &theirs_detached).is_err());
+    assert!(!work.join("theirs-det.Release").exists());
     // Nothing signed at all.
     let bare = repos.join("bare/dists/s");
     std::fs::create_dir_all(&bare).unwrap();
@@ -260,39 +280,10 @@ fn rust_dry_run() -> Vec<(String, String)> {
 
 #[test]
 #[ignore]
-fn a_dry_run_ends_every_step_the_same_way() {
-    let out = Command::new(repo().join("bin/install-apps.sh"))
-        .env("DRY_RUN", "1")
-        .env("NO_COLOR", "1")
-        .env("DOT_PLAIN", "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    let table: Vec<(String, String)> = text
-        .lines()
-        .skip_while(|l| !l.starts_with("── Summary"))
-        .skip(1)
-        .take_while(|l| l.starts_with("  "))
-        .map(|l| {
-            let l = l.trim();
-            let (icon, rest) = l.split_at(l.find(' ').unwrap());
-            let how = match icon {
-                "✔" => "done",
-                "↷" | "–" => "skipped",
-                _ => "FAILED",
-            };
-            // The title, as the table cuts it: up to the first double space.
-            (
-                rest.trim().split("  ").next().unwrap().to_owned(),
-                how.to_owned(),
-            )
-        })
-        .collect();
-    let rust = rust_dry_run();
-    assert_eq!(rust.len(), table.len());
-    for ((rt, rh), (bt, bh)) in rust.iter().zip(&table) {
-        let cut = bt.trim_end_matches('…');
-        assert!(rt.starts_with(cut), "{rt} / {bt}");
-        assert_eq!(rh, bh, "{rt}");
+fn a_dry_run_fails_no_step() {
+    let steps = rust_dry_run();
+    assert!(steps.len() > 10, "{steps:?}");
+    for (title, how) in &steps {
+        assert_ne!(how, "FAILED", "{title}");
     }
 }

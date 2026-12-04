@@ -5,8 +5,8 @@
 #
 # (wget, because a fresh Ubuntu has it but not curl.) It installs git, gum and gh,
 # downloads the dotfiles to ~/code/github/dotfiles (no GitHub sign-in needed: the repo is public)
-# and sets the computer up: with the dot app's .deb pinned in the repo (dist/app.pin), dot
-# fresh; else the bash fresh-install.sh. Options are passed on, e.g. ... bootstrap.sh) --yes
+# and sets the computer up: it installs the dot app's .deb pinned in the repo (dist/app.pin)
+# and runs dot fresh. Options are passed on, e.g. ... bootstrap.sh) --yes
 #
 # The website (site/) adds what you picked in front of the command:
 #   DOTFILES_CHOICES='terminal desktop app:chrome ...'   what to set up (default: everything)
@@ -23,7 +23,8 @@ set -euo pipefail
 # a word. Another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or another desktop
 # says why and asks first (Enter = no; DOTFILES_ANY_SYSTEM=1 carries on, --yes doesn't, since
 # the website's commands have it). Anything else stops before
-# changing anything. OS_RELEASE_FILE is for tests. (A copy of check_system in lib.sh.)
+# changing anything. OS_RELEASE_FILE is for tests. (dot fresh checks the same way:
+# crates/dot/tests/parity_fresh.rs compares them.)
 check_system() {
   local id like ver name problems=() a
   # shellcheck source=/dev/null
@@ -48,7 +49,7 @@ check_system() {
   [[ "$a" =~ ^[Yy] ]] || { echo "Nothing was changed."; exit 0; }
 }
 check_system
-export DOTFILES_SYSTEM_CHECKED=1   # fresh-install.sh doesn't ask again
+export DOTFILES_SYSTEM_CHECKED=1   # dot fresh doesn't ask again
 
 REPO="${DOTFILES_REPO:-https://github.com/ronaldo-kwan/dotfiles.git}"
 DIR="${DOTFILES_DIR:-$HOME/code/github/dotfiles}"   # also DEFAULT_DOTFILES in lib.sh
@@ -56,7 +57,7 @@ DIR="${DOTFILES_DIR:-$HOME/code/github/dotfiles}"   # also DEFAULT_DOTFILES in l
 printf '\n\e[1mSetting up this computer from %s\e[0m\n' "$REPO"
 echo "First: git, gum (menus) and gh (GitHub, used later). Asks for your password."
 # A failed refresh (for example a wrong clock) isn't fatal: the installer's package
-# lists still work for these, and fresh-install.sh fixes the clock and updates fully.
+# lists still work for these, and dot fresh fixes the clock and updates fully.
 sudo apt-get update -qq || echo "  (couldn't refresh the package lists; carrying on)"
 sudo apt-get install -y -qq git gum gh
 
@@ -98,8 +99,9 @@ if [[ -n "$REF" ]]; then
 fi
 # The dot app (a window, and dot's commands): a release's .deb, pinned in the repo
 # (dist/app.pin, from scripts/pin-release.sh), installed only if its SHA-256 is the pinned
-# one. It then sets this computer up: dot fresh. Without a pin (a release from before the
-# app, or a fork without one), the bash scripts below do it instead.
+# one (scripts/install-app.sh does the same later, on a computer set up before the app). It
+# then sets this computer up: dot fresh. Without a pin, a release from before the app
+# (DOTFILES_REF) sets up with its own bash scripts, below.
 if [[ -f "$DIR/dist/app.pin" ]]; then
   pin() { sed -n "s/^$1=//p" "$DIR/dist/app.pin" | head -n 1; }
   url="$(pin url)" sum="$(pin sha256)"
@@ -119,6 +121,9 @@ if [[ -f "$DIR/dist/app.pin" ]]; then
   rm -f "$deb"
   DOTFILES="$DIR" exec dotfiles fresh "$@"
 fi
-# The scripts are in bin/; releases before v2.0.0 had them at the top of the repo.
+# Releases before v2.0.0 had their scripts at the top of the repo, not in bin/.
 if [[ -x "$DIR/bin/fresh-install.sh" ]]; then exec "$DIR/bin/fresh-install.sh" "$@"; fi
-exec "$DIR/fresh-install.sh" "$@"
+if [[ -x "$DIR/fresh-install.sh" ]]; then exec "$DIR/fresh-install.sh" "$@"; fi
+echo "$DIR has no dot app pinned (dist/app.pin), so nothing can set it up. A fork needs a"
+echo "release of its own first: scripts/pin-release.sh (docs/maintenance.md, Releases)."
+exit 1

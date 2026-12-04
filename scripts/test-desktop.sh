@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# Tests the desktop part for real: install.sh loads the saved desktop settings (setup/*.dconf),
+# Tests the desktop part for real: dot install loads the saved desktop settings (setup/*.dconf),
 # the dock and the wallpaper; then uninstall.sh puts everything back to Ubuntu's defaults.
 # Checks every saved setting both times. It CHANGES the desktop settings, so it only runs in
 # GitHub's checks (CI=true), in a container without a screen, started like this:
 #   dbus-run-session -- bash scripts/test-desktop.sh
+# DOT_APP: the dot app to run (default: dotfiles, as its .deb installs it).
 
 set -uo pipefail
 [[ "${CI:-}" == true ]] || { echo "Only for GitHub's checks: this changes the desktop settings."; exit 1; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=bin/lib.sh
 source "$ROOT/bin/lib.sh"   # DCONF_FILES, fill_home, WALLPAPER, SETUP
-export NO_COLOR=1 DOT_PLAIN=1 DOTFILES_CHOICES=desktop
+export NO_COLOR=1 DOT_PLAIN=1 DOTFILES_CHOICES=desktop DOTFILES="$ROOT"
+DOT_APP="${DOT_APP:-dotfiles}"
 
 fails=0
 bad() { printf '  ✘ %s\n' "$*"; fails=$((fails + 1)); }
 
 # saved_keys: every setting in the setup/*.dconf files, as "<dconf path><TAB><value>",
-# with @HOME@ filled in (read independently of install.sh and uninstall.sh).
+# with @HOME@ filled in (read independently of dot install and uninstall.sh).
 saved_keys() {
   local e
   for e in "${DCONF_FILES[@]}"; do
@@ -36,8 +38,8 @@ mapfile -t KEYS < <(saved_keys)
 favorites="$(cat "$SETUP/dock-favorites.txt")"
 wall_uri="'file://$WALLPAPER'"
 
-echo "== install.sh (desktop only)"
-"$ROOT/bin/install.sh" --yes || bad "install.sh failed"
+echo "== dot install (desktop only)"
+"$DOT_APP" install --yes || bad "dot install failed"
 n=0
 for kv in "${KEYS[@]}"; do
   key="${kv%%$'\t'*}" want="${kv#*$'\t'}" got="$(dconf read "${kv%%$'\t'*}")"
@@ -50,7 +52,7 @@ echo "  checked $n saved settings"
 cmp -s "$SETUP/wallpaper/${WALLPAPER##*/}" "$WALLPAPER" || bad "wallpaper file not copied"
 [[ -L "$HOME/.config/fontconfig/fonts.conf" ]] || bad "fontconfig settings not linked"
 # Ptyxis's colours: here, as on a new computer, Ptyxis has never been opened, so it has
-# no profile yet; install.sh makes one with the saved palette.
+# no profile yet; dot install makes one with the saved palette.
 ptyxis_profile() { dconf read /org/gnome/Ptyxis/default-profile-uuid | tr -d "'"; }
 saved_palette="$(sed -n 's/^# ptyxis-palette=//p' "$SETUP/desktop-settings.dconf")"
 profile="$(ptyxis_profile)"
@@ -60,11 +62,11 @@ if [[ -n "$saved_palette" ]]; then
   [[ "$(dconf read /org/gnome/Ptyxis/profile-uuids)" == "['$profile']" ]] || bad "Ptyxis's profile isn't in its list"
 fi
 
-echo "== install.sh again (must change nothing and still pass)"
-"$ROOT/bin/install.sh" --yes >/dev/null || bad "install.sh failed the second time"
+echo "== dot install again (must change nothing and still pass)"
+"$DOT_APP" install --yes >/dev/null || bad "dot install failed the second time"
 if [[ -n "$saved_palette" ]]; then
   [[ "$(ptyxis_profile)" == "$profile" && "$(dconf read /org/gnome/Ptyxis/profile-uuids)" == "['$profile']" ]] \
-    || bad "install.sh made Ptyxis another profile the second time"
+    || bad "dot install made Ptyxis another profile the second time"
 fi
 
 echo "== uninstall.sh"

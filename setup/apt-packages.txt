@@ -1,5 +1,5 @@
 # Apps from Ubuntu's own repositories that I installed myself.
-# install-apps.sh installs any of these that are missing. Edit by hand.
+# dot apps installs any of these that are missing. Edit by hand.
 deja-dup                       # Backups
 rclone                         # lets Backups reach Google Drive
 gnome-shell-extension-manager  # Extension Manager
@@ -11,5 +11,5 @@ sound-theme-freedesktop        # GNOME's sounds (the "freedesktop" sound theme)
 qbittorrent                    # qBittorrent
 vlc                            # VLC media player
 vainfo                         # checks video hardware acceleration
-fonts-roboto                   # Roboto, the desktop font (Roboto Mono comes from install.sh)
+fonts-roboto                   # Roboto, the desktop font (Roboto Mono comes from dot install)
 ubuntu-restricted-extras       # codecs and Microsoft fonts (asks you to accept a font licence)

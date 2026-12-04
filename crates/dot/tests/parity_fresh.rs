@@ -1,7 +1,7 @@
-//! dot fresh against bin/fresh-install.sh: the same terminal tools, the same system check
-//! (on made-up /etc/os-release files and desktops), and with `-- --ignored`, a dry run of
-//! both on this computer, over the network, every step ending the same way.
-//! (Delete with fresh-install.sh.)
+//! dot fresh against the bash that stays: the same terminal tools as lib.sh's TOOLS (which
+//! dot check reads), the same system check as bootstrap.sh's copy (on made-up
+//! /etc/os-release files and desktops), and with `-- --ignored`, a dry run on this computer,
+//! over the network, where no step may fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -80,7 +80,7 @@ fn the_same_system_check() {
                 let mut bash = Command::new("bash");
                 bash.args([
                     "-c",
-                    r#"source "$1/bin/lib.sh"; check_system; echo checked"#,
+                    r#"source <(sed -n '/^check_system() {/,/^}/p' "$1/bootstrap.sh"); check_system; echo checked"#,
                     "_",
                 ])
                 .arg(repo());
@@ -88,7 +88,7 @@ fn the_same_system_check() {
                 let mut rust = Command::new(env!("CARGO_BIN_EXE_dot"));
                 rust.args(["check-system"]).arg(&file);
                 let (rust_said, rust_code) = check(&mut rust, &file, desktop, any);
-                // lib.sh's says "checked" when it carries on (the script goes on after it).
+                // bootstrap.sh's says "checked" when it carries on (the script goes on after it).
                 let (bash_said, bash_code) = match bash_said.strip_suffix("checked") {
                     Some(said) => (said.trim_end().to_owned(), 0),
                     None => (bash_said, bash_code),
@@ -122,26 +122,19 @@ fn table(text: &str) -> Vec<(String, &'static str)> {
 
 #[test]
 #[ignore]
-fn a_dry_run_ends_every_step_the_same_way() {
-    let run = |c: &mut Command| {
-        let out = c
-            .env("DRY_RUN", "1")
-            .env("DOTFILES_ANY_SYSTEM", "1")
-            .env("NO_COLOR", "1")
-            .env("DOT_PLAIN", "1")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
-    let bash = table(&run(
-        Command::new(repo().join("bin/fresh-install.sh")).arg("--yes")
-    ));
-    let rust = table(&run(
-        Command::new(env!("CARGO_BIN_EXE_dot")).args(["fresh", "--yes"])
-    ));
-    assert_eq!(rust.len(), bash.len(), "{rust:?}\n{bash:?}");
-    for ((rt, rh), (_, bh)) in rust.iter().zip(&bash) {
-        assert_eq!(rh, bh, "{rt}");
+fn a_dry_run_fails_no_step() {
+    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+        .args(["fresh", "--yes"])
+        .env("DRY_RUN", "1")
+        .env("DOTFILES_ANY_SYSTEM", "1")
+        .env("NO_COLOR", "1")
+        .env("DOT_PLAIN", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let steps = table(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(steps.len(), 6, "{steps:?}");
+    for (title, how) in &steps {
+        assert_ne!(*how, "FAILED", "{title}");
     }
 }

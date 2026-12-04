@@ -20,14 +20,14 @@ changes by itself (counters, timestamps, migration markers).
       offers to open their Chrome Web Store pages)
   brave-settings.py policy <saved.json>
       the saved search engine and startup choice as Brave policies (recommended: you can
-      still change them), or nothing if none is saved. install-apps.sh puts them in
+      still change them), or nothing if none is saved. dot apps puts them in
       /etc/brave/policies/recommended/.
 
 Whole groups are saved and put back as Brave wrote them, not single values: Brave works some
 settings out from others (the bookmarks bar's old on/off from its newer visibility_state),
 so one changed without the other is undone when Brave starts. Paths inside your home folder
 are stored as @HOME@. Used by save-app-settings.sh (dot push, and dot check to spot unsaved
-changes) and install.sh (restore_app_settings).
+changes) and dot install (restore_app_settings).
 
 Two settings can't be put back that way: Brave guards them against changes from outside
 (written in, the search engine is replaced with Google). So the search engine for normal

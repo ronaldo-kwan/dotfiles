@@ -41,7 +41,7 @@ dot pull
 
 1. **Gets the new commits** for `~/code/github/dotfiles` and your notes (both fetched at once), and lists them. It only fast-forwards, so it never merges or overwrites anything.
 2. **Offers to apply them** with `dot install`: new config links, extensions, desktop and app settings. Config files that were already linked are up to date straight away.
-3. **Offers `dot apps`** if the app lists changed (`install-apps.sh` or `setup/apt-packages.txt`).
+3. **Offers `dot apps`** if the app lists changed (`bin/apps-list.sh` or `setup/apt-packages.txt`).
 
 > [!TIP]
 > If you also changed settings on this computer, run `dot push` first. Applying the pulled settings replaces this computer's desktop settings with the ones in the repo.
@@ -70,7 +70,7 @@ DOT_PLAIN=1 dot apps
 <summary>Everything it checks</summary>
 
 - Config links, terminal tools, and the two fonts: installed, and the pinned version (an older copy shows ✘; `dot install` replaces it)
-- Every app and system job from `install-apps.sh`, and the NVIDIA driver. If it isn't running because Ubuntu installed a new kernel before the NVIDIA module for it (this happens; the module follows within days), it says so, names an older kernel to start from the boot menu (**Advanced options for Ubuntu**) meanwhile, and tells you once Ubuntu has published the module (`sudo apt update && sudo apt full-upgrade`, then restart)
+- Every app and system job from `dot apps`, and the NVIDIA driver. If it isn't running because Ubuntu installed a new kernel before the NVIDIA module for it (this happens; the module follows within days), it says so, names an older kernel to start from the boot menu (**Advanced options for Ubuntu**) meanwhile, and tells you once Ubuntu has published the module (`sudo apt update && sudo apt full-upgrade`, then restart)
 - Flatpaks, GNOME extensions and VS Code extensions
 - The firewall, the Obsidian vault (without a GitHub sign-in, it says to run `gh auth login` first), the secret check and the checks before pushing, signed commits and the reminder
 - Automatic backups: switched on, and actually running (✘ if none has run yet, or the last one is more than twice their interval ago)
@@ -86,7 +86,7 @@ DOT_PLAIN=1 dot apps
 -cowsay   # just trying it
 ```
 
-Apps that only come from their maker's own update source, a PPA or a downloaded `.deb` are listed separately: `setup/apt-packages.txt` can't install them, because a new computer doesn't have that source. To keep one, add it to `install-apps.sh` with its source (see how ChatGPT is done: an `APPS` entry, its `APP_PARTS` line and its install function); otherwise write it as `-name`. `dot check` never adds these to the list.
+Apps that only come from their maker's own update source, a PPA or a downloaded `.deb` are listed separately: `setup/apt-packages.txt` can't install them, because a new computer doesn't have that source. To keep one, add it to `dot apps` with its source (see how ChatGPT is done: an `APPS` entry, its `APP_PARTS` line and its install function); otherwise write it as `-name`. `dot check` never adds these to the list.
 
 **Automatic backups** count as part of the setup: `dot check` shows ✘ while Backups' "Back Up Automatically" is off, and also while it's on but no backup has run yet, or the last one is more than twice their interval ago. A new computer gets it switched on from `setup/`, but not where to back up to: there it says "haven't run yet" until you connect Google Drive in Backups. Turn it on there, then run `dot push`, so new computers get it switched on too.
 
@@ -131,7 +131,7 @@ systemctl --user disable --now dotfiles-reminder.timer  # switch it off
 
 ## Weekly updates and monthly clean-up
 
-`install-apps.sh` installs these, with this computer's username filled in where the scripts say `@USER@`. anacron runs them, so a missed run happens at the next start. Each log is kept under 1 MB: past that, it's moved to the same name with `.1` added (`/var/log/system-update.log.1`) and a new one starts.
+`dot apps` installs these, with this computer's username filled in where the scripts say `@USER@`. anacron runs them, so a missed run happens at the next start. Each log is kept under 1 MB: past that, it's moved to the same name with `.1` added (`/var/log/system-update.log.1`) and a new one starts.
 
 | Job | What it does | Log |
 |---|---|---|
@@ -147,7 +147,7 @@ sudo install -m 755 /tmp/system-update /etc/cron.weekly/system-update
 
 ## Secret check before commits
 
-[`.githooks/pre-commit`](../.githooks/pre-commit) runs before every commit in `~/code/github/dotfiles` and in your notes repo (`install.sh` points both at it with `git config core.hooksPath`). It stops the commit if something being committed looks like a secret:
+[`.githooks/pre-commit`](../.githooks/pre-commit) runs before every commit in `~/code/github/dotfiles` and in your notes repo (`dot install` points both at it with `git config core.hooksPath`). It stops the commit if something being committed looks like a secret:
 
 - **Files that hold keys or sign-ins:** `.env`, `*.pem`, `*.key`, SSH keys, `.git-credentials`, browser cookie and login files, password databases
 - **Token formats:** GitHub, Anthropic, OpenAI, AWS, Google, Slack, GitLab, Stripe, npm, Hugging Face, and private keys
@@ -189,7 +189,7 @@ If a check fails, the push stops and shows its output. `lint.sh`'s tools (shellc
 2. Writes `~/.config/git/signing.gitconfig`, so git signs every commit and tag with it.
 3. Adds the key to GitHub for signing in and for signing. gh asks for permission once in the browser.
 
-The key never leaves the computer, and each computer gets its own. `install.sh` turns signing back on when the key exists, and never creates keys.
+The key never leaves the computer, and each computer gets its own. `dot install` turns signing back on when the key exists, and never creates keys.
 
 ```bash
 git log --show-signature -1                 # check a commit
@@ -222,12 +222,12 @@ Then restart. If an extension is still off, switch it on in the Extensions app.
 - [`actionlint`](https://github.com/rhysd/actionlint) on the workflow files themselves (mistyped keys, wrong job names in `needs:`, bad `${{ }}` expressions), so a broken workflow fails here instead of on the day it's needed; one fixed version, checked against its checksum like the fonts below (`ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` in `check.yml`)
 - [`scripts/lint.sh`](../scripts/lint.sh): a syntax check of every script, `shellcheck` at every level (with the settings in [`.shellcheckrc`](../.shellcheckrc)), `pyflakes` on `scripts/build-site.py` and `node --check` on the website's scripts, with Ubuntu 26.04's own versions of each, and [ESLint](https://eslint.org) on the website's scripts (the versions in `package-lock.json`, with the rules in [`eslint.config.mjs`](../eslint.config.mjs)). Run it yourself with `bash scripts/lint.sh` (the setup installs its tools); the first run puts ESLint in `node_modules/`
 - that actionlint and the Nerd Font are their newest releases: a newer one is a warning on the run, and fails the Monday run, since Dependabot can't update these two
-- the system check (both copies must agree), and [`scripts/test-helpers.sh`](../scripts/test-helpers.sh): quick checks of the shared helpers in `lib.sh` and of the app table in `install-apps.sh` (run it yourself with `bash scripts/test-helpers.sh`)
-- dry runs of `fresh-install.sh` (every step of setting up a new computer, including `install.sh` and `install-apps.sh`), `post-upgrade.sh` on test files, `install.sh` (which also checks the pinned downloads) and `uninstall.sh --apps`; none may change anything
-- `install.sh` (twice), a dry run of `install-apps.sh`, `post-upgrade.sh` on test files, and `uninstall.sh --apps` (no links, test apps or jobs may be left)
+- the system check before a new computer's setup (`bootstrap.sh`'s), and [`scripts/test-helpers.sh`](../scripts/test-helpers.sh): quick checks of the shared helpers in `lib.sh`, the bash `dot`, `bootstrap.sh` and the app table in `bin/apps-list.sh` (run it yourself with `bash scripts/test-helpers.sh`)
+- the dot app, built once without the window (no GTK), for the jobs below; then dry runs of `dot fresh` (every step of setting up a new computer, including `dot install` and `dot apps`), `dot upgrade` on test files, `dot install` (which also checks the pinned downloads) and `uninstall.sh --apps`; none may change anything
+- `dot install` (twice), a dry run of `dot apps`, `dot upgrade` on test files, and `uninstall.sh --apps` (no links, test apps or jobs may be left)
 - the secret check, on every file and on the whole history (`--history`), and the website build
-- the desktop settings, for real in a container without a screen ([`scripts/test-desktop.sh`](../scripts/test-desktop.sh)): `install.sh` must load every saved setting, the dock and the wallpaper, and `uninstall.sh` must put them all back to Ubuntu's defaults
-- the website's choices: `install.sh` with only some parts chosen must link only those, and `dot check` must show the rest as "not chosen"
+- the desktop settings, for real in a container without a screen ([`scripts/test-desktop.sh`](../scripts/test-desktop.sh)): `dot install` must load every saved setting, the dock and the wallpaper, and `uninstall.sh` must put them all back to Ubuntu's defaults
+- the website's choices: `dot install` with only some parts chosen must link only those, and `dot check` must show the rest as "not chosen"
 
 ### A test in a virtual machine
 
@@ -249,7 +249,7 @@ The machine shows in Boxes as **Dotfiles test** (`dot vm open` starts and shows 
 
 ### Pinned downloads
 
-The fonts aren't in this repo. `install.sh` downloads one fixed version of each and uses it only if its checksum matches, so every computer gets the same files and a changed file is never used:
+The fonts aren't in this repo. `dot install` downloads one fixed version of each and uses it only if its checksum matches, so every computer gets the same files and a changed file is never used:
 
 | What | Where (in `lib.sh`) |
 |---|---|
@@ -297,12 +297,12 @@ The website ([ronaldo-kwan.github.io/dotfiles](https://ronaldo-kwan.github.io/do
 
 `bootstrap.sh` saves the choices in `~/.config/dotfiles/choices` (`-name` lines are skipped items), and every script follows them from then on, including `dot check`, which shows unchosen parts as "not chosen". Delete that file to go back to everything.
 
-The site's app lists come from the repo: `scripts/build-site.py` reads `install-apps.sh` and `setup/`. So does the docs site ([ronaldo-kwan.github.io/dotfiles/docs](https://ronaldo-kwan.github.io/dotfiles/docs/), source in `site/docs/`): it turns `README.md` (from *What's inside* to *Use it yourself*) and the pages in `docs/` into HTML, and builds the `dot` page from the `COMMANDS` table and help in `dot` itself, so the docs never say something the repo doesn't. The installer and the docs share their look and the light/dark switch (`site/style.css`, `site/common.js`, and `site/theme.js`, which puts the saved theme on before the page is drawn). Both pages carry a Content-Security-Policy that lets only the site's own files load or run, so no inline `<script>`, `<style>` or `style="…"`: put code and styles in the `.js` and `.css` files. The `website` workflow ([`.github/workflows/pages.yml`](../.github/workflows/pages.yml)) rebuilds and publishes it on every push to `main` that touches any of them. On a pull request it only builds the site, so a mistake shows up before merging and nothing is published.
+The site's app lists come from the repo: `scripts/build-site.py` reads `bin/apps-list.sh` and `setup/`. So does the docs site ([ronaldo-kwan.github.io/dotfiles/docs](https://ronaldo-kwan.github.io/dotfiles/docs/), source in `site/docs/`): it turns `README.md` (from *What's inside* to *Use it yourself*) and the pages in `docs/` into HTML, and builds the `dot` page from the `COMMANDS` table and help in `dot` itself, so the docs never say something the repo doesn't. The installer and the docs share their look and the light/dark switch (`site/style.css`, `site/common.js`, and `site/theme.js`, which puts the saved theme on before the page is drawn). Both pages carry a Content-Security-Policy that lets only the site's own files load or run, so no inline `<script>`, `<style>` or `style="…"`: put code and styles in the `.js` and `.css` files. The `website` workflow ([`.github/workflows/pages.yml`](../.github/workflows/pages.yml)) rebuilds and publishes it on every push to `main` that touches any of them. On a pull request it only builds the site, so a mistake shows up before merging and nothing is published.
 
 If a deploy fails, use **Re-run failed jobs** on the run: the build and the deploy are separate jobs, so only the deploy runs again, with the site the build already uploaded. Don't use **Re-run all jobs**: the build would upload the site a second time, and the deploy stops when it finds two. If the build itself failed, start a new run instead (**Run workflow** on the `website` workflow, or `gh workflow run pages.yml`).
 
 > [!NOTE]
-> A new app in `install-apps.sh` (an `APPS` entry whose choice starts with `app:`) needs a description in `APP_DESCRIPTIONS` in `scripts/build-site.py`. The build stops with a message if it's missing. It also stops if a link in the docs points at a heading that doesn't exist, or a `dot` command has no help. A new page in `docs/` goes in `DOC_PAGES` there. To preview the site: `python3 scripts/build-site.py && python3 -m http.server -d site`, then open `localhost:8000` (the installer) and `localhost:8000/docs/`.
+> A new app in `bin/apps-list.sh` (an `APPS` entry whose choice starts with `app:`) needs a description in `APP_DESCRIPTIONS` in `scripts/build-site.py`. The build stops with a message if it's missing. It also stops if a link in the docs points at a heading that doesn't exist, or a `dot` command has no help. A new page in `docs/` goes in `DOC_PAGES` there. To preview the site: `python3 scripts/build-site.py && python3 -m http.server -d site`, then open `localhost:8000` (the installer) and `localhost:8000/docs/`.
 
 ## The README screenshot
 
@@ -367,9 +367,9 @@ From then on it's like any computer that's behind GitHub: `dot check` and the we
 
 ## The Rust app
 
-`dot` is moving from bash and gum to a Rust app: a GNOME window, plus the same commands in a terminal. It moves one part at a time, and the bash scripts keep doing the work until the Rust version of each one matches it, so there's always a working `dot`. So far the Rust app is [the window](#the-dot-window), `dot help`, the status lines, tab completion, its root helper, and `dot push`, `dot pull`, `dot install`, `dot apps`, `dot upgrade` and `dot fresh`: in the window they have pages of their own (the steps as they go, what a save would commit with its message to change, after a pull buttons to apply it, the first time, your name and email for commits, and for `dot apps` a checklist of what's left to set up; its root work asks for your password once, through GNOME). `dot install` links the config files itself, in place of GNU stow, the same links. The other commands still run the bash `dot` (and through it `bin/*.sh`), in the window's terminal or yours. `dot fresh` (a new computer's setup) is in Rust too, but `bootstrap.sh` still starts the bash `bin/fresh-install.sh` until the app's .deb comes with it; so `bin/install.sh`, `bin/install-apps.sh` and `bin/post-upgrade.sh` stay as they are for now, and GitHub's install checks still run them.
+`dot` is moving from bash and gum to a Rust app: a GNOME window, plus the same commands in a terminal. It moves one part at a time, so there's always a working `dot`. So far the Rust app is [the window](#the-dot-window), `dot help`, the status lines, tab completion, its root helper, and `dot push`, `dot pull`, `dot install`, `dot apps`, `dot upgrade` and `dot fresh`: in the window they have pages of their own (the steps as they go, what a save would commit with its message to change, after a pull buttons to apply it, the first time, your name and email for commits, and for `dot apps` a checklist of what's left to set up; its root work asks for your password once, through GNOME). `dot install` links the config files itself, in place of GNU stow, the same links. The bash scripts that did these before (`bin/install.sh`, `install-apps.sh`, `fresh-install.sh`, `post-upgrade.sh`) are gone: only the app does them now, so `bootstrap.sh` installs it first, and on a computer without it the bash `dot` and `dot check` offer [`scripts/install-app.sh`](../scripts/install-app.sh), which installs the pinned release. `dot check`, `dot ssh`, `dot uninstall` and `dot vm` still run the bash `dot` (and through it `bin/*.sh`), in the window's terminal or yours; `dot check` and `dot uninstall` read the app list from `bin/apps-list.sh` until they move into the app too.
 
-Once the app is installed, the `dot()` function in `.bashrc` runs it (`/usr/bin/dotfiles`: Graphviz has `/usr/bin/dot`), and the bash `dot` otherwise, or with `DOT_BASH=1`. The bash `dot` keeps its own copy of the commands and their help (its `COMMANDS` table and `details`) for computers without the app; the Rust tests check that both say the same (`crates/dot/tests/parity_help.rs`), so a change to a command's help goes in both. The same goes for the commit message `dot push` writes (`auto_message`) and the lines it shows as changed (`diff_lines`, which `dot check` uses too): `crates/dot-core/tests/parity_git.rs` runs the bash and Rust ones on the same inputs. Likewise `parity_choices.rs` (what was chosen on the website), `parity_links.rs` (install.sh's stow and the Rust links, into two home folders: so stow is needed for the tests, `sudo apt install stow`), `parity_install.rs` (install.sh and dot install for real, each with its own clone and home folder, and only harmless programs on PATH: the steps that would reach this computer's desktop or system are skipped by both) `parity_apps.rs` (dot apps' entries and login screen files are install-apps.sh's, and update sources are checked the same way, with test keys; `-- --ignored` also dry-runs both, over the network, and compares every step) `crates/dot/tests/parity_upgrade.rs` (update sources switched back on the same way as post-upgrade.sh), `crates/dot/tests/parity_fresh.rs` (the same terminal tools, the same system check on made-up systems, and with `-- --ignored` a dry run of both, every step ending the same way) and `fonts.rs` (the fonts' pins are `lib.sh`'s). `cargo test -p dot-core --test fonts -- --ignored` also downloads the pinned fonts and checks them, as the weekly GitHub check does. Two files are made from the Rust table, and the tests check they're up to date: `site/commands.json` (the website's `dot` page reads it) and `packaging/dot.bash-completion` (tab completion, which the .deb installs). After changing the table, write them again with `UPDATE_GENERATED=1 cargo test -p dot`.
+Once the app is installed, the `dot()` function in `.bashrc` runs it (`/usr/bin/dotfiles`: Graphviz has `/usr/bin/dot`), and the bash `dot` otherwise, or with `DOT_BASH=1`. The bash `dot` keeps its own copy of the commands and their help (its `COMMANDS` table and `details`) for computers without the app; the Rust tests check that both say the same (`crates/dot/tests/parity_help.rs`), so a change to a command's help goes in both. The same goes for the commit message `dot push` writes (`auto_message`) and the lines it shows as changed (`diff_lines`, which `dot check` uses too): `crates/dot-core/tests/parity_git.rs` runs the bash and Rust ones on the same inputs. Likewise `parity_choices.rs` (what was chosen on the website), `parity_apps.rs` (dot apps' entries and login screen files are `bin/apps-list.sh`'s; with test keys, update sources signed with another key, or with an extra key in the key file, are refused; `-- --ignored` also dry-runs dot apps over the network, where no step may fail), `crates/dot/tests/parity_fresh.rs` (the same terminal tools as `lib.sh`, the same system check as `bootstrap.sh`'s on made-up systems, and with `-- --ignored` a dry run of dot fresh) and `fonts.rs` (the fonts' pins are `lib.sh`'s). `links.rs` checks the links are the ones stow made before (relative, one per file, what's in the way kept as `.orig`), and `crates/dot/tests/upgrade.rs` that dot upgrade switches the apps' update sources back on. `cargo test -p dot-core --test fonts -- --ignored` also downloads the pinned fonts and checks them, as the weekly GitHub check does. Two files are made from the Rust table, and the tests check they're up to date: `site/commands.json` (the website's `dot` page reads it) and `packaging/dot.bash-completion` (tab completion, which the .deb installs). After changing the table, write them again with `UPDATE_GENERATED=1 cargo test -p dot`.
 
 | Folder | What it is |
 |---|---|
@@ -404,7 +404,7 @@ dot helper-ping                                     # GNOME asks for your passwo
 
 A `v3.*` tag makes [`.github/workflows/release.yml`](../.github/workflows/release.yml) build the .deb on Ubuntu 26.04, check it installs and that its helper answers, and add it with its SHA-256 and a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) to the tag's release (it makes the release if there isn't one; then use `gh release edit` for the notes in [Releases](#releases)). `gh workflow run release.yml --repo ronaldo-kwan/dotfiles` builds it without publishing, kept with the run for a week.
 
-**New computers get the app from a pinned release.** `bootstrap.sh` reads `dist/app.pin` (a release's .deb and its SHA-256), downloads that .deb, installs it only if its SHA-256 matches, then runs `dotfiles fresh`. Without a pin (a release from before the app) it runs the bash `fresh-install.sh` as before. To pin a new release of the app:
+**New computers get the app from a pinned release.** `bootstrap.sh` reads `dist/app.pin` (a release's .deb and its SHA-256), downloads that .deb, installs it only if its SHA-256 matches, then runs `dotfiles fresh`. Without a pin, a release from before the app (`DOTFILES_REF`) runs its own bash `fresh-install.sh`; a fork needs a release of its own first. `scripts/install-app.sh` installs the same pinned .deb on a computer set up before the app, and `dot check` says when the installed app is older than the pin. To pin a new release of the app:
 
 ```bash
 git tag -s v3.1.0 -m "v3.1.0: <what's new>" && git push origin v3.1.0   # release.yml builds the .deb
@@ -414,4 +414,4 @@ git add dist/app.pin && git commit -m "Pin the dot app v3.1.0" && git push
 
 `pin-release.sh` checks the build provenance with `gh attestation verify` when `gh` has it (2.49 or later). Ubuntu 26.04's `gh` (2.46) doesn't, so it then checks through GitHub's API that the repo holds an attestation saying its release workflow built that exact file from that tag, and says it's the weaker check: not the attestation's signature.
 
-A tag can't hold its own pin (the .deb is built after it), so a new computer set up from the latest release on the website gets the app pinned before it, or the bash scripts for the first one; set up from `main`, it gets the newest pin. Pin again when the app changes in a way new computers need, then [test it in a virtual machine](#a-test-in-a-virtual-machine).
+A tag can't hold its own pin (the .deb is built after it), so a new computer set up from the latest release on the website gets the app pinned before it (or, from before the app, its bash scripts); set up from `main`, it gets the newest pin. Pin again when the app changes in a way new computers need, then [test it in a virtual machine](#a-test-in-a-virtual-machine).

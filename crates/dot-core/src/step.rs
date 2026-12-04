@@ -136,7 +136,7 @@ impl Ctx<'_> {
     /// first time, a file of yours there is kept as <name>.orig (your file from before the
     /// dotfiles, never replaced later: apps rewrite their settings, so they differ again
     /// each run); after that, the one replaced is kept as <name>.prev. `say`: a line
-    /// naming it. The same as put_file in install.sh.
+    /// naming it.
     pub fn put_file(&self, src: &Path, dst: &Path, say: bool) -> Result<(), String> {
         // As bytes, not text: some are binary (qBittorrent's theme is a zip file).
         let saved = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
@@ -278,6 +278,33 @@ mod tests {
                 t.path().join("made").display()
             ))]
         );
+    }
+
+    #[test]
+    fn put_file_keeps_yours_once_and_the_last_one_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = Recorder::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &Choices::default(),
+            ui: &ui,
+            dry_run: false,
+        };
+        let (src, conf) = (t.path().join("src"), t.path().join("conf"));
+        let read = |name: &str| std::fs::read_to_string(t.path().join(name)).unwrap();
+        std::fs::write(&src, "saved\n").unwrap();
+        std::fs::write(&conf, "mine\n").unwrap();
+        ctx.put_file(&src, &conf, false).unwrap();
+        std::fs::write(&conf, "changed-by-the-app\n").unwrap();
+        ctx.put_file(&src, &conf, false).unwrap();
+        assert_eq!(read("conf"), "saved\n");
+        assert_eq!(read("conf.orig"), "mine\n"); // yours from before, kept on a second run
+        assert_eq!(read("conf.prev"), "changed-by-the-app\n");
     }
 
     #[test]

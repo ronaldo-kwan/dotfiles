@@ -30,6 +30,13 @@ enum How {
     },
     /// No helper to start: why.
     Missing(String),
+    /// For tests: each op answers with the next of these (then yes), and is recorded
+    /// (unchecked: see run).
+    #[cfg(test)]
+    Scripted {
+        answers: RefCell<std::collections::VecDeque<bool>>,
+        ran: RefCell<Vec<String>>,
+    },
 }
 
 pub struct Root {
@@ -48,7 +55,7 @@ impl Root {
             How::Here
         } else if !std::path::Path::new(HELPER_PATH).is_file() {
             How::Missing(format!(
-                "the dot app's root helper isn't installed ({HELPER_PATH}); install the app's .deb (bash scripts/dev-install.sh)"
+                "the dot app's root helper isn't installed ({HELPER_PATH}); install the app's .deb: bash ~/code/github/dotfiles/scripts/install-app.sh"
             ))
         } else {
             let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]
@@ -75,6 +82,24 @@ impl Root {
         Root::with(How::Helper { via: None, helper })
     }
 
+    /// For tests: answers ops with these, in order (then yes), recording each (`ran`).
+    #[cfg(test)]
+    pub fn scripted(answers: &[bool]) -> Root {
+        Root::with(How::Scripted {
+            answers: RefCell::new(answers.iter().copied().collect()),
+            ran: RefCell::default(),
+        })
+    }
+
+    /// For tests: the ops a scripted Root was asked to do, as `sudo …` lines.
+    #[cfg(test)]
+    pub fn ran(&self) -> Vec<String> {
+        match &self.how {
+            How::Scripted { ran, .. } => ran.borrow().clone(),
+            _ => Vec::new(),
+        }
+    }
+
     fn with(how: How) -> Root {
         Root {
             how,
@@ -94,6 +119,14 @@ impl Root {
             ui.event(Event::Warn(why));
             false
         };
+        // A test's stand-in for the helper takes any op (tests use their own folders,
+        // which the helper's allowlist doesn't have).
+        #[cfg(test)]
+        if let How::Scripted { answers, ran } = &self.how {
+            ran.borrow_mut().push(op.shown());
+            return answers.borrow_mut().pop_front().unwrap_or(true)
+                || fail(format!("{} failed", op.shown()));
+        }
         if let Err(why) = op.check() {
             return fail(format!("not done: {why}"));
         }
@@ -106,6 +139,8 @@ impl Root {
                 dot_privileged::exec::execute(&op, &mut |line| ui.event(Event::Output(line))) == 0
             }
             How::Missing(why) => fail(why.clone()),
+            #[cfg(test)]
+            How::Scripted { .. } => unreachable!("answered above"),
             How::Helper { via, helper } => {
                 if let Some(why) = self.failed.borrow().clone() {
                     return fail(why);

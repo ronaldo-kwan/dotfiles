@@ -1,12 +1,11 @@
 //! dot install: sets up this computer from the dotfiles, without sudo. Safe to run more than
-//! once; if one step fails the others still run, and failures are listed at the end. The
-//! same as bin/install.sh (which fresh-install.sh still runs until it moves here too), step
-//! for step: config links, fonts, VS Code extensions, Flatpak apps, Roboto in them, GNOME
+//! once; if one step fails the others still run, and failures are listed at the end. Step
+//! for step (as bin/install.sh did before it): config links, fonts, VS Code extensions, Flatpak apps, Roboto in them, GNOME
 //! extensions, the desktop's settings, wallpaper, app settings, Obsidian, and the safety checks.
 //!
-//! Settings from the environment, as install.sh's: DRY_RUN=1 (only say what it would change;
-//! downloads are still made and checked), DEFER_DESKTOP=1 (leave the look to the end:
-//! fresh-install.sh), FLATPAKS_WAIT=1, REINSTALL_EXTENSIONS=1, EXTENSIONS_SITE, FLATPAKS_BG,
+//! Settings from the environment: DRY_RUN=1 (only say what it would change; downloads are
+//! still made and checked), DEFER_DESKTOP=1 (leave the look to the end, as dot fresh does
+//! through [`DEFER_DESKTOP`]), FLATPAKS_WAIT=1, REINSTALL_EXTENSIONS=1, EXTENSIONS_SITE, FLATPAKS_BG,
 //! DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL (from the website).
 
 use crate::added;
@@ -26,14 +25,14 @@ pub struct Options {
     pub yes: bool,
     /// Only say what it would change.
     pub dry_run: bool,
-    /// Only the visible part, in one go (fresh-install.sh runs this right before restarting).
+    /// Only the visible part, in one go (dot fresh runs this right before restarting).
     pub desktop_only: bool,
 }
 
 type Step = fn(&Ctx) -> Outcome;
 
 /// Download the GNOME extensions again even if installed (dot upgrade sets it: a new Ubuntu
-/// release brings a new GNOME). REINSTALL_EXTENSIONS=1 does the same, as for install.sh.
+/// release brings a new GNOME). REINSTALL_EXTENSIONS=1 in the environment does the same.
 pub static REINSTALL_EXTENSIONS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 /// Leave the desktop's look to the very end (dot fresh sets it: the screen doesn't change
@@ -281,7 +280,7 @@ fn vscode_extensions(ctx: &Ctx) -> Outcome {
 
 // --- 4. Flatpak apps -----------------------------------------------------------------------
 
-/// Where fresh-install.sh's background Flatpak install keeps its .pid and .log.
+/// Where dot fresh's background Flatpak install keeps its .pid and .log.
 pub fn flatpaks_bg() -> PathBuf {
     std::env::var_os("FLATPAKS_BG")
         .map(PathBuf::from)
@@ -294,7 +293,7 @@ pub fn flatpaks_bg() -> PathBuf {
         })
 }
 
-/// Is fresh-install.sh's background Flatpak install still at it?
+/// Is dot fresh's background Flatpak install still at it?
 pub fn flatpaks_installing() -> bool {
     let pid =
         std::fs::read_to_string(format!("{}.pid", flatpaks_bg().display())).unwrap_or_default();
@@ -326,11 +325,11 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
     if apps.is_empty() {
         return Outcome::Skipped("no Flatpak apps chosen".into());
     }
-    // Started in the background by fresh-install.sh: the first run leaves them be, the second
+    // Started in the background by dot fresh: the first run leaves them be, the second
     // (FLATPAKS_WAIT=1) waits for them, then checks below that they're all there.
     if flatpaks_installing() {
         if !set(&FLATPAKS_WAIT, "FLATPAKS_WAIT") {
-            ctx.line("installing in the background (since the terminal tools); checked when install.sh runs again");
+            ctx.line("installing in the background (since the terminal tools); checked when dot install runs again");
             return Outcome::Done;
         }
         ctx.line("Waiting for the Flatpak apps (installing since the terminal tools)…");
@@ -391,6 +390,21 @@ fn flatpak_fonts(ctx: &Ctx) -> Outcome {
 
 // --- 5. GNOME extensions --------------------------------------------------------------------
 
+/// Why extensions.gnome.org gave no extension, from curl's answer: its HTTP code, or None
+/// when curl couldn't reach it. None when it worked (200).
+fn extension_problem(code: Option<&str>, site: &str, gnome: &str) -> Option<String> {
+    match code {
+        None => Some(format!("couldn't reach {site} (no internet?)")),
+        Some("200") => None,
+        Some("404") => Some(format!(
+            "{site} has no version of it for GNOME {gnome} (yet)"
+        )),
+        Some(code) => Some(format!(
+            "{site} answered with an error (HTTP {code}); try again later"
+        )),
+    }
+}
+
 /// Downloads the version of an extension made for this GNOME from extensions.gnome.org.
 /// If it can't, says why (no internet isn't the same problem as no version for this GNOME,
 /// which is common just after an Ubuntu upgrade).
@@ -409,21 +423,12 @@ fn download_extension(uuid: &str, gnome: &str, zip: &Path) -> Result<(), String>
         .args(["--data-urlencode", &format!("shell_version={gnome}")])
         .output()
         .map_err(|_| format!("couldn't reach {shown} (no internet?)"))?;
-    if !out.status.success() {
-        return Err(format!("couldn't reach {shown} (no internet?)"));
-    }
-    match String::from_utf8_lossy(&out.stdout).trim() {
-        "200" => {}
-        "404" => {
-            return Err(format!(
-                "{shown} has no version of it for GNOME {gnome} (yet)"
-            ));
-        }
-        code => {
-            return Err(format!(
-                "{shown} answered with an error (HTTP {code}); try again later"
-            ));
-        }
+    let code = out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    if let Some(why) = extension_problem(code.as_deref(), &shown, gnome) {
+        return Err(why);
     }
     let url = std::fs::read_to_string(&json)
         .ok()
@@ -519,7 +524,7 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
             }
         }
         // Added to the enabled list (keeping everything already on). Held back during
-        // fresh-install.sh, which switches everything on just before its restart.
+        // dot fresh, which switches everything on just before its restart.
         if defer {
             continue;
         }
@@ -596,7 +601,7 @@ pub const DCONF_FILES: &[(&str, &str)] = &[
     ("desktop-settings.dconf", "/"),
 ];
 
-/// fresh-install.sh sets DEFER_DESKTOP=1, so the desktop doesn't change look halfway
+/// dot fresh sets DEFER_DESKTOP, so the desktop doesn't change look halfway
 /// through; it runs dot install --desktop-only right before restarting instead.
 fn held_back(ctx: &Ctx) -> Outcome {
     ctx.note("held back: applied at the end, just before the restart");
@@ -1207,7 +1212,7 @@ fn reminder_folder(ctx: &Ctx) {
     let shown = dotfiles.to_string_lossy();
     // (In unit files % starts a specifier, so a literal one is written %%.)
     let text = format!(
-        "# Written by install.sh: the dotfiles are in {shown}, not ~/code/github/dotfiles.\n[Service]\nExecStart=\nExecStart=\"{}/bin/check.sh\" --notify\n",
+        "# Written by dot install: the dotfiles are in {shown}, not ~/code/github/dotfiles.\n[Service]\nExecStart=\nExecStart=\"{}/bin/check.sh\" --notify\n",
         shown.replace('%', "%%")
     );
     if std::fs::create_dir_all(dropin.parent().expect("a folder")).is_ok()
@@ -1241,6 +1246,78 @@ mod tests {
         format!(
             "<monitors><monitorspec><connector>{conn}</connector><vendor>{vendor}</vendor><product>{product}</product><serial>@SERIAL@</serial></monitorspec></monitors>"
         )
+    }
+
+    #[test]
+    fn why_an_extension_didnt_download() {
+        let why = |code| extension_problem(code, "extensions.gnome.org", "49");
+        assert_eq!(why(Some("200")), None);
+        assert_eq!(
+            why(None).unwrap(),
+            "couldn't reach extensions.gnome.org (no internet?)"
+        );
+        assert_eq!(
+            why(Some("404")).unwrap(),
+            "extensions.gnome.org has no version of it for GNOME 49 (yet)"
+        );
+        assert_eq!(
+            why(Some("503")).unwrap(),
+            "extensions.gnome.org answered with an error (HTTP 503); try again later"
+        );
+    }
+
+    #[test]
+    fn reminder_points_at_dotfiles_kept_elsewhere() {
+        let t = tempfile::tempdir().unwrap();
+        let ui = crate::ui::Recorder::default();
+        let choices = Choices::default();
+        let dropin = t
+            .path()
+            .join(".config/systemd/user/dotfiles-reminder.service.d/dotfiles-folder.conf");
+        let at = |dotfiles: PathBuf| {
+            let paths = Paths {
+                home: t.path().into(),
+                dotfiles,
+                vault: t.path().join("v"),
+            };
+            let ctx = Ctx {
+                paths: &paths,
+                choices: &choices,
+                ui: &ui,
+                dry_run: false,
+            };
+            reminder_folder(&ctx);
+        };
+        let elsewhere = t.path().join("my 100% code/dotfiles");
+        at(elsewhere.clone());
+        let text = std::fs::read_to_string(&dropin).unwrap();
+        assert!(
+            text.lines().any(|l| l
+                == format!(
+                    "ExecStart=\"{}/bin/check.sh\" --notify",
+                    elsewhere.display().to_string().replace('%', "%%")
+                )),
+            "{text}"
+        );
+        at(t.path().join("code/github/dotfiles"));
+        assert!(!dropin.exists());
+    }
+
+    #[test]
+    fn two_screens_of_one_model_each_get_their_own_serial() {
+        let live = "(uint32 1, [(('DP-1', 'DEL', 'U2720Q', 'AAA'), [], {}), (('DP-2', 'DEL', 'U2720Q', 'BBB'), [], {})], [], {})";
+        let two = format!(
+            "{}{}",
+            saved("DP-1", "DEL", "U2720Q"),
+            saved("DP-2", "DEL", "U2720Q")
+        );
+        let out = fill_serials(&two, live).unwrap();
+        let a = out.find("<serial>AAA</serial>").unwrap();
+        let b = out.find("<serial>BBB</serial>").unwrap();
+        assert!(a < b, "{out}");
+        // On other connectors, they can't be told apart: left alone.
+        let moved = live.replace("DP-", "HDMI-");
+        assert_eq!(fill_serials(&two, &moved), None);
     }
 
     #[test]

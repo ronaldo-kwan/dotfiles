@@ -76,7 +76,7 @@ keys /org/gnome/TextEditor/ style-scheme
 keys /org/gnome/Ptyxis/ use-system-font font-name
 keys /com/ubuntu/update-notifier/ show-livepatch-status-icon
 
-# Ptyxis keeps its colours in a per-install profile, so install.sh applies this
+# Ptyxis keeps its colours in a per-install profile, so dot install applies this
 # to whatever profile the new computer has.
 uuid="$(dconf read /org/gnome/Ptyxis/default-profile-uuid | tr -d "'")"
 if [[ -n "$uuid" ]]; then

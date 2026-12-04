@@ -16,7 +16,7 @@ KEY="$HOME/.ssh/id_ed25519"
 SIGNING="$HOME/.config/git/signing.gitconfig"
 SIGNERS="$HOME/.config/git/allowed_signers"
 
-# install.sh runs only the signing part (never creates keys): ssh-setup.sh --signing-only
+# dot install runs only the signing part (never creates keys): ssh-setup.sh --signing-only
 SIGNING_ONLY=0; [[ "${1:-}" == "--signing-only" ]] && SIGNING_ONLY=1
 
 [[ "$SIGNING_ONLY" == 1 ]] || header "SSH key and signed commits" \
@@ -34,7 +34,7 @@ make_key() {
   ssh-keygen -t ed25519 -C "$(git config user.email) ($(hostname))" -f "$KEY"
 }
 
-# 2. Signing (also run by install.sh, which never creates keys) -----------------------
+# 2. Signing (also run by dot install, which never creates keys) -----------------------
 signing_config() {
   if [[ ! -f "$KEY.pub" ]]; then skip "no SSH key yet (run: dot ssh)"; return 0; fi
   # GitHub matches a signature to you by this email, so it's needed first.

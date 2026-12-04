@@ -4,8 +4,8 @@
 //! - RobotoMono Nerd Font (the terminal's): Roboto Mono plus the icons the prompt uses
 //! - Roboto Mono (the desktop's monospace font), from Google Fonts' own repo
 //!
-//! The same as install_fonts and fetch_checked in install.sh and lib.sh, whose pins these
-//! must match (tests/fonts.rs checks; moving to a newer one: docs/maintenance.md).
+//! The pins in lib.sh (dot check's, until it moves here too) must match these
+//! (tests/fonts.rs checks; moving to a newer one: docs/maintenance.md).
 
 use crate::step::{self, Ctx};
 use crate::ui::Outcome;

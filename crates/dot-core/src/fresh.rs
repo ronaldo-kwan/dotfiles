@@ -8,8 +8,8 @@
 //! 6. dot install again (VS Code's extensions, the Flatpak apps and Obsidian, now that the
 //!    apps are there)
 //!
-//! then the desktop's look, all at once, and a restart. The same as bin/fresh-install.sh,
-//! which bootstrap.sh still runs until the dot app's .deb comes with it.
+//! then the desktop's look, all at once, and a restart. bootstrap.sh installs the dot app's
+//! .deb and starts this on a new computer (bin/fresh-install.sh did it before the app).
 
 use crate::added;
 use crate::apps;
@@ -338,7 +338,9 @@ impl Fresh<'_> {
             if self.root.run(self.ctx.ui, Op::Reboot {}) {
                 return true;
             }
-            std::thread::sleep(std::time::Duration::from_secs(5));
+            if !cfg!(test) {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
         }
         self.ctx.warn(
             "couldn't restart: something is still installing (systemd-inhibit --list shows what)",
@@ -498,4 +500,54 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         ctx.note("Log out and back in (or restart) to see it fully, with the extensions running.");
     }
     u8::from(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::Recorder;
+
+    /// restart_now with the restart refused this many times: (restarted, tries, what it said).
+    fn restarts(refused: usize) -> (bool, usize, Vec<String>) {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = Recorder::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &Choices::default(),
+            ui: &ui,
+            dry_run: false,
+        };
+        let root = Root::scripted(&vec![false; refused]);
+        let f = Fresh {
+            ctx: &ctx,
+            root: &root,
+            yes: true,
+        };
+        let restarted = f.restart_now();
+        (restarted, root.ran().len(), ui.messages())
+    }
+
+    #[test]
+    fn a_restart_refused_while_apt_installs_is_tried_again() {
+        let (restarted, tries, _) = restarts(2);
+        assert!(restarted);
+        assert_eq!(tries, 3);
+    }
+
+    #[test]
+    fn a_restart_still_refused_says_so() {
+        let (restarted, tries, said) = restarts(9);
+        assert!(!restarted);
+        assert_eq!(tries, 3);
+        assert!(
+            said.iter()
+                .any(|m| m.contains("couldn't restart: something is still installing")),
+            "{said:?}"
+        );
+    }
 }

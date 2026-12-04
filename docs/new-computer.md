@@ -52,7 +52,7 @@ After Ubuntu is installed, open a terminal (<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <
 bash <(wget -qO- https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main/bootstrap.sh)
 ```
 
-1. `bootstrap.sh` first checks the system, then installs git, gum and gh, downloads the dotfiles to `~/code/github/dotfiles` and starts `fresh-install.sh`. The repo is public, so no GitHub sign-in is needed.
+1. `bootstrap.sh` first checks the system, then installs git, gum and gh, downloads the dotfiles to `~/code/github/dotfiles`, installs the dot app (the release pinned in `dist/app.pin`, used only if its SHA-256 matches) and starts `dot fresh`. The repo is public, so no GitHub sign-in is needed.
    - On another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or a desktop other than GNOME, it says why and asks before changing anything (<kbd>Enter</kbd> = no). To try it there without the question, put `DOTFILES_ANY_SYSTEM=1` in front of the command. On anything else it stops.
 2. The first time, it asks your **name and email for git commits**. <kbd>Enter</kbd> keeps the suggestion from `setup/git-identity`. They're saved in `~/.config/git/user.gitconfig`, on this computer only.
 3. It asks **how questions should be answered**. Press <kbd>Enter</kbd> on **Yes to everything**, type your password once, and walk away.
@@ -63,33 +63,34 @@ A command from [the website](https://ronaldo-kwan.github.io/dotfiles/) ends with
 <summary>Without the one-line command</summary>
 
 ```bash
-sudo apt install git gum
+sudo apt install git gum gh
 git clone https://github.com/ronaldo-kwan/dotfiles ~/code/github/dotfiles
-~/code/github/dotfiles/bin/fresh-install.sh
+bash ~/code/github/dotfiles/scripts/install-app.sh
+dotfiles fresh
 ```
 
-`gum` draws the menus. If it's missing, `fresh-install.sh` installs it first, asking for your password before the first question.
+`install-app.sh` installs the pinned dot app, as `bootstrap.sh` does (it asks for your password). In a terminal opened before it, the command is `dotfiles`; new terminals have `dot`.
 
 </details>
 
 ### Yes to everything, or Let me choose
 
-- **Yes to everything** installs every app, updates the firmware if the charger is plugged in, accepts the Microsoft fonts licence the codecs need, and restarts at the end after a 15-second countdown (<kbd>Ctrl</kbd> + <kbd>C</kbd> to stay). If another software update is running then (often the weekly updates, which first run about 10 minutes after a new computer starts), it waits for that to finish, since Ubuntu refuses to restart in the middle of one. The scripts it runs get the same answer and don't ask again.
+- **Yes to everything** installs every app, updates the firmware if the charger is plugged in, accepts the Microsoft fonts licence the codecs need, and restarts at the end after a 15-second countdown (<kbd>Ctrl</kbd> + <kbd>C</kbd> to stay). If another software update is running then (often the weekly updates, which first run about 10 minutes after a new computer starts), it waits for that to finish, since Ubuntu refuses to restart in the middle of one. Its steps get the same answer and don't ask again.
 - **Let me choose** gives Yes/No buttons for each step, and one checklist of the apps: everything pre-ticked, <kbd>Space</kbd> unticks, <kbd>Enter</kbd> starts.
-- To skip even this question, run `~/code/github/dotfiles/bin/fresh-install.sh --yes`.
+- To skip even this question, run `dot fresh --yes`.
 
 ### What it does
 
-`fresh-install.sh` runs these steps in order:
+`dot fresh` runs these steps in order:
 
 | Step | What happens |
 |---|---|
 | 1. Update the system | `apt full-upgrade` |
 | 2. Update firmware | BIOS, SSD and devices with `fwupdmgr`, only if the charger is plugged in |
 | 3. Terminal tools | Starship, eza, bat, fzf, zoxide, ble.sh, Ghostty, btop, lazygit and more, plus what checks the dotfiles' own scripts before a push (shellcheck, pyflakes, Node.js); adds Flathub and starts the Flatpak apps installing in the background, so they download while the next steps run |
-| 4. `install.sh` | Configs, fonts, GNOME extensions (including the frosted glass), desktop and app settings (on the same laptop, its display scale too), the lock screen, the secret check, the weekly reminder |
-| 5. `install-apps.sh` | Chrome, Brave Origin, VS Code, Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam, Ubuntu apps, the NVIDIA driver, weekly updates, monthly clean-up, the login screen's look, the firewall, and no Snap Firefox ([details](apps.md)). Each app's update source is added and checked first; then all their packages install in one go, which is minutes faster than one app at a time |
-| 6. `install.sh` again | VS Code's extensions and Obsidian, now that those apps exist; waits for the Flatpak apps and installs any that didn't make it |
+| 4. `dot install` | Configs, fonts, GNOME extensions (including the frosted glass), desktop and app settings (on the same laptop, its display scale too), the lock screen, the secret check, the weekly reminder |
+| 5. `dot apps` | Chrome, Brave Origin, VS Code, Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam, Ubuntu apps, the NVIDIA driver, weekly updates, monthly clean-up, the login screen's look, the firewall, and no Snap Firefox ([details](apps.md)). Each app's update source is added and checked first; then all their packages install in one go, which is minutes faster than one app at a time |
+| 6. `dot install` again | VS Code's extensions and Obsidian, now that those apps exist; waits for the Flatpak apps and installs any that didn't make it |
 
 ### What you see
 
@@ -142,15 +143,15 @@ For any other app, right-click it in the app grid and choose **Launch using Disc
 
 ## Running the parts separately
 
-Each script can also run on its own, for example on a computer that's already set up. All are safe to run again.
+Each part can also run on its own, for example on a computer that's already set up. All are safe to run again.
 
-| Script | Needs sudo | What it does |
+| Command | Needs your password | What it does |
 |---|---|---|
-| `~/code/github/dotfiles/bin/install.sh` (`dot install`) | No | Links the config files (keeping existing ones as `.orig`; later, saved app settings it replaces go to `.prev`, so the `.orig` from before the dotfiles is never overwritten), installs the Roboto Mono fonts, VS Code extensions, Flatpak apps and GNOME extensions for this GNOME version, and restores the desktop look, shortcuts, settings, dock, wallpaper, app settings and the Obsidian vault. Switches on the secret check and the weekly reminder. Extensions start after you log out and back in. `DRY_RUN=1 dot install --yes` only shows what it would change |
-| `~/code/github/dotfiles/bin/install-apps.sh` (`dot apps`) | Yes | Apps and system parts; see [Apps](apps.md) |
-| `~/code/github/dotfiles/bin/fresh-install.sh` (`dot fresh`) | Yes | All of the above, plus the system and firmware update. `DRY_RUN=1 dot fresh --yes` only shows what it would do |
-| `~/code/github/dotfiles/bin/check.sh` (`dot check`) | No | Shows what's missing. Changes nothing |
-| `~/code/github/dotfiles/bin/uninstall.sh` (`dot uninstall`) | No | Undoes `install.sh`; see [Undoing it](#undoing-it) |
+| `dot install` | No | Links the config files (keeping existing ones as `.orig`; later, saved app settings it replaces go to `.prev`, so the `.orig` from before the dotfiles is never overwritten), installs the Roboto Mono fonts, VS Code extensions, Flatpak apps and GNOME extensions for this GNOME version, and restores the desktop look, shortcuts, settings, dock, wallpaper, app settings and the Obsidian vault. Switches on the secret check and the weekly reminder. Extensions start after you log out and back in. `dot install --yes --dry-run` only shows what it would change |
+| `dot apps` | Yes, once (GNOME asks; in a terminal without a desktop, sudo) | Apps and system parts; see [Apps](apps.md) |
+| `dot fresh` | Yes, once | All of the above, plus the system and firmware update. `dot fresh --yes --dry-run` only shows what it would do |
+| `dot check` (`bin/check.sh`) | No | Shows what's missing. Changes nothing |
+| `dot uninstall` (`bin/uninstall.sh`) | No | Undoes `dot install`; see [Undoing it](#undoing-it) |
 
 ## Undoing it
 
@@ -164,7 +165,7 @@ dot uninstall --apps   # the apps and system parts too (a checklist; needs your 
 On its own, it changes only your user's files and settings, no sudo:
 
 - **Config links are removed.** Files you had before (kept as `<name>.orig`) come back; without one, `~/.bashrc` becomes Ubuntu's default. Your git name and email move into a plain `~/.gitconfig`, so commits keep working.
-- **The desktop goes back to Ubuntu's defaults:** theme, fonts, shortcuts, dock, wallpaper, Files and other settings `install.sh` loaded. Backups' settings stay, so automatic backups keep running.
+- **The desktop goes back to Ubuntu's defaults:** theme, fonts, shortcuts, dock, wallpaper, Files and other settings `dot install` loaded. Backups' settings stay, so automatic backups keep running.
 - **What it added is removed:** the GNOME extensions it downloaded (not ones you had before), the Roboto Mono fonts, the wallpaper, and its copies of font settings in Flatpak apps and of login apps.
 - **The weekly reminder and the secret check are switched off,** and the website's saved choices are deleted.
 
@@ -189,7 +190,7 @@ Apps' own settings and data (your Steam games, browser profiles) stay in your ho
 
 ## Manual setup
 
-What `install.sh` does, as commands to run by hand.
+What `dot install` does, as commands to run by hand.
 
 <details>
 <summary>Step-by-step commands</summary>

@@ -1,6 +1,6 @@
 //! Links the config files in home/ into your home folder: each file in home/<app>/ gets a
 //! link at the same place under ~ (home/bat/.config/bat/config → ~/.config/bat/config).
-//! What GNU stow did for install.sh (`stow --no-folding --restow`), so the links are the same:
+//! What GNU stow did for install.sh before (`stow --no-folding --restow`), so the links are the same:
 //! relative, one per file (never a link to a whole folder, so apps that write extra files
 //! into their config folder, like btop's log, don't write them into the repo).
 //!

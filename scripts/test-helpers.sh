@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Quick checks of the helpers every script shares (lib.sh) and of the app table in
-# install-apps.sh. Changes nothing outside a temporary folder; needs no network or sudo.
+# Quick checks of the helpers every script shares (lib.sh), the bash dot, bootstrap.sh and
+# the app table in apps-list.sh. Changes nothing outside a temporary folder; needs no
+# network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
 # Run by GitHub's checks (.github/workflows/check.yml), or by hand:
 #   bash scripts/test-helpers.sh
 # shellcheck disable=SC2034  # DOTFILES_CHOICES and DOTFILES_SKIP are set here for chosen (lib.sh)
@@ -20,8 +21,8 @@ unset DOTFILES_CHOICES DOTFILES_SKIP DRY_RUN YES_ALL UI_DEPTH UI_PANEL_FILE FIX_
 mkdir -p "$HOME"
 # shellcheck source=bin/lib.sh
 source "$ROOT/bin/lib.sh"
-# shellcheck source=bin/install-apps.sh
-source "$ROOT/bin/install-apps.sh"   # only loads APPS, APP_PARTS and the checks
+# shellcheck source=bin/apps-list.sh
+source "$ROOT/bin/apps-list.sh"   # APPS, APP_PARTS and the checks
 
 fails=0 n=0
 # t "what" command...: one check; passes when the command succeeds
@@ -46,8 +47,8 @@ group_start() {
   mkdir -p "$HOME" "$T/bin" "$T/state"   # home, stand-in commands, records
   # shellcheck source=bin/lib.sh
   source "$ROOT/bin/lib.sh"
-  # shellcheck source=bin/install-apps.sh
-  source "$ROOT/bin/install-apps.sh"
+  # shellcheck source=bin/apps-list.sh
+  source "$ROOT/bin/apps-list.sh"
   fails=0 n=0
 }
 group_end() { printf '##counts %s %s\n' "$n" "$fails"; }
@@ -303,21 +304,6 @@ t "flatpaks_installing: a flatpak install that's running" env FLATPAKS_BG="$fp_b
 kill "$fp_pid" 2>/dev/null; wait "$fp_pid" 2>/dev/null
 echo "$$" > "$fp_bg.pid"   # an ID that's in use, but not by flatpak (as after a restart)
 t "flatpaks_installing: not some other program with the old ID" not env FLATPAKS_BG="$fp_bg" bash -c 'source "$1/bin/lib.sh"; flatpaks_installing' _ "$ROOT"
-# install_queued, with apt stood in for: together, and one at a time when that fails.
-queued() (   # queued <fail together: 0/1> <app that fails alone>: what it says and returns
-  load_fn bin/install-apps.sh install_queued; load_fn bin/install-apps.sh app_name
-  APP_QUEUE="$T/queue"; printf '0|google-chrome-stable\n2|code\n10|vlc qbittorrent\n' > "$APP_QUEUE"
-  apt_get() { [[ "$1" == update ]] && return 0; [[ "$*" != *"$FAIL_ALONE"* ]]; }
-  apt_get_as() { echo "together: ${*:4}"; [[ "$TOGETHER" == 0 ]]; }   # label install -y <packages>
-  warn() { echo "! $*"; }
-  TOGETHER="$1" FAIL_ALONE="$2"
-  install_queued; echo "rc=$?"
-)
-t "install_queued: all the apps' packages in one apt run" same "$(queued 0 none | grep -E 'together|rc=')" \
-  $'together: google-chrome-stable code vlc qbittorrent\nrc=0'
-t "install_queued: if that fails, one at a time, naming the app that failed" same "$(queued 1 code | grep -E "couldn't|rc=")" \
-  $"! couldn't install: VS Code"$'\nrc=1'
-
 echo "Checks before pushing (.githooks/pre-push)"
 # lint.sh only when the push changes something it checks; the tests every time.
 lints() { bash -c 'source "$1/.githooks/pre-push"; needs_lint "${@:2}"' _ "$ROOT" "$@"; }
@@ -580,79 +566,6 @@ import json, sys; d = json.load(sys.stdin)["custom_links"]
 assert d == {"initialized": True, "list": [{"isMostVisited": False, "title": "Mine", "url": "https://example.org/"}]}, d' < <(bs save "$T/brave/links.json")
 t "a profile saved, put back and saved again is the same" same "$(bs save "$T/brave/new/Default/Preferences")" "$(cat "$T/brave/saved.json")"
 
-echo "Signing-key files (install-apps.sh key_ok)"
-load_fn bin/install-apps.sh key_ok
-# Three throwaway keys, made here (no network): A and B are "the maker's", X is someone else's.
-export GNUPGHOME="$T/gnupg"; mkdir -m 700 "$GNUPGHOME"
-for k in A B X; do
-  gpg --batch --quiet --passphrase '' --quick-gen-key "Test $k <$k@test.invalid>" ed25519 sign never 2>/dev/null
-  gpg --batch --quiet --export "$k@test.invalid" > "$T/key$k.gpg"
-done
-fpr_of() { gpg --show-keys --with-colons "$1" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}'; }
-fA="$(fpr_of "$T/keyA.gpg")" fB="$(fpr_of "$T/keyB.gpg")"
-cat "$T/keyA.gpg" "$T/keyB.gpg" > "$T/keyAB.gpg"; cat "$T/keyAB.gpg" "$T/keyX.gpg" > "$T/keyABX.gpg"
-gpg --batch --quiet --armor --export A@test.invalid > "$T/keyA.asc"
-t "one key, the expected one" key_ok "$T/keyA.gpg" "$fA"
-t "an armoured key file works too" key_ok "$T/keyA.asc" "$fA"
-t "several keys, exactly the expected ones (in any order)" key_ok "$T/keyAB.gpg" "$fB" "$fA"
-t "stops a file with an extra key" not key_ok "$T/keyABX.gpg" "$fA" "$fB" 2>/dev/null
-t "stops a file missing an expected key" not key_ok "$T/keyA.gpg" "$fA" "$fB" 2>/dev/null
-t "stops someone else's key" not key_ok "$T/keyX.gpg" "$fA" 2>/dev/null
-t "stops a file that isn't a key" not key_ok "$ROOT/README.md" "$fA" 2>/dev/null
-# signed_source: an update source's package list, signed by the maker's key, either with the
-# signature inside (InRelease) or beside it (Release and Release.gpg). Local file:// sources.
-load_fn bin/install-apps.sh fetch; load_fn bin/install-apps.sh signed_source
-repo_with() {   # repo_with <name> <signing key> <inline|detached|unsigned>
-  local d="$T/repos/$1/dists/s"; mkdir -p "$d"; echo "Suite: s" > "$d/Release"
-  case "$3" in
-    inline) gpg --batch --yes --quiet --local-user "$2@test.invalid" --clearsign -o "$d/InRelease" "$d/Release"; rm "$d/Release" ;;
-    detached) gpg --batch --yes --quiet --local-user "$2@test.invalid" --detach-sign -o "$d/Release.gpg" "$d/Release" ;;
-  esac
-  echo "file://$T/repos/$1"
-}
-TMP="$T/signed"; mkdir -p "$TMP"
-signed() { signed_source "$1" "$T/keyA.gpg" "$fA" "$2" s >/dev/null 2>&1; }
-t "signed_source: InRelease signed with the maker's key" signed in "$(repo_with in A inline)"
-t "... or Release with its signature in Release.gpg (as Claude Desktop's)" signed det "$(repo_with det A detached)"
-t "... which leaves the signed list for the next steps" same "$(cat "$TMP/det.Release")" "Suite: s"
-t "stops InRelease signed with someone else's key" not signed inx "$(repo_with inx X inline)"
-t "stops Release.gpg from someone else's key" not signed detx "$(repo_with detx X detached)"
-t "stops a Release with no signature at all" not signed none "$(repo_with none A unsigned)"
-t "... and leaves no unsigned list behind" not test -e "$TMP/none.Release"
-gpgconf --kill gpg-agent 2>/dev/null; unset GNUPGHOME   # (its agent would outlive the test)
-
-echo "Saved files put back (install.sh put_file)"
-load_fn bin/install.sh put_file
-mkdir -p "$T/put"; echo saved > "$T/put/src"; echo mine > "$T/put/conf"
-put_file "$T/put/src" "$T/put/conf" >/dev/null
-echo changed-by-the-app > "$T/put/conf"
-put_file "$T/put/src" "$T/put/conf" >/dev/null
-t "the file is the saved one" same "$(cat "$T/put/conf")" saved
-t "the first .orig (yours from before) is kept on a second run" same "$(cat "$T/put/conf.orig")" mine
-t "the file it replaced the second time is in .prev" same "$(cat "$T/put/conf.prev")" changed-by-the-app
-
-echo "Display settings (install.sh monitors_for_here)"
-load_fn bin/install.sh monitors_for_here
-mkdir -p "$T/mon"
-cat > "$T/mon/two.xml" <<'EOF'
-<monitors><configuration>
-<monitorspec><connector>DP-1</connector><vendor>DEL</vendor><product>U2720Q</product><serial>@SERIAL@</serial></monitorspec>
-<monitorspec><connector>DP-2</connector><vendor>DEL</vendor><product>U2720Q</product><serial>@SERIAL@</serial></monitorspec>
-</configuration></monitors>
-EOF
-# screens "(('connector', 'maker', 'model', 'serial'), [..." ...: what GNOME reports as connected
-screens() { printf '#!/bin/sh\necho "(uint32 1, [%s])"\n' "$*" > "$T/bin/gdbus"; chmod +x "$T/bin/gdbus"; }
-serials() { PATH="$T/bin:$PATH" monitors_for_here "$1" | grep -o '<serial>[^<]*' | sed 's/<serial>//' | tr '\n' ' '; }
-screens "(('DP-1', 'DEL', 'U2720Q', 'AAA'), [()]), (('DP-2', 'DEL', 'U2720Q', 'BBB'), [()])"
-t "two identical screens each get their own serial" same "$(serials "$T/mon/two.xml")" "AAA BBB "
-screens "(('HDMI-1', 'DEL', 'U2720Q', 'AAA'), [()]), (('HDMI-2', 'DEL', 'U2720Q', 'BBB'), [()])"
-t "identical screens that can't be told apart: left alone" not bash -c \
-  'source <(sed -n "/^monitors_for_here() {/,/^}/p" "$1/bin/install.sh"); have() { command -v "$1" >/dev/null; }; PATH="$2:$PATH" monitors_for_here "$3" >/dev/null' \
-  _ "$ROOT" "$T/bin" "$T/mon/two.xml"
-screens "(('eDP-2', 'EDO', 'LEN151WQXGA', 'S1'), [()]), (('HDMI-1', 'MSI', 'MSI MP2412', 'S2'), [()])"
-t "a screen on another connector, the only one of its model, still matches" \
-  same "$(serials "$SETUP/apps/monitors.xml")" "S1 S2 S1 "
-
 echo "Snapshots (dot save, dot push)"
 # A stand-in dconf: `dump` prints one setting, except for a folder with nothing set.
 printf '#!/bin/sh\n[ "$1" = dump ] && [ "$2" = /org/gnome/desktop/wm/keybindings/ ] && exit 0\n[ "$1" = dump ] && printf "[/]\\nk=1\\n"\nexit 0\n' > "$T/bin/dconf"
@@ -682,16 +595,6 @@ mkdir -p "$(dirname "$old_wallpaper")"; touch "$old_wallpaper"
 WALLPAPER="$old_wallpaper" added_init
 t "a computer set up before the record is legacy: everything counts" was_added app:steam
 ADDED_FILE="$T/state/none"
-
-echo "Why an extension didn't install (install.sh download_extension)"
-load_fn bin/install.sh download_extension
-# A stand-in curl: exits with $CURL_RC, or answers HTTP $CURL_CODE.
-printf '#!/bin/sh\n[ "${CURL_RC:-0}" = 0 ] || exit "$CURL_RC"\nprintf "%%s" "$CURL_CODE"\n' > "$T/bin/curl"; chmod +x "$T/bin/curl"
-why() { EXTENSIONS_SITE=https://extensions.gnome.org PATH="$T/bin:$PATH" download_extension x@y 49 "$T/ext.zip"; }
-t "no internet says so" same "$(CURL_RC=6 why)" "couldn't reach extensions.gnome.org (no internet?)"
-t "no version for this GNOME says so" same "$(CURL_CODE=404 why)" "extensions.gnome.org has no version of it for GNOME 49 (yet)"
-t "a site error says so" same "$(CURL_CODE=503 why)" "extensions.gnome.org answered with an error (HTTP 503); try again later"
-mv "$T/bin/curl" "$T/bin/curl.off"
 
 echo "Other fixes"
 trap_kept() {
@@ -723,30 +626,17 @@ t "saving: the snapshots first (Enter = yes), then GitHub (Enter = no)" same "$(
 t "saving: snapshots declined, so the push doesn't refresh them either" same "$(saving save skip | tail -1)" \
   "push: asked with ask_no, runs /dots/dot push --yes --no-snapshot"
 t "saving: nothing to refresh, just the push" same "$(saving push ok)" "push: asked with ask_no, runs /dots/dot push --yes"
-# SUDO=false: the edit of the source file fails (for any user, root too).
-mkdir -p "$T/src"; printf 'Types: deb\nEnabled: no\n' > "$T/src/app.sources"
-src_rc=0; (cd "$ROOT" && SOURCES_DIR="$T/src" SUDO=false ./bin/post-upgrade.sh --sources-only >/dev/null 2>&1) || src_rc=$?
-t "post-upgrade.sh --sources-only fails when it can't switch a source on" same "$src_rc" 1
 sed -n '/^# Remember what was picked/,/^fi$/p' "$ROOT/bootstrap.sh" > "$T/choices.sh"
 mkdir -p "$HOME/.config/dotfiles"; echo terminal > "$HOME/.config/dotfiles/choices"
 DOTFILES_CHOICES='' DOTFILES_SKIP='' bash "$T/choices.sh" >/dev/null
 t "bootstrap.sh with no picks removes earlier choices" not test -e "$HOME/.config/dotfiles/choices"
-load_fn bin/install.sh reminder_folder
-REMINDER_DROPIN="$T/dropin.conf"
-reminder_in() { DOTFILES="$1" reminder_folder >/dev/null; }
-reminder_in "$T/my 100% code/dotfiles"
-t "dotfiles elsewhere: the reminder's drop-in runs them there" \
-  grep -qxF "ExecStart=\"$T/my 100%% code/dotfiles/bin/check.sh\" --notify" "$REMINDER_DROPIN"
-reminder_in "$DEFAULT_DOTFILES"
-t "back in the default folder: the drop-in is removed" not test -e "$REMINDER_DROPIN"
-
 group_end; } > "$GROUPS_OUT/2" 2>&1 &
 
 { group_start 3
 echo "The dot command"
 mkdir -p "$T/dotcopy/bin"; cp "$ROOT/dot" "$T/dotcopy/"; cp "$ROOT/bin/lib.sh" "$T/dotcopy/bin/"
 mkdir -p "$T/dotcopy/scripts"
-for s in bin/install.sh bin/install-apps.sh bin/fresh-install.sh bin/post-upgrade.sh bin/uninstall.sh bin/check.sh scripts/test-vm.sh; do
+for s in bin/uninstall.sh bin/check.sh scripts/test-vm.sh; do
   printf '#!/bin/sh\ntouch "%s/ran"\n' "$T/dotcopy" > "$T/dotcopy/$s"; chmod +x "$T/dotcopy/$s"
 done
 dot_rc() { local rc=0; "$T/dotcopy/dot" "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
@@ -759,6 +649,18 @@ t "dot vm runs the virtual machine test" bash -c '"$1/dot" vm >/dev/null 2>&1; t
 rm -f "$T/dotcopy/ran"
 t "an unknown command exits 2" same "$(dot_rc frobnicate)" 2
 t "an unknown option exits 2" same "$(dot_rc push --frobnicate)" 2
+# The dot app's commands go to the app (a stand-in here, writing down what it was asked).
+mkdir -p "$T/dotapp"
+printf '#!/bin/sh\necho "$*|$DOTFILES" > "%s/app.args"\n' "$T" > "$T/dotapp/dotfiles"; chmod +x "$T/dotapp/dotfiles"
+PATH="$T/dotapp:$PATH" "$T/dotcopy/dot" install --yes >/dev/null 2>&1
+t "dot install runs the dot app's, in this dotfiles folder" same "$(cat "$T/app.args" 2>/dev/null)" "install --yes|$T/dotcopy"
+no_app() (   # dot apps on a computer without the app, answering no to installing it
+  load_fn dot app_cmd
+  have() { [[ "$1" != dotfiles ]]; }; ask() { false; }; err() { echo "✘ $*"; }; hint() { echo "$*"; }
+  DOTFILES=/dots app_cmd apps; echo "rc=$?"
+)
+t "without the app: says so and offers it (no: nothing runs)" same "$(no_app)" \
+  $'✘ dot apps is done by the dot app, which isn\'t installed here yet\nInstall it later: bash /dots/scripts/install-app.sh\nrc=1'
 t "dot push takes --no-snapshot (not a wrong option, exit 2)" bash -c '[[ "$1" != 2 ]]' _ "$(dot_rc push --no-snapshot)"
 t "an old name says what replaced it" grep -q "dot push" < <("$T/dotcopy/dot" notes 2>&1)
 t "help for a command that doesn't exist exits 2" same "$(dot_rc help frobnicate)" 2
@@ -782,7 +684,7 @@ echo "Setting up from a release"
 # A stand-in GitHub repo with a release tag, and bootstrap.sh's part that downloads it.
 git init -q -b main "$T/origin" && git -C "$T/origin" -c user.name=t -c user.email=t@e commit -q --allow-empty -m one
 git -C "$T/origin" tag v0.1.0 && git -C "$T/origin" -c user.name=t -c user.email=t@e commit -q --allow-empty -m two
-sed -n '/^# DOTFILES_REF: set up from/,/^exec /p' "$ROOT/bootstrap.sh" | sed '$d' > "$T/get.sh"
+sed -n '/^# DOTFILES_REF: set up from/,/^# The dot app (a window/p' "$ROOT/bootstrap.sh" | sed '$d' > "$T/get.sh"
 get() { REPO="file://$T/origin" DIR="$T/clone" DOTFILES_REF="${1:-}" bash -e "$T/get.sh" >/dev/null 2>&1; }
 on() { echo "$(git -C "$T/clone" symbolic-ref -q --short HEAD)|$(git -C "$T/clone" log -1 --format=%s)"; }
 get v0.1.0
@@ -828,6 +730,20 @@ wrong_sum() { ! app "$deb_url" "$(printf '0%.0s' {1..64})" && nothing_ran; }
 bad_pins() { ! app http://example.invalid/x.deb "$good_sum" && nothing_ran && ! app "$deb_url" "" && nothing_ran; }
 t "a download that isn't the pinned one is refused: nothing installed, nothing run" wrong_sum
 t "a pin that isn't https, or has no checksum, is refused too" bad_pins
+# scripts/install-app.sh: the same, for a computer set up before the app.
+inst() {   # inst <url> <sha256>: install-app.sh with this pin; what sudo ran is in $T/app.sudo
+  printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/inst.pin"
+  rm -f "$T/app.sudo"
+  ( wget() { cp "$T/app.deb" "$2"; }   # wget -qO <file> <url>
+    sudo() { echo "sudo $*" > "$T/app.sudo"; }
+    export -f wget sudo; export T
+    APP_PIN="$T/inst.pin" bash "$ROOT/scripts/install-app.sh" ) >/dev/null 2>&1
+}
+inst "$deb_url" "$good_sum"
+t "install-app.sh: the pinned .deb is installed" grep -q '^sudo apt-get install -y -qq /.*/dotfiles_9.9.9-1_amd64.deb$' "$T/app.sudo"
+inst_refused() { ! inst "$@" && [[ ! -e "$T/app.sudo" ]]; }
+t "... not a download that isn't the pinned one, nor from a pin that isn't https" eval \
+  'inst_refused "$deb_url" "$(printf "0%.0s" {1..64})" && inst_refused http://example.invalid/x.deb "$good_sum"'
 # The website offers the newest v1.2.3 tag (by version, not by name: v1.10.0 > v1.9.0).
 for v in v1.2.0 v1.10.0 v1.9.0 test-tag; do git -C "$T/origin" tag "$v"; done
 newest="$(python3 -I -B - "$ROOT/scripts/build-site.py" "$T/origin" <<'PY'
@@ -865,21 +781,6 @@ t "... and turns Markdown into the site's HTML" same "$(site_py $'## The `dot` m
 <div class="alert tip"><p class="alert-title">Tip</p><p>Use <kbd>Tab</kbd>.</p></div>
 <div class="tbl"><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td><code>x</code></td><td><a href="https://github.com/ronaldo-kwan/dotfiles/tree/main/setup">y</a></td></tr></tbody></table></div>'
 
-# The restart at the end of a new computer's setup: apt refuses it while another update
-# runs (the weekly one starts about 10 minutes after a new computer does).
-restarts() (   # restarts <times refused>: what restart_now does (stand-ins for sudo and the waits)
-  load_fn bin/fresh-install.sh restart_now
-  refused="$1" asked=0 waits=0
-  sudo() { asked=$((asked + 1)); (( asked > refused )); }
-  apt_wait() { waits=$((waits + 1)); }
-  sleep() { :; }; warn() { echo "! $*"; }; note() { :; }
-  restart_now; echo "rc=$? asked=$asked waits=$waits"
-)
-t "restart_now: refused twice (apt busy), restarts the third time, waiting for apt each time" \
-  same "$(restarts 2)" "rc=0 asked=3 waits=3"
-t "restart_now: still refused, says so (and the setup doesn't end in an error)" \
-  same "$(restarts 9 | tr '\n' ' ')" "! couldn't restart: something is still installing (systemd-inhibit --list shows what) rc=1 asked=3 waits=3 "
-
 group_end; } > "$GROUPS_OUT/3" 2>&1 &
 
 # (with the weekly reminder: it counts the backups this section leaves in the home folder)
@@ -900,7 +801,7 @@ t "added_candidates runs on this computer" eval 'added_candidates >/dev/null'
 load_fn bin/check.sh dotfiles_backups
 mkdir -p "$HOME/.config/qBittorrent"
 touch "$HOME/.bashrc.orig" "$HOME/.bashrc.orig.20261122-101010" "$HOME/.config/qBittorrent/qBittorrent.conf.prev"
-t "dot check lists the backups install.sh made" same "$(dotfiles_backups | sed "s|$HOME/||" | sort | tr '\n' ' ')" \
+t "dot check lists the backups dot install made" same "$(dotfiles_backups | sed "s|$HOME/||" | sort | tr '\n' ' ')" \
   ".bashrc.orig .bashrc.orig.20261122-101010 .config/qBittorrent/qBittorrent.conf.prev "
 
 # Backups: on, off, never run (a new computer, nowhere to back up to yet), or behind.
@@ -978,18 +879,18 @@ t "test-vm: apt's download folder goes on the cache disk (owned as apt needs)" b
 t "test-vm: --no-cache is an option, not an unknown command" same \
   "$(bash "$ROOT/scripts/test-vm.sh" --no-cache frobnicate 2>&1; echo "rc=$?")" $'Unknown: frobnicate (test, create, open or delete; and --no-cache)\nrc=2'
 
-echo "App table (install-apps.sh)"
+echo "App table (apps-list.sh)"
 t "every app: entry has its APP_PARTS" bash -c '
   for e in "${@:2}"; do c="${e%%|*}"; [[ "$c" != app:* ]] || [[ " $1 " == *" $c "* ]] || { echo "      missing APP_PARTS for $c"; exit 1; }; done' \
   _ "${!APP_PARTS[*]}" "${APPS[@]}"
 t "every APP_PARTS entry is in APPS" bash -c '
   for c in $1; do printf "%s\n" "${@:2}" | grep -q "^$c|" || { echo "      $c is in APP_PARTS but not APPS"; exit 1; }; done' \
   _ "${!APP_PARTS[*]}" "${APPS[@]}"
-t "every check and install function in APPS exists" bash -c '
-  for e in "${@:2}"; do IFS="|" read -r _ _ check fn _ <<< "$e"
-    for f in "$fn" $([[ "$check" == check_* ]] && echo "$check"); do
-      grep -q "^$f() {" "$1" || { echo "      no function $f"; exit 1; }; done; done' \
-  _ "$ROOT/bin/install-apps.sh" "${APPS[@]}"
+t "every check function in APPS exists" bash -c '
+  for e in "${@:2}"; do IFS="|" read -r _ _ check _ <<< "$e"
+    [[ "$check" == check_* ]] || continue
+    grep -q "^$check() {" "$1" || { echo "      no function $check"; exit 1; }; done' \
+  _ "$ROOT/bin/apps-list.sh" "${APPS[@]}"
 t "APP_PACKAGES has each app's packages" bash -c '[[ " $* " == *" google-chrome-stable "* && " $* " == *" steam-launcher "* ]]' _ "${APP_PACKAGES[@]}"
 t "every DCONF_FILES file is in setup/" bash -c 'for e in "${@:2}"; do [[ -f "$1/${e%%|*}" ]] || exit 1; done' _ "$SETUP" "${DCONF_FILES[@]}"
 group_end; } > "$GROUPS_OUT/5" 2>&1 &

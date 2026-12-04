@@ -16,8 +16,8 @@
 set -uo pipefail
 # shellcheck source=bin/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"   # have, installed, TOOLS, PACKAGES, VAULT, DOTFILES, SETUP
-# shellcheck source=bin/install-apps.sh
-source "$DOTFILES/bin/install-apps.sh"   # only loads APPS, APP_PACKAGES and the check_* functions
+# shellcheck source=bin/apps-list.sh
+source "$DOTFILES/bin/apps-list.sh"   # APPS, APP_PACKAGES and the check_* functions
 
 MODE=full
 case "${1:-}" in --notify) MODE=notify ;; --fix) MODE=fix ;; esac
@@ -40,7 +40,8 @@ fix_hint() {
     install) echo "dot install" ;;
     ssh)     echo "dot ssh" ;;
     addapt)  echo "add them to setup/apt-packages.txt (or as -name to keep them off new computers)" ;;
-    addother) echo "add each to install-apps.sh with its source, like ChatGPT (docs/apps.md); or write -name in setup/apt-packages.txt to keep it off new computers" ;;
+    addother) echo "add each to dot apps with its source, like ChatGPT (docs/apps.md); or write -name in setup/apt-packages.txt to keep it off new computers" ;;
+    app)     echo "bash ${DOTFILES/#$HOME/\~}/scripts/install-app.sh" ;;
     backups) echo "open Backups: connect where to back up (Google Drive), turn on Back Up Automatically, then dot push" ;;
     save)    echo "dot push" ;;
     push)    echo "dot push" ;;
@@ -128,7 +129,7 @@ from_ubuntu() {
 }
 
 # Apps you installed that aren't saved: unsaved (from Ubuntu, for setup/apt-packages.txt)
-# and unsaved_other (only from a maker's source, a PPA or a .deb: for install-apps.sh).
+# and unsaved_other (only from a maker's source, a PPA or a .deb: for dot apps).
 find_unsaved() {
   local p; unsaved=(); unsaved_other=()
   while read -r p; do
@@ -144,7 +145,7 @@ stale_snapshots() {
   diff -rq "$SETUP" "$tmp/setup" 2>/dev/null | sed -E "s|^Files $SETUP/([^ ]+) and .*|\1|; s|^Only in $tmp/setup/?([^:]*): (.*)|\1/\2 (new)|; s|^Only in $SETUP/?([^:]*): (.*)|\1/\2 (gone)|; s|^/||"
   rm -rf "$tmp"
 }
-# Backups install.sh made when it replaced a file: <name>.orig (yours from before the
+# Backups dot install made when it replaced a file: <name>.orig (yours from before the
 # dotfiles), <name>.orig.<date> and <name>.prev (replaced later). Not a problem, just
 # listed so they don't pile up unseen. dot uninstall puts the .orig ones back.
 dotfiles_backups() {   # prints each backup's path
@@ -171,7 +172,7 @@ if [[ "$MODE" == notify ]]; then
   (( ${#stale[@]} )) && msgs+=("Settings changed since your last save (${#stale[@]} files). Run: dot push")
   find_unsaved
   (( ${#unsaved[@]} )) && msgs+=("Ubuntu apps not in apt-packages.txt: ${unsaved[*]}")
-  (( ${#unsaved_other[@]} )) && msgs+=("Apps from other sources not saved: ${unsaved_other[*]} (add to install-apps.sh, or -name)")
+  (( ${#unsaved_other[@]} )) && msgs+=("Apps from other sources not saved: ${unsaved_other[*]} (add to dot apps, or -name)")
   backup_state="$(backups_state)"
   case "${backup_state%% *}" in
     off)   msgs+=("Automatic backups are off. Open Backups and turn on Back Up Automatically.") ;;
@@ -219,7 +220,24 @@ if [[ "$MODE" == fix ]]; then
 else
   header "Health check" "Is this computer still set up the way ~/code/github/dotfiles says? Asks before fixing anything."
 fi
-section "Config links (stow)"
+section "The dot app"
+# Installed (from its .deb: dot install, dot apps and the window are in it), and not older
+# than the release pinned in dist/app.pin (dot pull can bring a newer pin)?
+APP_TAG="$(sed -n 's/^tag=//p' "$DOTFILES/dist/app.pin" 2>/dev/null | head -n 1)"
+if installed dotfiles; then
+  app_version="$(dpkg-query -W -f='${Version}' dotfiles 2>/dev/null)"
+  if [[ -n "$APP_TAG" ]] && dpkg --compare-versions "$app_version" lt "${APP_TAG#v}"; then
+    bad "the dot app is ${app_version%-*}, older than the pinned one (${APP_TAG#v})" app
+  else
+    ok "the dot app ${app_version%-*}"
+  fi
+elif have dotfiles; then
+  info "the dot app: $(command -v dotfiles), not from its .deb (a build of your own?)"
+else
+  bad "the dot app isn't installed (dot install, dot apps and the window need it)" app
+fi
+
+section "Config links"
 broken=()
 mapfile -t pkgs < <(chosen_packages)
 while IFS= read -r -d '' f; do
@@ -237,7 +255,7 @@ fi
 section "Terminal tools"
 for t in "${TOOLS[@]}"; do installed "$t" || MISSING_TOOLS+=("$t"); done
 list_missing "${#TOOLS[@]} tools installed" tools "${MISSING_TOOLS[@]}"
-# The fonts install.sh downloads: installed, and the pinned version (lib.sh)?
+# The fonts dot install downloads: installed, and the pinned version (lib.sh)?
 if ! chosen terminal; then info "RobotoMono Nerd Font: not chosen"
 elif nerd_font_current; then ok "RobotoMono Nerd Font $NERD_FONT_VERSION"
 elif has_nerd_font; then bad "RobotoMono Nerd Font: not the pinned version ($NERD_FONT_VERSION)" install
@@ -250,7 +268,7 @@ if chosen terminal && have batcat; then
   if bat_theme_ok; then ok "bat: Catppuccin Mocha theme"; else bad "bat doesn't know its Catppuccin theme yet" install; fi
 fi
 
-section "Apps and system jobs (install-apps.sh)"
+section "Apps and system jobs (dot apps)"
 # Each check runs in a $(...), which can't keep what it learns: ask for the graphics card
 # and the package list here once, so they don't each run lspci and dpkg-query again.
 has_nvidia || true; installed dpkg || true
@@ -351,7 +369,7 @@ if have systemctl && chosen safety; then
   else bad "weekly reminder not switched on" install; fi
 fi
 
-# Set up before install.sh kept a record of what it added: dot uninstall --apps can't tell
+# Set up before the dotfiles kept a record of what they added: dot uninstall --apps can't tell
 # your own apps from the dotfiles' ones, so it would offer to remove them all.
 if added_is_legacy; then
   bad "dot uninstall can't tell which apps you had before the dotfiles (set up before it kept track)" record
@@ -398,7 +416,7 @@ fi
 things="things need"; (( PROBLEMS == 1 )) && things="thing needs"
 printf '%s%s✘ %s %s attention.%s\n' "$C_ERR" "$C_B" "$PROBLEMS" "$things" "$C_N"
 # Asks only with someone at the keyboard (the reminder and GitHub's checks just get exit 1),
-# and not after "yes to everything" in a script that ran this one (post-upgrade.sh --yes).
+# and not after "yes to everything" in a script that ran this one.
 if [[ "$MODE" != fix ]]; then
   if [[ ! -t 0 || ! -t 1 || "$YES_ALL" == 1 ]] || ! ask "Fix them one by one (asks before each)?"; then
     printf '  %sFix them later: dot check%s\n' "$C_DIM" "$C_N"; exit 1
@@ -406,7 +424,7 @@ if [[ "$MODE" != fix ]]; then
 fi
 
 # --- Fix ---------------------------------------------------------------------------------
-# In this order: tools before scripts that need them, apps before install.sh (VS Code
+# In this order: the dot app and the tools before what needs them, apps before dot install (VS Code
 # extensions, Obsidian), and saving to GitHub last, after anything that changed files.
 has_fix() { [[ "$FIXES" == *" $1 "* ]]; }
 # What a fix would change, shown before it's offered: preview_<key> if there is one, else
@@ -526,12 +544,14 @@ export UI_DEPTH="$UI_NESTED"   # the scripts below get their full look
 has_fix pull    && fix_step pull "Changes from GitHub" "Run dot pull?" "$DOTFILES/dot" pull
 has_fix tools   && fix_step tools "Terminal tools" "Install ${MISSING_TOOLS[*]}?" \
                      apt_get install -y "${MISSING_TOOLS[@]}"
-has_fix apps    && fix_step apps "Apps, firewall, scheduled jobs" "Run dot apps?" "$DOTFILES/bin/install-apps.sh"
-has_fix install && fix_step install "Links, extensions, settings, safety checks" "Run dot install?" "$DOTFILES/bin/install.sh" --yes
+has_fix app     && fix_step app "The dot app" "Install the pinned dot app (${APP_TAG:-none pinned})?" \
+                     bash "$DOTFILES/scripts/install-app.sh"
+has_fix apps    && fix_step apps "Apps, firewall, scheduled jobs" "Run dot apps?" "$DOTFILES/dot" apps
+has_fix install && fix_step install "Links, extensions, settings, safety checks" "Run dot install?" "$DOTFILES/dot" install --yes
 has_fix ssh     && fix_step ssh "SSH key and signed commits" "Run dot ssh?" "$DOTFILES/scripts/ssh-setup.sh"
 has_fix addapt  && fix_step addapt "Ubuntu apps not saved" "Add ${unsaved[*]} to setup/apt-packages.txt?" add_unsaved
 # Apps from other sources can't go in apt-packages.txt (a new computer lacks their source).
-has_fix addother && warn "Not added: ${unsaved_other[*]} only come from their makers' own sources. Add each to install-apps.sh with its source (docs/apps.md), or write -name in setup/apt-packages.txt."
+has_fix addother && warn "Not added: ${unsaved_other[*]} only come from their makers' own sources. Add each to dot apps with its source (docs/apps.md), or write -name in setup/apt-packages.txt."
 has_fix record  && fix_step record "What the dotfiles added" "Say which apps the dotfiles installed (so uninstall keeps yours)?" adopt_record
 has_fix braveext && fix_step braveext "Brave extensions" "Open their Chrome Web Store pages in Brave?" open_brave_extensions
 has_fix backups && fix_step backups "Automatic backups" "Open Backups to set them up?" open_backups

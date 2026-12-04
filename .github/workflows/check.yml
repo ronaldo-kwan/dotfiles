@@ -1,6 +1,6 @@
-# Checks every push to main and every pull request: script mistakes (scripts/lint.sh),
-# and that install.sh works on a clean Ubuntu 26.04 (a container without a desktop, so
-# desktop steps are skipped). Also every Monday, so a maker that moved a download or
+# Checks every push to main and every pull request: script mistakes (scripts/lint.sh), the
+# Rust app's own checks, and that dot install works on a clean Ubuntu 26.04 (a container
+# without a desktop, so desktop steps are skipped). Also every Monday, so a maker that moved a download or
 # changed a signing key, or a pinned tool with a newer release, shows up within a week.
 # Every job runs on ubuntu-26.04 (not ubuntu-latest), so a new runner image only comes
 # in when this file says so.
@@ -107,7 +107,7 @@ jobs:
         run: bash .githooks/pre-commit --history
       - name: The website's options build from the repo's lists
         run: python3 scripts/build-site.py
-      - name: The system check (bootstrap.sh's copy and lib.sh's agree)
+      - name: The system check before a new computer's setup (bootstrap.sh's; the Rust test parity_fresh checks dot fresh's says the same)
         run: |
           d=$(mktemp -d)
           printf 'ID=ubuntu\nVERSION_ID="26.04"\nPRETTY_NAME="Ubuntu 26.04 LTS"\n' > $d/ok
@@ -115,23 +115,19 @@ jobs:
           printf 'ID=linuxmint\nID_LIKE="ubuntu debian"\nPRETTY_NAME="Linux Mint 22"\n' > $d/mint
           printf 'ID=fedora\nPRETTY_NAME="Fedora Linux 43"\n' > $d/fedora
           sed -n '/^check_system() {/,/^}/p' bootstrap.sh > $d/boot.sh
-          run() {  # run <lib|boot> <os> <desktop> [--yes|any]: prints "<exit code> <continues|stops>"
-            local load="source ./bin/lib.sh >/dev/null" any=; [[ $1 == boot ]] && load="set -euo pipefail; source $d/boot.sh"
-            [[ ${4:-} == any ]] && any=1
-            OS_RELEASE_FILE=$d/$2 XDG_CURRENT_DESKTOP=$3 DOTFILES_SYSTEM_CHECKED= DOTFILES_ANY_SYSTEM=$any \
-              bash -c "$load; check_system ${4/any/} && echo continues" </dev/null >$d/out 2>&1
+          run() {  # run <os> <desktop> [--yes|any]: prints "<exit code> <continues|stops>"
+            local any=; [[ ${3:-} == any ]] && any=1
+            OS_RELEASE_FILE=$d/$1 XDG_CURRENT_DESKTOP=$2 DOTFILES_ANY_SYSTEM=$any \
+              bash -c "set -euo pipefail; source $d/boot.sh; check_system ${3/any/} && echo continues" </dev/null >$d/out 2>&1
             echo "$? $(grep -q continues $d/out && echo continues || echo stops)"
           }
-          for impl in lib boot; do
-            test "$(run $impl ok GNOME)" = "0 continues"
-            test "$(run $impl old GNOME)" = "0 stops"            # asks; no answer = no
-            test "$(run $impl old GNOME --yes)" = "0 stops"       # the website's --yes doesn't skip it
-            test "$(run $impl old GNOME any)" = "0 continues"     # DOTFILES_ANY_SYSTEM=1 does
-            test "$(run $impl mint X-Cinnamon)" = "0 stops"
-            test "$(run $impl ok KDE)" = "0 stops"
-            test "$(run $impl fedora GNOME)" = "1 stops"
-            echo "$impl: ok"
-          done
+          test "$(run ok GNOME)" = "0 continues"
+          test "$(run old GNOME)" = "0 stops"            # asks; no answer = no
+          test "$(run old GNOME --yes)" = "0 stops"       # the website's --yes doesn't skip it
+          test "$(run old GNOME any)" = "0 continues"     # DOTFILES_ANY_SYSTEM=1 does
+          test "$(run mint X-Cinnamon)" = "0 stops"
+          test "$(run ok KDE)" = "0 stops"
+          test "$(run fedora GNOME)" = "1 stops"
 
   rust:
     name: Rust app (rustfmt, clippy, tests)
@@ -141,11 +137,11 @@ jobs:
     # (no rustup), so a build that passes here builds there too.
     container: ubuntu:26.04
     steps:
-      - name: Tools (Rust; GTK's, libadwaita's and VTE's development files; stow, python3, curl and gpg, for the tests with the bash scripts and the downloads)
+      - name: Tools (Rust; GTK's, libadwaita's and VTE's development files; python3, curl and gpg, for the tests with the bash scripts and the downloads)
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            git ca-certificates curl gpg gpgv gpg-agent cargo rustc rustfmt rust-clippy pkg-config stow python3 \
+            git ca-certificates curl gpg gpgv gpg-agent cargo rustc rustfmt rust-clippy pkg-config python3 \
             libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev >/dev/null
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,8 +159,33 @@ jobs:
           cargo build -p dot --no-default-features --locked
           ! cargo tree -p dot --no-default-features -e normal --locked | grep -q gtk
 
+  app:
+    name: The dot app, built for the jobs below (its commands; no window, so no GTK)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    container: ubuntu:26.04
+    steps:
+      - name: Ubuntu's Rust (as on the computers, no rustup)
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            git ca-certificates cargo rustc >/dev/null
+          git config --system --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cargo build --release --locked -p dot --no-default-features
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dot-app
+          path: target/release/dot
+          retention-days: 1
+          if-no-files-found: error
+
   install:
-    name: install.sh on a clean Ubuntu 26.04
+    name: dot install on a clean Ubuntu 26.04
+    needs: app
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     container: ubuntu:26.04
@@ -172,44 +193,53 @@ jobs:
       run:
         shell: bash   # a container's default is sh, which lacks [[ ]]
     steps:
-      - name: Tools that fresh-install.sh installs first (the ones a container can use)
+      - name: Tools that dot fresh installs first (the ones a container can use)
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            git stow curl ca-certificates python3 fontconfig xz-utils gpg >/dev/null
-          # System-wide, because install.sh replaces ~/.gitconfig with the one in this repo
+            git curl ca-certificates python3 fontconfig xz-utils gpg >/dev/null
+          # System-wide, because dot install replaces ~/.gitconfig with the one in this repo
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # nothing here pushes, so the token isn't kept in .git/config
-      - name: install.sh dry run (checks the pinned downloads, changes nothing)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dot-app
+          path: /tmp/app
+      - name: The dot app, where its .deb puts it (as root here, so no root helper needed)
         run: |
-          DRY_RUN=1 ./bin/install.sh --yes | tee dry.txt
-          grep -q 'would run: stow' dry.txt
+          install -m 755 /tmp/app/dot /usr/local/bin/dotfiles
+          echo "DOTFILES=$PWD" >> "$GITHUB_ENV"
+      - name: dot install dry run (checks the pinned downloads, changes nothing)
+        run: |
+          dotfiles install --yes --dry-run | tee dry.txt
+          grep -q 'would link' dry.txt
           if [[ -e "$HOME/.bashrc" && -L "$HOME/.bashrc" ]] || [[ -d "$HOME/.local/share/fonts/RobotoMonoNerdFont" ]]; then
             echo "the dry run changed something"; exit 1
           fi
-      - name: fresh-install.sh dry run (every step of a new computer's setup, changes nothing)
+      - name: dot fresh dry run (every step of a new computer's setup, changes nothing)
         run: |
-          # A container has no GNOME, which fresh-install.sh would otherwise ask about first.
-          DRY_RUN=1 DOTFILES_ANY_SYSTEM=1 ./bin/fresh-install.sh --yes | tee dry.txt
+          # A container has no GNOME, which dot fresh would otherwise ask about first.
+          DOTFILES_ANY_SYSTEM=1 dotfiles fresh --yes --dry-run | tee dry.txt
           grep -q 'would run: sudo apt-get -y full-upgrade' dry.txt          # 1. system update
           grep -q 'would run: sudo flatpak remote-add' dry.txt              # 3. Flathub
-          grep -q 'would run: stow' dry.txt                                 # 4. install.sh
-          grep -q 'update source signed with the expected key' dry.txt     # 5. install-apps.sh
+          grep -q '✔ Linking config files' dry.txt                          # 4. dot install
+          grep -q '✔ Install: Google Chrome' dry.txt                        # 5. dot apps (its source checked)
+          if grep -q '✘' dry.txt; then echo "a step failed"; exit 1; fi
           grep -q 'would apply your desktop look' dry.txt                   # the end
           if [[ -L "$HOME/.bashrc" ]] || command -v starship >/dev/null; then echo "the dry run changed something"; exit 1; fi
-      - name: post-upgrade.sh dry run, on apt sources made to look upgraded
+      - name: dot upgrade dry run, on apt sources made to look upgraded
         run: |
           mkdir -p /tmp/src-dry
           printf 'Types: deb\nURIs: https://example.com\nSuites: stable\nComponents: main\nEnabled: no\n' > /tmp/src-dry/app.sources
-          DRY_RUN=1 SOURCES_DIR=/tmp/src-dry ./bin/post-upgrade.sh --yes | tee dry.txt
-          grep -q 'would run: sudo sed' dry.txt
+          SOURCES_DIR=/tmp/src-dry dotfiles upgrade --yes --sources-only --dry-run | tee dry.txt
+          grep -q 'would write /tmp/src-dry/app.sources' dry.txt
           grep -qx 'Enabled: no' /tmp/src-dry/app.sources                  # not changed
-      - name: install.sh
-        run: ./bin/install.sh --yes
-      - name: install.sh again (must be safe to run twice)
-        run: ./bin/install.sh --yes
+      - name: dot install
+        run: dotfiles install --yes
+      - name: dot install again (must be safe to run twice)
+        run: dotfiles install --yes
       - name: Config files are linked and the font is installed
         run: |
           ./bin/check.sh | tee check.txt || true
@@ -221,16 +251,17 @@ jobs:
           ./dot help > help.txt && cat help.txt   # (not piped into grep -q: dot would get SIGPIPE)
           grep -q 'push \[message\]' help.txt
           ./dot                                   # no terminal: the status lines and the list
-          ./dot install --help                    # explains it; doesn't start install.sh
+          ./dot install --help                    # explains it; doesn't start the app
+          ./dot install --yes                     # the bash dot hands it to the app
           if ./dot frobnicate; then exit 1; else test $? = 2; fi
-      - name: install-apps.sh dry run (checks every download source, installs nothing)
-        run: DRY_RUN=1 ./bin/install-apps.sh
-      - name: post-upgrade.sh on a copy of apt sources made to look upgraded
+      - name: dot apps dry run (checks every download source, installs nothing)
+        run: dotfiles apps --dry-run
+      - name: dot upgrade on a copy of apt sources made to look upgraded
         run: |
           mkdir -p /tmp/src
           printf 'Types: deb\nURIs: https://example.com\nSuites: stable\nComponents: main\nEnabled: no\n' > /tmp/src/app.sources
           printf '# deb https://example.com stable main # disabled on upgrade to next\n' > /tmp/src/app.list
-          SOURCES_DIR=/tmp/src SUDO= ./bin/post-upgrade.sh --sources-only
+          SOURCES_DIR=/tmp/src dotfiles upgrade --sources-only
           grep -qx 'Enabled: yes' /tmp/src/app.sources
           grep -qx 'deb https://example.com stable main' /tmp/src/app.list
       - name: Secret check catches a made-up token
@@ -248,11 +279,11 @@ jobs:
       - name: uninstall.sh --apps removes every link, what the dotfiles added and the jobs
         run: |
           # Two terminal tools and a weekly job (sudo: the scripts use it). bat counts as added
-          # by the dotfiles (as fresh-install.sh records it); fzf as one you had before.
+          # by the dotfiles (as dot fresh records it); fzf as one you had before.
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo bat fzf >/dev/null
           mkdir -p /etc/cron.weekly && printf '#!/bin/sh\n' > /etc/cron.weekly/system-update
           added="$HOME/.local/state/dotfiles/added"
-          test -f "$added" && ! grep -qx legacy "$added"   # install.sh started a fresh record
+          test -f "$added" && ! grep -qx legacy "$added"   # dot install started a fresh record
           echo pkg:bat >> "$added"
           ./bin/uninstall.sh --apps --yes
           if dpkg -s bat >/dev/null 2>&1; then echo "still installed: bat (the dotfiles added it)"; exit 1; fi
@@ -266,6 +297,7 @@ jobs:
 
   desktop:
     name: desktop settings go on and come off (no screen)
+    needs: app
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     container: ubuntu:26.04
@@ -277,20 +309,27 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            git stow curl ca-certificates python3 fontconfig xz-utils \
+            git curl ca-certificates python3 fontconfig xz-utils \
             dbus-daemon dconf-cli dconf-gsettings-backend libglib2.0-bin \
             gsettings-desktop-schemas gnome-shell-common >/dev/null
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # nothing here pushes, so the token isn't kept in .git/config
-      - name: install.sh loads every saved setting, uninstall.sh resets them (scripts/test-desktop.sh)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dot-app
+          path: /tmp/app
+      - name: The dot app, where its .deb puts it
+        run: install -m 755 /tmp/app/dot /usr/local/bin/dotfiles
+      - name: dot install loads every saved setting, uninstall.sh resets them (scripts/test-desktop.sh)
         env:
           CI: true
         run: dbus-run-session -- bash scripts/test-desktop.sh
 
   choices:
-    name: install.sh follows the website's choices
+    name: dot install follows the website's choices
+    needs: app
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     container: ubuntu:26.04
@@ -302,11 +341,19 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            git stow curl ca-certificates python3 fontconfig xz-utils gpg >/dev/null
+            git curl ca-certificates python3 fontconfig xz-utils gpg >/dev/null
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # nothing here pushes, so the token isn't kept in .git/config
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dot-app
+          path: /tmp/app
+      - name: The dot app, where its .deb puts it
+        run: |
+          install -m 755 /tmp/app/dot /usr/local/bin/dotfiles
+          echo "DOTFILES=$PWD" >> "$GITHUB_ENV"
       - name: How the choices are read (DOTFILES_CHOICES, DOTFILES_SKIP, the choices file)
         run: |
           DOTFILES_SKIP='claude-md app:steam' bash -c 'source bin/lib.sh
@@ -316,11 +363,11 @@ jobs:
           mkdir -p /tmp/h/.config/dotfiles && printf 'terminal\n-app:steam\n' > /tmp/h/.config/dotfiles/choices
           HOME=/tmp/h bash -c 'source bin/lib.sh
             [[ "$DOTFILES_CHOICES" == terminal && "$DOTFILES_SKIP" == app:steam ]]'
-      - name: install.sh with only the terminal and safety checks chosen (as bootstrap.sh saves them)
+      - name: dot install with only the terminal and safety checks chosen (as bootstrap.sh saves them)
         run: |
           mkdir -p "$HOME/.config/dotfiles"
           printf 'terminal\nsafety\n' > "$HOME/.config/dotfiles/choices"
-          ./bin/install.sh --yes
+          dotfiles install --yes
       - name: Only the chosen config files are linked
         run: |
           for f in .bashrc .config/ghostty/config .config/starship.toml .config/systemd/user/dotfiles-reminder.timer; do

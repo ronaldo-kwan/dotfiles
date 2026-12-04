@@ -213,14 +213,8 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
         return ExitCode::from(pulled.code);
     }
     // Config files are links, so they're live already; settings, extensions and new links
-    // need install.sh. New apps need install-apps.sh.
+    // need dot install. New apps need dot apps.
     println!();
-    let script = |name: &str, args: &[&str]| {
-        Command::new(paths.dotfiles.join("bin").join(name))
-            .args(args)
-            .status()
-            .is_ok_and(|st| st.success())
-    };
     let asked = |text: &str| {
         ui.ask(Question::YesNo {
             text: text.into(),
@@ -228,7 +222,11 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
         }) == Answer::Yes
     };
     if asked("Apply the changes to this computer now (dot install)?") {
-        if !script("install.sh", &["--yes"]) {
+        let o = install::Options {
+            yes: true,
+            ..install::Options::default()
+        };
+        if install::run(&paths, &ui, &o) != 0 {
             return ExitCode::FAILURE;
         }
     } else {
@@ -236,7 +234,8 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
     }
     if pulled.apps_changed() {
         if asked("The app list changed. Install the new apps too (dot apps)?") {
-            if !script("install-apps.sh", &[]) {
+            let root = dot_core::root::Root::new(false);
+            if apps::run(&paths, &ui, &root, &apps::Options::default()) != 0 {
                 return ExitCode::FAILURE;
             }
         } else {
@@ -246,8 +245,7 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `dot install [--yes|-y] [--desktop-only] [--dry-run|-n]` (DRY_RUN=1 works too, as with
-/// install.sh).
+/// `dot install [--yes|-y] [--desktop-only] [--dry-run|-n]` (DRY_RUN=1 works too).
 fn install(rest: &[String], s: &Style) -> ExitCode {
     let mut o = install::Options {
         dry_run: std::env::var("DRY_RUN").is_ok_and(|v| v == "1"),
@@ -275,7 +273,7 @@ fn install(rest: &[String], s: &Style) -> ExitCode {
     ExitCode::from(install::run(&paths, &ui, &o))
 }
 
-/// `dot apps [--yes|-y] [--dry-run|-n]` (DRY_RUN=1 works too, as with install-apps.sh).
+/// `dot apps [--yes|-y] [--dry-run|-n]` (DRY_RUN=1 works too).
 fn apps(rest: &[String], s: &Style) -> ExitCode {
     let mut o = apps::Options {
         dry_run: std::env::var("DRY_RUN").is_ok_and(|v| v == "1"),
@@ -297,8 +295,8 @@ fn apps(rest: &[String], s: &Style) -> ExitCode {
     ExitCode::from(apps::run(&paths, &ui, &root, &o))
 }
 
-/// `dot upgrade [--yes|-y] [--sources-only] [--dry-run|-n]` (DRY_RUN=1, and SOURCES_DIR for
-/// tests, as with post-upgrade.sh).
+/// `dot upgrade [--yes|-y] [--sources-only] [--dry-run|-n]` (DRY_RUN=1 works too, and
+/// SOURCES_DIR for tests).
 fn upgrade(rest: &[String], s: &Style) -> ExitCode {
     let mut o = upgrade::Options {
         dry_run: std::env::var("DRY_RUN").is_ok_and(|v| v == "1"),

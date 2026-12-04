@@ -4,8 +4,7 @@
 //! This switches them back on, updates everything, runs dot apps (anything missing comes
 //! back, the Snap Firefox goes again, the NVIDIA driver and Steam's library match, the jobs
 //! are put back) and dot install (the GNOME extensions again, for the new GNOME), then
-//! checks the NVIDIA driver. The same as bin/post-upgrade.sh, which stays until
-//! fresh-install.sh moves here too.
+//! checks the NVIDIA driver. (bin/post-upgrade.sh did this before the dot app.)
 
 use crate::apps;
 use crate::choices::Choices;
@@ -91,7 +90,12 @@ fn codename() -> String {
 
 /// Step 1: the apps' update sources back on (OBS's PPA added again for the new release).
 pub fn reenable_sources(ctx: &Ctx, root: &Root, dir: &Path) -> Outcome {
-    let direct = dir != Path::new(SOURCES_DIR);
+    switch_sources_on(ctx, root, dir, dir != Path::new(SOURCES_DIR))
+}
+
+/// reenable_sources, in `dir`: `direct`, written there as you (a copy, for tests), else
+/// through root.
+fn switch_sources_on(ctx: &Ctx, root: &Root, dir: &Path, direct: bool) -> Outcome {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| {
             d.flatten()
@@ -371,6 +375,40 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::choices::Choices;
+    use crate::paths::Paths;
+    use crate::ui::Recorder;
+
+    #[test]
+    fn a_source_that_cant_be_switched_on_fails_the_step() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("sources");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("app.sources"), "Types: deb\nEnabled: no\n").unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = Recorder::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &Choices::default(),
+            ui: &ui,
+            dry_run: false,
+        };
+        let refused = Root::scripted(&[false]);
+        assert!(matches!(
+            switch_sources_on(&ctx, &refused, &dir, false),
+            Outcome::Failed(_)
+        ));
+        assert_eq!(refused.ran().len(), 1);
+        let allowed = Root::scripted(&[]);
+        assert_eq!(
+            switch_sources_on(&ctx, &allowed, &dir, false),
+            Outcome::Done
+        );
+    }
 
     #[test]
     fn sources_files_switched_off_by_the_upgrade() {

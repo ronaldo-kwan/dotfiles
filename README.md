@@ -90,17 +90,25 @@ You're welcome to use or adapt this. The scripts install *my* apps and settings,
 1. **Fork** this repo, then in your fork edit:
    - `setup/git-identity`: your name and email, suggested for git commits (saved per computer, never committed)
    - `setup/apt-packages.txt`, `setup/flatpaks.txt`, `setup/vscode-extensions.txt`, `setup/gnome-extensions.txt`: your apps
-   - the `APPS` list in `install-apps.sh`: which outside apps to install (and `APP_PARTS` below it: what each one adds, so `dot uninstall --apps` can remove it)
+   - the apps in `crates/dot-core/src/apps.rs`: which outside apps to install, and the same list in `bin/apps-list.sh` (`APPS`, and `APP_PARTS`: what each one adds, so `dot check` and `dot uninstall --apps` know them; a Rust test keeps the two the same)
    - the configs in `home/bash/`, `home/ghostty/`, `home/starship/` and so on, to taste. `home/claude/` holds my Claude Code instructions; delete it if you don't want them.
-2. On a fresh Ubuntu, run the one command with your fork:
+2. Give your fork its own release of the dot app (a new computer installs it first): push a `v3.*` tag, which builds its .deb, then pin it and push the pin. See [Its releases](docs/maintenance.md#its-releases):
+
+   ```bash
+   git tag v3.1.0 && git push origin v3.1.0
+   PIN_REPO=YOU/dotfiles bash scripts/pin-release.sh v3.1.0   # needs gh; writes dist/app.pin
+   git add dist/app.pin && git commit -m "Pin the dot app v3.1.0" && git push
+   ```
+
+3. On a fresh Ubuntu, run the one command with your fork:
 
    ```bash
    DOTFILES_REPO=https://github.com/YOU/dotfiles.git bash <(wget -qO- https://raw.githubusercontent.com/YOU/dotfiles/main/bootstrap.sh)
    ```
 
-3. On your current computer, run `dot push` to save your own desktop settings into `setup/`.
+4. On your current computer, run `dot push` to save your own desktop settings into `setup/`.
 
-Notes aren't part of it: `install.sh` looks for a private repo of yours called `obsidian-vault` and skips it if there's none.
+Notes aren't part of it: `dot install` looks for a private repo of yours called `obsidian-vault` and skips it if there's none.
 
 Changed your mind? `dot uninstall` puts your own config files back and returns the desktop to Ubuntu's look; `dot uninstall --apps` removes the apps too. See [Undoing it](docs/new-computer.md#undoing-it).
 
@@ -111,7 +119,7 @@ The same pages, with search, are also on the [docs website](https://ronaldo-kwan
 | Page | What it covers |
 |---|---|
 | [Setting up a new computer](docs/new-computer.md) | Before installing, both install options, what the setup does, after the restart, disk encryption, the RTX 5060, manual setup |
-| [Apps](docs/apps.md) | `install-apps.sh`, where each app comes from, Steam, Obsidian, GNOME extensions |
+| [Apps](docs/apps.md) | `dot apps`, where each app comes from, Steam, Obsidian, GNOME extensions |
 | [Brave on your phone](docs/brave-phone.md) | Setting Brave on Android the same as the laptop: Shields, turning off the extras, search, translation, new tab page, Bitwarden |
 | [Keeping things up to date](docs/maintenance.md) | `dot push`, `dot pull`, `dot check`, `dot ssh`, the reminder, the secret check, updates, upgrading Ubuntu, GitHub checks, the website |
 | [What's in this repo](docs/files.md) | Every file and folder |

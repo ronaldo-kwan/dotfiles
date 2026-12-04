@@ -1,4 +1,4 @@
-# Backups made by install.sh or by hand
+# Backups made by dot install or by hand
 *.orig
 *.bak
 *.bak-*

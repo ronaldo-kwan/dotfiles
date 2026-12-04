@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# uninstall.sh (dot uninstall): undo what install.sh did, for your user only, so you can
+# uninstall.sh (dot uninstall): undo what dot install did, for your user only, so you can
 # go back to Ubuntu's own setup after trying these dotfiles. No sudo needed.
 #
 #   - config links removed; your own files from before (<name>.orig) put back
@@ -20,8 +20,8 @@
 set -uo pipefail
 # shellcheck source=bin/lib.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"   # VAULT, WALLPAPER, DCONF_FILES, run, apt_get
-# shellcheck source=bin/install-apps.sh
-source "$DOTFILES/bin/install-apps.sh"   # only loads APPS and APP_PARTS: the apps and what each adds
+# shellcheck source=bin/apps-list.sh
+source "$DOTFILES/bin/apps-list.sh"   # APPS and APP_PARTS: the apps and what each adds
 
 # Each step below changes things only through run, copy and did (lib.sh), so a dry run
 # (DRY_RUN=1) shows the same steps as "would run: ..." lines and changes nothing.
@@ -31,7 +31,7 @@ reminder_off() {
   if has_user_systemd; then
     run_quiet systemctl --user disable --now dotfiles-reminder.timer || true
     did "weekly reminder off"
-    if [[ -f "$REMINDER_DROPIN" ]]; then   # install.sh's pointer to a dotfiles folder elsewhere
+    if [[ -f "$REMINDER_DROPIN" ]]; then   # dot install's pointer to a dotfiles folder elsewhere
       run rm -f "$REMINDER_DROPIN"
       [[ "$DRY_RUN" == 1 ]] || rmdir "$(dirname "$REMINDER_DROPIN")" 2>/dev/null || true
     fi
@@ -77,7 +77,7 @@ keep_git_identity() {
   fi
 }
 
-# 4. Every setting install.sh loaded goes back to Ubuntu's default. Backups' settings
+# 4. Every setting dot install loaded goes back to Ubuntu's default. Backups' settings
 #    are left alone, so automatic backups keep running.
 reset_desktop() {
   have dconf || { skip "dconf isn't installed (no desktop)"; return 0; }
@@ -118,7 +118,7 @@ EOF
   did "$n settings back to Ubuntu's defaults, plus the dock, extensions and wallpaper"
 }
 
-# 5. The extensions install.sh downloaded (Ubuntu's own ones, and ones you had before, stay).
+# 5. The extensions dot install downloaded (Ubuntu's own ones, and ones you had before, stay).
 remove_extensions() {
   have gnome-extensions || { skip "gnome-extensions isn't installed"; return 0; }
   local uuid n=0 kept=()
@@ -132,7 +132,7 @@ remove_extensions() {
   (( ${#kept[@]} == 0 )) || note "kept (you had them before the dotfiles): ${kept[*]}"
 }
 
-# 6. Fonts and wallpaper install.sh downloaded.
+# 6. Fonts and wallpaper dot install downloaded.
 remove_fonts_wallpaper() {
   local d removed=0
   for d in "$MONO_FONT_DIR" "$NERD_FONT_DIR"; do
@@ -148,7 +148,7 @@ remove_fonts_wallpaper() {
   return 0
 }
 
-# 7. Copies install.sh made (put_file): the font settings in each Flatpak app, and apps
+# 7. Copies dot install made (put_file): the font settings in each Flatpak app, and apps
 #    that start at login. Removed only if unchanged; your earlier file (.orig) comes back.
 remove_copies() {
   local conf="$STOW_DIR/fontconfig/.config/fontconfig/fonts.conf" f n=0
@@ -192,7 +192,7 @@ installed_of() { local p; for p in "$@"; do installed "$p" && echo "$p"; done; r
 # you had before stays out of the list. Computers set up before that was recorded list all.
 app_items() {
   local entry choice name p pkgs desk tools
-  # Apps from their makers (APPS and APP_PARTS in install-apps.sh), if one of their packages is installed
+  # Apps from their makers (APPS and APP_PARTS in apps-list.sh), if one of their packages is installed
   for entry in "${APPS[@]}"; do
     IFS='|' read -r choice name _ <<< "$entry"
     { [[ -n "${APP_PARTS[$choice]:-}" ]] && was_added "$choice"; } || continue
@@ -223,7 +223,7 @@ app_items() {
   fi
   [[ -f /etc/cron.weekly/system-update || -f /etc/cron.monthly/system-cleanup ]] \
     && echo "Weekly updates and monthly clean-up|jobs||/etc/cron.weekly/system-update /etc/cron.monthly/system-cleanup"
-  # The login screen's look (install-apps.sh): its settings, background, and our profile only
+  # The login screen's look (dot apps): its settings, background, and our profile only
   if [[ -f "$GDM_SETTINGS" ]]; then
     local files="$GDM_SETTINGS $LOGIN_BG"
     head -1 "$GDM_PROFILE" 2>/dev/null | grep -q '^# Written by ~/dotfiles' && files+=" $GDM_PROFILE"

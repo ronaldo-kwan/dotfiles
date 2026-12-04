@@ -11,7 +11,7 @@ on:
     paths:
       - site/**
       - setup/**
-      - bin/install-apps.sh
+      - bin/apps-list.sh
       - README.md
       - docs/**
       - scripts/build-site.py
@@ -22,7 +22,7 @@ on:
     paths:
       - site/**
       - setup/**
-      - bin/install-apps.sh
+      - bin/apps-list.sh
       - README.md
       - docs/**
       - scripts/build-site.py

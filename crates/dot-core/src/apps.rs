@@ -1,9 +1,10 @@
 //! dot apps: apps from their makers' official update sources (Chrome, Brave Origin, VS Code,
 //! Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam) and the Ubuntu
 //! apps in setup/apt-packages.txt, the NVIDIA driver, weekly updates and a monthly clean-up,
-//! the login screen's look, the firewall, and no Snap Firefox. The same as
-//! bin/install-apps.sh, entry for entry (it stays, for fresh-install.sh, until that moves
-//! here too); everything that needs root goes through the root helper ([`Root`]).
+//! the login screen's look, the firewall, and no Snap Firefox. Everything that needs root goes
+//! through the root helper ([`Root`]). The list of entries is also in bin/apps-list.sh, for
+//! dot check and dot uninstall until they move here too (tests/parity_apps.rs keeps them the
+//! same).
 //!
 //! Each app's step checks its maker's update source (the key's fingerprint, and that the
 //! source's package list is signed with it) and adds it, then queues its packages; after the
@@ -76,7 +77,7 @@ macro_rules! entry {
     };
 }
 
-/// The entries, in order: the same as APPS in install-apps.sh (tests/parity_apps.rs checks).
+/// The entries, in order: the same as APPS in bin/apps-list.sh (tests/parity_apps.rs checks).
 // The closures aren't redundant: a method of `impl Apps<'a>` names one lifetime, and only a
 // closure becomes the `fn(&Apps<'_>)` (for any lifetime) these fields hold.
 #[allow(clippy::redundant_closure)]
@@ -393,6 +394,8 @@ impl<'a> Apps<'a> {
             .skip_while(|l| *l != "[desktop/interface]")
             .take_while(|l| !l.is_empty())
             .collect();
+        // (The first line still names install-apps.sh, which wrote it before the dot app: dot
+        // check compares the whole file, so other wording would count as a change.)
         let mut out = format!(
             "# Written by ~/dotfiles (install-apps.sh): how the login screen looks.\n# To undo: dot uninstall --apps (or delete this file and run: sudo dconf update)\n[com/ubuntu/login-screen]\nbackground-picture-uri='file://{LOGIN_BG}'\nbackground-size='cover'\n\n[org/gnome/desktop/interface]\n"
         );
@@ -1287,6 +1290,61 @@ impl Apps<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::choices::Choices;
+    use crate::paths::Paths;
+    use crate::ui::Recorder;
+
+    /// install_queued on Chrome, VS Code and two Ubuntu apps, root answering with these:
+    /// what it returns, and the apt commands it ran.
+    fn queued(answers: &[bool]) -> (Result<(), String>, Vec<String>) {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = Recorder::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &Choices::default(),
+            ui: &ui,
+            dry_run: false,
+        };
+        let root = Root::scripted(answers);
+        let a = Apps::new(&ctx, &root, t.path().into());
+        let entries = entries();
+        for (i, packages) in [
+            (0, vec!["google-chrome-stable"]),
+            (2, vec!["code"]),
+            (10, vec!["vlc", "qbittorrent"]),
+        ] {
+            a.current.set(i);
+            a.install_later(&packages);
+        }
+        (a.install_queued(&entries), root.ran())
+    }
+
+    #[test]
+    fn the_apps_packages_install_in_one_apt_run() {
+        let (done, ran) = queued(&[]);
+        assert_eq!(done, Ok(()));
+        assert_eq!(
+            ran,
+            [
+                "sudo apt-get update",
+                "sudo apt-get install -y google-chrome-stable code vlc qbittorrent"
+            ]
+        );
+    }
+
+    #[test]
+    fn if_that_fails_one_app_at_a_time_naming_the_one_that_failed() {
+        // update, all together, then Chrome, VS Code (fails) and the Ubuntu apps alone.
+        let (done, ran) = queued(&[true, false, true, false, true]);
+        assert_eq!(done, Err("couldn't install: VS Code".into()));
+        assert_eq!(ran.len(), 5);
+        assert_eq!(ran[4], "sudo apt-get install -y vlc qbittorrent");
+    }
 
     #[test]
     fn globs() {

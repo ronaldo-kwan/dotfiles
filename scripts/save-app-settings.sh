@@ -8,7 +8,7 @@
 #   - Brave Origin's own settings      (an allowlist from its Preferences and Local State: scripts/brave-settings.py)
 #
 # Paths inside your home folder are stored as @HOME@ so they work for any username.
-# install.sh puts them back (restore_app_settings).
+# dot install puts them back (restore_app_settings).
 
 set -euo pipefail
 
@@ -23,7 +23,7 @@ CFG="$HOME/.config"
 mkdir -p "$OUT"
 
 # 1. Apps that start at login: one small .desktop file per app, only for the Flatpak apps
-#    in flatpaks.txt. install.sh puts back only those (each file is named after its app's
+#    in flatpaks.txt. dot install puts back only those (each file is named after its app's
 #    Flatpak ID), so others (an app you since removed, one from elsewhere) aren't saved.
 if chosen desktop; then
   rm -rf "$OUT/autostart"
@@ -52,7 +52,7 @@ fi
 
 # 2b. Display settings (scale, resolution, refresh rate): GNOME's monitors.xml. It names
 #     each screen by maker, model and serial number; the serial is left out (this repo is
-#     public), and install.sh fills it in again from a connected screen of the same maker
+#     public), and dot install fills it in again from a connected screen of the same maker
 #     and model, so they're only ever used with this screen.
 if chosen desktop && [[ -f "$CFG/monitors.xml" ]]; then
   sed -E 's|<serial>[^<]*</serial>|<serial>@SERIAL@</serial>|g' "$CFG/monitors.xml" > "$OUT/monitors.xml"
