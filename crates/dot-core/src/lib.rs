@@ -20,6 +20,7 @@ pub mod pyjson;
 pub mod repo;
 pub mod root;
 pub mod snapshot;
+pub mod ssh;
 pub mod step;
 pub mod style;
 pub mod ui;

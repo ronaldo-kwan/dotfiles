@@ -1164,10 +1164,10 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
         ctx.run(c);
         ctx.did(format!("secret check before commits: {}", ctx.tilde(d)));
     }
-    let mut ssh = Command::new("bash");
-    ssh.arg(ctx.paths.dotfiles.join("scripts/ssh-setup.sh"))
-        .arg("--signing-only");
-    ctx.run(ssh);
+    // Signed commits, if this computer has an SSH key (dot ssh makes one; this never does).
+    if let Outcome::Skipped(why) = crate::ssh::signing_config(ctx) {
+        ctx.line(format!("signed commits: {why}"));
+    }
     let has_systemd =
         have("systemctl") && ctx.run_quiet_ok(cmd("systemctl", &["--user", "show-environment"]));
     if !has_systemd {

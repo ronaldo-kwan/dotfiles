@@ -183,7 +183,7 @@ If a check fails, the push stops and shows its output. `lint.sh`'s tools (shellc
 
 ## Signed commits
 
-`dot ssh` ([`scripts/ssh-setup.sh`](../scripts/ssh-setup.sh)) sets up this computer's SSH key, so your commits show **Verified** on GitHub:
+`dot ssh` ([`crates/dot-core/src/ssh.rs`](../crates/dot-core/src/ssh.rs)) sets up this computer's SSH key, so your commits show **Verified** on GitHub:
 
 1. Creates `~/.ssh/id_ed25519` if there's none. Choose a passphrase; GNOME remembers it after login.
 2. Writes `~/.config/git/signing.gitconfig`, so git signs every commit and tag with it.

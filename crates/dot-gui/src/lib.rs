@@ -261,13 +261,14 @@ impl Ui {
         self.toasts.add_toast(adw::Toast::new(&text));
     }
 
-    /// Runs `dot <name> <args>` (the bash dot) in a terminal page: for the commands that
-    /// are still bash scripts, with their own questions and progress.
+    /// Runs `dot <name> <args>` in a terminal page: for the commands that ask in a terminal
+    /// (dot ssh: ssh-keygen's passphrase, gh's sign-in), or are still bash scripts, with
+    /// their own questions and progress. It's this app, run again in the terminal.
     fn start_terminal(self: &Rc<Self>, name: &'static str, args: Vec<String>) {
         if self.running.get() {
             return;
         }
-        let dot = self.paths.dotfiles.join("dot");
+        let dot = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
         let title = commands::find(name)
             .map(|c| c.label)
             .filter(|l| !l.is_empty())
@@ -329,6 +330,7 @@ impl Ui {
         ));
         let dir = self.paths.dotfiles.to_string_lossy().into_owned();
         let dot = dot.to_string_lossy().into_owned();
+        let env = format!("DOTFILES={dir}");
         terminal.spawn_async(
             vte4::PtyFlags::DEFAULT,
             Some(&dir),
@@ -337,7 +339,7 @@ impl Ui {
                 &args.iter().map(String::as_str).collect::<Vec<_>>(),
             ]
             .concat(),
-            &[],
+            &[env.as_str()],
             glib::SpawnFlags::DEFAULT,
             || {},
             -1,

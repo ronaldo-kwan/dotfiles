@@ -468,7 +468,7 @@ pub fn repo_state(dir: &Path) -> String {
 
 /// The GitHub CLI's sign-in: Some(true) if it can add SSH keys, Some(false) if not, None if
 /// gh isn't signed in.
-fn gh_state() -> Option<bool> {
+pub fn gh_can_add_keys() -> Option<bool> {
     if !have("gh") || !works("gh", &["auth", "status"]) {
         return None;
     }
@@ -1293,7 +1293,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         let repos = repos.clone();
         std::thread::spawn(move || repo::fetch(&repos, 10))
     };
-    let gh = std::thread::spawn(gh_state);
+    let gh = std::thread::spawn(gh_can_add_keys);
     let (title, what) = if o.mode == Mode::Fix {
         (
             "Health check and fix",
@@ -1672,7 +1672,10 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             "Run dot ssh?",
             true,
             |x| x.why(Fix::Ssh),
-            |x| x.run_command(Command::new(paths.dotfiles.join("scripts/ssh-setup.sh"))),
+            |x| match crate::ssh::run(paths, &ui::Nested::new(x.f.ui)) {
+                0 => Ok(()),
+                _ => Err("some of dot ssh didn't work".into()),
+            },
         );
     }
     if f.has(Fix::AddApt) {

@@ -1,0 +1,309 @@
+//! dot ssh: an SSH key for this computer, and signed commits ("Verified" on GitHub).
+//!
+//! 1. Creates ~/.ssh/id_ed25519 if there's none (one key per computer; the key never leaves
+//!    it and never goes into a repo).
+//! 2. Turns on commit signing with it (~/.config/git/signing.gitconfig, which ~/.gitconfig
+//!    includes; without a key there's no such file and nothing changes). dot install runs
+//!    only this part ([`signing_config`]): it never creates keys.
+//! 3. Adds the key to your GitHub account twice: to sign in (git over SSH, gh) and to show
+//!    your commits as Verified. That needs one approval in the browser.
+//!
+//! Safe to run again: finished parts are skipped. (scripts/ssh-setup.sh did this before the
+//! dot app.) It asks in a terminal (ssh-keygen's passphrase, gh's sign-in code), so the
+//! window runs it in a terminal page.
+
+use crate::check::{GH_KEY_SCOPES, gh_can_add_keys};
+use crate::choices::Choices;
+use crate::install::run_steps;
+use crate::paths::Paths;
+use crate::step::{Ctx, have};
+use crate::ui::{Answer, Event, Outcome, Question, Ui};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn key(home: &Path) -> PathBuf {
+    home.join(".ssh/id_ed25519")
+}
+
+fn public_key(home: &Path) -> PathBuf {
+    home.join(".ssh/id_ed25519.pub")
+}
+
+fn output(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+}
+
+fn works(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+        .or_else(|| output("hostname", &[]))
+        .unwrap_or_else(|| "this computer".into())
+}
+
+fn email() -> String {
+    output("git", &["config", "user.email"]).unwrap_or_default()
+}
+
+// --- 1. Key -------------------------------------------------------------------------------
+
+fn make_key(ctx: &Ctx) -> Outcome {
+    let key = key(&ctx.paths.home);
+    if key.is_file() {
+        ctx.line(format!("already there: {}", ctx.tilde(&key)));
+        return Outcome::Done;
+    }
+    let yes = ctx.ui.ask(Question::YesNo {
+        text: "Create an SSH key for this computer?".into(),
+        default: true,
+    }) == Answer::Yes;
+    if !yes {
+        return Outcome::Skipped("you chose not to".into());
+    }
+    ctx.note("choose a passphrase (recommended); GNOME remembers it after you log in");
+    let dir = key.parent().expect("~/.ssh");
+    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    }) {
+        return Outcome::Failed(format!("{}: {e}", ctx.tilde(dir)));
+    }
+    let mut c = Command::new("ssh-keygen");
+    c.args([
+        "-t",
+        "ed25519",
+        "-C",
+        &format!("{} ({})", email(), hostname()),
+        "-f",
+    ])
+    .arg(&key);
+    if ctx.run(c) {
+        Outcome::Done
+    } else {
+        Outcome::Failed("ssh-keygen didn't make the key".into())
+    }
+}
+
+// --- 2. Signing -----------------------------------------------------------------------------
+
+/// The settings that sign commits and tags with this key, and the list of keys git trusts
+/// (yours, by your email).
+pub fn signing_files(home: &Path, email: &str, public: &str) -> (String, String) {
+    let signers = home.join(".config/git/allowed_signers");
+    let fields: Vec<&str> = public.split_whitespace().take(2).collect();
+    let allowed = format!("{email} {}\n", fields.join(" "));
+    let config = format!(
+        "# Written by ~/dotfiles (dot ssh / dot install): sign commits and tags with this\n\
+         # computer's SSH key. Delete this file to stop signing.\n\
+         [gpg]\n\tformat = ssh\n\
+         [gpg \"ssh\"]\n\tallowedSignersFile = {}\n\
+         [user]\n\tsigningkey = {}\n\
+         [commit]\n\tgpgsign = true\n\
+         [tag]\n\tgpgsign = true\n",
+        signers.display(),
+        public_key(home).display()
+    );
+    (allowed, config)
+}
+
+/// Turns on signing with this computer's key (dot install runs only this). Skipped without
+/// a key, or without your email (GitHub matches a signature to you by it).
+pub fn signing_config(ctx: &Ctx) -> Outcome {
+    let home = &ctx.paths.home;
+    let Ok(public) = std::fs::read_to_string(public_key(home)) else {
+        return Outcome::Skipped("no SSH key yet (run: dot ssh)".into());
+    };
+    let email = email();
+    if email.is_empty() {
+        return Outcome::Skipped(
+            "git doesn't know your email yet (dot install asks for it)".into(),
+        );
+    }
+    if ctx.dry_run {
+        ctx.line("would sign commits and tags with this computer's SSH key");
+        return Outcome::Done;
+    }
+    let (allowed, config) = signing_files(home, &email, &public);
+    let git = home.join(".config/git");
+    let written = std::fs::create_dir_all(&git)
+        .and_then(|()| std::fs::write(git.join("allowed_signers"), allowed))
+        .and_then(|()| std::fs::write(git.join("signing.gitconfig"), config));
+    match written {
+        Ok(()) => {
+            ctx.line(format!(
+                "commits and tags are now signed with {}",
+                ctx.tilde(&public_key(home))
+            ));
+            Outcome::Done
+        }
+        Err(e) => Outcome::Failed(format!("{}: {e}", ctx.tilde(&git))),
+    }
+}
+
+// --- 3. GitHub ------------------------------------------------------------------------------
+
+/// Is this key on GitHub already, as this type (keys: signing in; ssh_signing_keys)?
+fn on_github(public: &str, kind: &str) -> bool {
+    let key = public.split_whitespace().nth(1).unwrap_or_default();
+    !key.is_empty()
+        && output(
+            "gh",
+            &[
+                "api",
+                &format!("user/{kind}"),
+                "--paginate",
+                "--jq",
+                ".[].key",
+            ],
+        )
+        .is_some_and(|keys| keys.contains(key))
+}
+
+fn add_to_github(ctx: &Ctx) -> Outcome {
+    let home = &ctx.paths.home;
+    let Ok(public) = std::fs::read_to_string(public_key(home)) else {
+        return Outcome::Skipped("no SSH key yet".into());
+    };
+    if !have("gh") || !works("gh", &["auth", "status"]) {
+        return Outcome::Skipped(
+            "gh isn't signed in (run: gh auth login, then dot ssh again)".into(),
+        );
+    }
+    // Adding keys needs two extra permissions for gh; ask GitHub for them once.
+    if !works("gh", &["api", "user/keys"]) || !works("gh", &["api", "user/ssh_signing_keys"]) {
+        ctx.note("gh needs permission to add keys: approve it in the browser that opens");
+        let mut c = Command::new("gh");
+        c.args(["auth", "refresh", "-h", "github.com", "-s", GH_KEY_SCOPES]);
+        if !ctx.run(c) {
+            return Outcome::Failed("gh didn't get the permission to add keys".into());
+        }
+    }
+    let month = output("date", &["+%Y-%m"]).unwrap_or_default();
+    let title = format!("{} ({month})", hostname());
+    let mut failed = false;
+    for (kind, kind_arg, what) in [
+        ("keys", "authentication", "signing in"),
+        ("ssh_signing_keys", "signing", "Verified commits"),
+    ] {
+        if on_github(&public, kind) {
+            ctx.line(format!("already on GitHub for {what}"));
+            continue;
+        }
+        let mut c = Command::new("gh");
+        c.args(["ssh-key", "add"])
+            .arg(public_key(home))
+            .args(["--type", kind_arg, "--title", &title]);
+        failed |= !ctx.run(c);
+    }
+    // Done: take that permission away again, so a leaked gh sign-in can't be used to add
+    // someone else's key to your account.
+    if gh_can_add_keys() == Some(true) {
+        ctx.note("removing gh's permission to add keys again: approve once more in the browser");
+        let mut c = Command::new("gh");
+        c.args([
+            "auth",
+            "refresh",
+            "-h",
+            "github.com",
+            "--remove-scopes",
+            GH_KEY_SCOPES,
+        ]);
+        failed |= !ctx.run(c);
+    }
+    if failed {
+        Outcome::Failed("gh couldn't add the key, or take its permission away again".into())
+    } else {
+        Outcome::Done
+    }
+}
+
+/// Runs dot ssh. The exit code: 0 worked (or there was nothing to do), 1 a step failed.
+pub fn run(paths: &Paths, ui: &dyn Ui) -> u8 {
+    ui.event(Event::Header {
+        title: "SSH key and signed commits".into(),
+        lines: vec![
+            "Creates an SSH key for this computer if there's none, signs your commits".into(),
+            "with it, and adds it to GitHub (one approval in the browser).".into(),
+        ],
+    });
+    let choices = Choices::load(&paths.choices_file());
+    let ctx = Ctx {
+        paths,
+        choices: &choices,
+        ui,
+        dry_run: false,
+    };
+    let code = run_steps(
+        &ctx,
+        &[
+            ("SSH key for this computer", make_key),
+            ("Sign commits with it", signing_config),
+            ("Add it to GitHub", add_to_github),
+        ],
+    );
+    if code == 0 {
+        ui.event(Event::Text(
+            "\nCheck: your next commit shows \"Verified\" on GitHub; locally: git log --show-signature -1"
+                .into(),
+        ));
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_with_this_computers_key() {
+        let home = Path::new("/home/me");
+        let (allowed, config) = signing_files(
+            home,
+            "me@example.org",
+            "ssh-ed25519 AAAAC3Nza me@example.org (laptop)\n",
+        );
+        assert_eq!(allowed, "me@example.org ssh-ed25519 AAAAC3Nza\n");
+        assert!(config.contains("[gpg]\n\tformat = ssh\n"));
+        assert!(config.contains("allowedSignersFile = /home/me/.config/git/allowed_signers\n"));
+        assert!(config.contains("signingkey = /home/me/.ssh/id_ed25519.pub\n"));
+        assert!(config.contains("[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n"));
+    }
+
+    #[test]
+    fn no_key_no_signing() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = crate::ui::Recorder::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &Choices::default(),
+            ui: &ui,
+            dry_run: false,
+        };
+        assert!(matches!(signing_config(&ctx), Outcome::Skipped(_)));
+        assert!(!t.path().join(".config/git/signing.gitconfig").exists());
+    }
+}

@@ -138,7 +138,7 @@ the firewall. Safe to run again.
         group: "setup",
         label: "SSH and signing",
         what: "SSH key for this computer, and signed (Verified) commits",
-        help: "Runs scripts/ssh-setup.sh: an SSH key for this computer on GitHub, and signed commits (one approval in the browser).",
+        help: "An SSH key for this computer on GitHub, and signed commits (one approval in the browser).",
         completes: &[],
     },
     Command {

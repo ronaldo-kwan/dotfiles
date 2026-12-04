@@ -84,7 +84,7 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 |---|---|
 | `dot` | The bash `dot` command (`push`, `pull`, `check`, ...): a menu on its own, or `dot help`. The [Rust app](maintenance.md#the-rust-app) runs it for the commands not yet in Rust, and computers without the app use it directly. `.bashrc` adds `dot cd` and <kbd>Tab</kbd> completion |
 | `crates/dot-core/src/check.rs` | The health check (`dot check`), and its fixes; `--notify` is the weekly reminder |
-| `scripts/ssh-setup.sh` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
+| `crates/dot-core/src/ssh.rs` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
 | `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
 | `scripts/test-helpers.sh` | Quick checks of the helpers in `lib.sh`, the bash `dot`, `bootstrap.sh` and the app table in `apps-list.sh`, in five groups at once (about 2 seconds); GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |

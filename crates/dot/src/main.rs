@@ -180,6 +180,15 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
         "upgrade" => upgrade(rest, s),
         "fresh" => fresh(rest, s),
         "check" => check(rest, s),
+        "ssh" => {
+            if let Some(a) = rest.first() {
+                return usage_error(s, &format!("dot ssh: unknown option {a}"), Some("ssh"));
+            }
+            let Some(paths) = paths_or_say(s) else {
+                return ExitCode::FAILURE;
+            };
+            ExitCode::from(dot_core::ssh::run(&paths, &term::Terminal::new(false)))
+        }
         // Everything else is still the bash dot's (it starts bin/*.sh).
         name => run_bash(name, rest),
     }
