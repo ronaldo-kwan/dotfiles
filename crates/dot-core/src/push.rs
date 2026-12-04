@@ -125,17 +125,18 @@ fn ready(paths: &Paths, dir: &Path, ui: &dyn Ui) -> bool {
     true
 }
 
-/// Refreshes the snapshots in setup/ (scripts/snapshot.sh). If one couldn't be, it says so
+/// Refreshes the snapshots in setup/ (crate::snapshot). If one couldn't be, it says so
 /// and carries on: that snapshot is left as it was.
 fn snapshot(paths: &Paths, ui: &dyn Ui) {
     ui.event(Event::Begin {
         id: "snapshot".into(),
         label: "Refresh the snapshots".into(),
     });
-    let mut c = Command::new("bash");
-    c.arg(paths.dotfiles.join("scripts/snapshot.sh"));
-    let ok = ui::run(ui, c).is_ok_and(|s| s.success());
-    if ok {
+    let written = crate::snapshot::write(paths, &paths.setup());
+    if let Err(why) = &written {
+        ui.event(Event::Line(why.clone()));
+    }
+    if written.is_ok() {
         ui.event(Event::End {
             id: "snapshot".into(),
             outcome: Outcome::Done,

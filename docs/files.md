@@ -85,12 +85,11 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 | `dot` | The bash `dot` command (`push`, `pull`, `check`, ...): a menu on its own, or `dot help`. The [Rust app](maintenance.md#the-rust-app) runs it for the commands not yet in Rust, and computers without the app use it directly. `.bashrc` adds `dot cd` and <kbd>Tab</kbd> completion |
 | `bin/check.sh` | The health check (`dot check`); `--notify` is the weekly reminder |
 | `scripts/ssh-setup.sh` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
-| `scripts/snapshot.sh` | Writes the snapshots in `setup/` (used by `dot push`, and by `check.sh` into a temporary copy) |
-| `scripts/dump-desktop-settings.sh` | Writes `setup/desktop-settings.dconf` |
-| `scripts/save-app-settings.sh` | Writes `setup/apps/` |
+| `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
+| `scripts/snapshot.sh` | The bash copy of it (with `dump-desktop-settings.sh` and `save-app-settings.sh`), which `check.sh` writes into a temporary copy, until `dot check` moves into the app |
 | `scripts/test-helpers.sh` | Quick checks of the helpers in `lib.sh`, the bash `dot`, `bootstrap.sh` and the app table in `apps-list.sh`, in five groups at once (about 2 seconds); GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |
-| `scripts/brave-settings.py` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot check` and `dot install`) |
+| `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install` and `dot apps`; `dot check` uses the Python copy, `scripts/brave-settings.py`, until it moves) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint; GitHub's checks run it, and so do the checks before a push that changes scripts |
 | `scripts/test-desktop.sh` | Loads the saved desktop settings and resets them again, checking each one; only runs in GitHub's checks (it changes desktop settings) |
 | `scripts/test-vm.sh` | `dot vm`: tests the whole setup like a new computer, in a GNOME Boxes virtual machine: a fresh Ubuntu, the website's command, the restart, then `dot check`. Keeps apt's downloads on a cache disk between tests, so later ones take about 7 minutes ([how](maintenance.md#a-test-in-a-virtual-machine)) |

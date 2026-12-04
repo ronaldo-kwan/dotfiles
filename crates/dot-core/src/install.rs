@@ -848,8 +848,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
             }
         }
     }
-    // Brave Origin's own settings (scripts/brave-settings.py: an allowlist, merged into its
-    // profile). Brave rewrites its settings file while open and on closing, so only when closed.
+    // Brave Origin's own settings (crate::brave: an allowlist, merged into its profile). Brave rewrites its settings file while open and on closing, so only when closed.
     let prefs = home.join(".config/BraveSoftware/Brave-Origin/Default/Preferences");
     let local_state = home.join(".config/BraveSoftware/Brave-Origin/Local State");
     if saved.join("brave-settings.json").is_file() && ctx.choices.chosen("app:brave-origin") {
@@ -869,19 +868,22 @@ fn app_settings(ctx: &Ctx) -> Outcome {
                     let _ = std::fs::copy(f, &orig);
                 }
             }
-            let mut c = Command::new("python3");
-            c.arg("-I")
-                .arg(ctx.paths.dotfiles.join("scripts/brave-settings.py"))
-                .arg("restore")
-                .arg(saved.join("brave-settings.json"))
-                .arg(&prefs)
-                .arg(ctx.paths.setup().join("wallpaper"));
-            if ctx.run(c) {
-                ctx.did("Brave Origin's settings put back (from its next start)");
-            } else {
-                problems
+            let wallpapers = ctx.paths.setup().join("wallpaper");
+            match crate::brave::restore(
+                &saved.join("brave-settings.json"),
+                &prefs,
+                Some(&wallpapers),
+                home,
+            ) {
+                Ok(said) => {
+                    if let Some(said) = said {
+                        ctx.line(said);
+                    }
+                    ctx.did("Brave Origin's settings put back (from its next start)");
+                }
+                Err(e) => problems
                     .borrow_mut()
-                    .push("Brave Origin's settings couldn't be put back".into());
+                    .push(format!("Brave Origin's settings couldn't be put back: {e}")),
             }
         }
     }

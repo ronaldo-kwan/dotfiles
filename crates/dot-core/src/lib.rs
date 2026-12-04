@@ -4,6 +4,7 @@
 
 pub mod added;
 pub mod apps;
+pub mod brave;
 pub mod choices;
 pub mod commands;
 pub mod fonts;
@@ -14,8 +15,10 @@ pub mod links;
 pub mod paths;
 pub mod pull;
 pub mod push;
+pub mod pyjson;
 pub mod repo;
 pub mod root;
+pub mod snapshot;
 pub mod step;
 pub mod style;
 pub mod ui;

@@ -42,6 +42,25 @@ fn main() -> ExitCode {
         // Not in the help: for the build (site/commands.json, the .deb's tab completion).
         "commands" => commands_out(rest),
         "helper-ping" => helper_ping(rest),
+        // Brave Origin's own settings, as scripts/brave-settings.py took them (for dot
+        // check's bash and the tests that compare the two).
+        "brave-settings" => brave_settings(rest),
+        // The snapshots, into setup/ or another folder (for dot check's bash and the tests).
+        "snapshot" => {
+            let Some(paths) = paths_or_say(&s) else {
+                return ExitCode::FAILURE;
+            };
+            let dir = rest
+                .first()
+                .map_or_else(|| paths.setup(), std::path::PathBuf::from);
+            match dot_core::snapshot::write(&paths, &dir) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("snapshot: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         // The system check alone (tests compare it with lib.sh's and bootstrap.sh's).
         "check-system" => {
             let file = rest.first().map_or("/etc/os-release", String::as_str);
@@ -67,6 +86,54 @@ fn main() -> ExitCode {
             }
             None => unknown(cmd, &s),
         },
+    }
+}
+
+/// `dot brave-settings save <Preferences> [<saved.json>] | restore <saved.json> <Preferences>
+/// [<images folder>] | missing <saved.json> <Preferences> | policy <saved.json>`: what
+/// scripts/brave-settings.py did (dot_core::brave), for scripts that still need it.
+fn brave_settings(rest: &[String]) -> ExitCode {
+    use dot_core::brave;
+    use std::path::Path;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let a: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let result = match a.as_slice() {
+        ["save", prefs, previous @ ..] if previous.len() <= 1 => {
+            brave::save(Path::new(prefs), previous.first().map(Path::new), &home)
+                .map(|text| print!("{text}"))
+        }
+        ["restore", saved, prefs, images @ ..] if images.len() <= 1 => brave::restore(
+            Path::new(saved),
+            Path::new(prefs),
+            images.first().map(Path::new),
+            &home,
+        )
+        .map(|said| {
+            if let Some(said) = said {
+                eprintln!("brave-settings: {said}");
+            }
+        }),
+        ["missing", saved, prefs] => brave::missing(Path::new(saved), Path::new(prefs)).map(|m| {
+            for (id, name) in m {
+                println!("{id} {name}");
+            }
+        }),
+        ["policy", saved] => {
+            brave::policy(Path::new(saved)).map(|p| print!("{}", p.unwrap_or_default()))
+        }
+        _ => {
+            eprintln!(
+                "usage: dot brave-settings save <Preferences> [<saved.json>] | restore <saved.json> <Preferences> [<images folder>] | missing <saved.json> <Preferences> | policy <saved.json>"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("brave-settings: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

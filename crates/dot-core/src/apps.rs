@@ -293,22 +293,19 @@ impl<'a> Apps<'a> {
     }
 
     /// The recommended policies for the saved search engine and startup choice (empty: none
-    /// saved), from scripts/brave-settings.py.
+    /// saved), from crate::brave.
     fn brave_recommended(&self) -> String {
         let saved = self.setup().join("apps/brave-settings.json");
         if !saved.is_file() {
             return String::new();
         }
-        let mut c = Command::new("python3");
-        c.arg("-I")
-            .arg(self.ctx.paths.dotfiles.join("scripts/brave-settings.py"))
-            .arg("policy")
-            .arg(saved);
-        self.ctx
-            .output_of(c)
-            .unwrap_or_default()
-            .trim_end_matches('\n')
-            .to_owned()
+        match crate::brave::policy(&saved) {
+            Ok(p) => p.unwrap_or_default().trim_end_matches('\n').to_owned(),
+            Err(e) => {
+                self.ctx.warn(e);
+                String::new()
+            }
+        }
     }
 
     fn check_brave_origin(&self) -> (Status, Vec<String>) {

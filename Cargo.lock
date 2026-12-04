@@ -202,6 +202,7 @@ dependencies = [
  "dot-core",
  "dot-gui",
  "dot-privileged",
+ "serde_json",
  "tempfile",
 ]
 
