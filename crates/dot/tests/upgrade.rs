@@ -3,8 +3,15 @@
 //! were. (Checked against post-upgrade.sh, which did the same, until it went.)
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The repo this test runs in, for DOTFILES (dot looks for it in ~/code/github/dotfiles
+/// otherwise, which GitHub's container doesn't have). CARGO_MANIFEST_DIR as the test runs,
+/// not env!: a test binary cargo reuses for another copy of the repo would look in that copy.
+fn repo() -> PathBuf {
+    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it")).join("../..")
+}
 
 /// Update sources as an upgrade to a new Ubuntu release leaves them.
 fn upgraded_sources(dir: &Path) {
@@ -58,6 +65,7 @@ fn switches_the_apps_sources_back_on() {
     let before = files(t.path());
     let rust = Command::new(env!("CARGO_BIN_EXE_dot"))
         .args(["upgrade", "--sources-only"])
+        .env("DOTFILES", repo())
         .env("SOURCES_DIR", t.path())
         .env("CODENAME", "resolute")
         .env("NO_COLOR", "1")
@@ -95,6 +103,7 @@ fn a_dry_run_changes_no_sources() {
     let before = files(t.path());
     let out = Command::new(env!("CARGO_BIN_EXE_dot"))
         .args(["upgrade", "--sources-only", "--dry-run"])
+        .env("DOTFILES", repo())
         .env("SOURCES_DIR", t.path())
         .env("CODENAME", "resolute")
         .output()

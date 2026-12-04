@@ -125,6 +125,7 @@ fn table(text: &str) -> Vec<(String, &'static str)> {
 fn a_dry_run_fails_no_step() {
     let out = Command::new(env!("CARGO_BIN_EXE_dot"))
         .args(["fresh", "--yes"])
+        .env("DOTFILES", repo())
         .env("DRY_RUN", "1")
         .env("DOTFILES_ANY_SYSTEM", "1")
         .env("NO_COLOR", "1")
