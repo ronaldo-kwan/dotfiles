@@ -5,7 +5,7 @@
 //! keeps its answers).
 //!
 //! The words: terminal desktop notes safety updates firewall nvidia firmware claude-md
-//! nosnapfirefox, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>.
+//! nosnapfirefox dev, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>.
 
 use std::path::Path;
 

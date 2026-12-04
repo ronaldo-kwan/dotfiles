@@ -31,9 +31,10 @@ GROUPS = [
     ("safety", "Safety checks", "A secret check before every git commit, signed commits (dot ssh), and a weekly reminder to save your settings"),
     ("notes", "Obsidian notes", "Clones your private GitHub repo called obsidian-vault (skipped if you don't have one)"),
     ("nosnapfirefox", "Firefox from Flathub instead of Snap", "Removes Ubuntu's Snap Firefox, only when the Flathub Firefox is installed"),
+    ("dev", "Development tools", "Rust and GTK 4's development files, to build and test the dot app itself (setup/dev-packages.txt); for a computer you change the app on"),
     ("claude-md", "Claude Code instructions", "The repo owner's personal instructions for Claude Code (~/.claude/CLAUDE.md); you probably don't want these"),
 ]
-GROUP_DEFAULT_OFF = {"claude-md"}
+GROUP_DEFAULT_OFF = {"claude-md", "dev"}
 
 # A description for each single app dot apps sets up (site/apps.json: its entries with an app:
 # choice; the others belong to a group or the Ubuntu apps list).

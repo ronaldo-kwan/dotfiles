@@ -158,6 +158,7 @@ fn unsaved_apt_packages(paths: &Paths) -> Vec<String> {
         .map(|s| (*s).to_owned())
         .collect();
     known.push("dotfiles".into()); // the dot app itself, which bootstrap.sh installs
+    known.extend(apps::dev_packages(&paths.setup())); // the "dev" choice's tools
     let saved = std::fs::read_to_string(paths.setup().join("apt-packages.txt")).unwrap_or_default();
     for l in saved.lines() {
         let l = l.split('#').next().unwrap_or_default();

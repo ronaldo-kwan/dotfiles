@@ -22,4 +22,4 @@ dynamic-workspaces=false
 
 [shell]
 enabled-extensions=['ubuntu-appindicators@ubuntu.com', 'caffeine@patapon.info', 'tiling-assistant@ubuntu.com', 'clipboard-indicator@tudmotu.com', 'snapd-search-provider@canonical.com', 'AlphabeticalAppGrid@stuarthayhurst', 'blur-my-shell@aunetx']
-disabled-extensions=['ding@rastersoft.com', 'ubuntu-dock@ubuntu.com', 'web-search-provider@ubuntu.com']
+disabled-extensions=['ubuntu-dock@ubuntu.com', 'web-search-provider@ubuntu.com', 'ding@rastersoft.com']

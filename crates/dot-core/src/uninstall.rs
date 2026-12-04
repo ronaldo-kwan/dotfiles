@@ -465,6 +465,20 @@ pub fn app_items(paths: &Paths) -> Vec<(String, Part)> {
             },
         ));
     }
+    // The tools to build the dot app (the "dev" choice)
+    let dev: Vec<String> = apps::dev_packages(&paths.setup())
+        .into_iter()
+        .filter(|p| apps::installed(p) && added(&format!("pkg:{p}")))
+        .collect();
+    if !dev.is_empty() {
+        out.push((
+            format!("Development tools: {}", dev.join(" ")),
+            Part::Apt {
+                packages: dev,
+                files: vec![],
+            },
+        ));
+    }
     // Terminal tools, except the general ones other things use
     let tools: Vec<String> = TOOLS
         .iter()

@@ -49,6 +49,7 @@ If a maker changes its download link, update the script; the table shows the man
 | ONLYOFFICE | ONLYOFFICE's update source (key from download.onlyoffice.com/GPG-KEY-ONLYOFFICE) | `onlyoffice-desktopeditors` |
 | Steam | Ubuntu's own package; needs 32-bit support: `sudo dpkg --add-architecture i386` | `steam-installer` |
 | Ubuntu apps | `sudo apt install` the packages in [`setup/apt-packages.txt`](../setup/apt-packages.txt) | see the file |
+| Development tools (the **dev** choice: off on the website, on with no choices) | `sudo apt install` the packages in [`setup/dev-packages.txt`](../setup/dev-packages.txt): Rust and GTK 4's development files, to build the dot app itself | see the file |
 
 ## Brave Origin's settings
 

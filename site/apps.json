@@ -44,6 +44,10 @@
     "name": "Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more: setup/apt-packages.txt)"
   },
   {
+    "choice": "dev",
+    "name": "Development tools for the dot app (Rust, GTK 4: setup/dev-packages.txt)"
+  },
+  {
     "choice": "nvidia",
     "name": "NVIDIA graphics driver"
   },

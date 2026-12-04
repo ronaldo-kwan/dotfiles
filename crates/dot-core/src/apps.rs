@@ -158,6 +158,11 @@ pub const APP_PARTS: &[(&str, &[&str], &[&str])] = &[
 /// them (its first line marks it as the dotfiles'), and the blurred background.
 pub const LOGIN_FILES: (&str, &str, &str) = (GDM_SETTINGS, GDM_PROFILE, LOGIN_BG);
 
+/// The tools to build the dot app, from setup/dev-packages.txt (the "dev" choice).
+pub fn dev_packages(setup: &Path) -> Vec<String> {
+    list_of(&std::fs::read_to_string(setup.join("dev-packages.txt")).unwrap_or_default())
+}
+
 /// Every package dot apps installs itself (not from setup/apt-packages.txt), some as
 /// patterns: the apps', the NVIDIA driver's and the firewall's.
 pub fn own_packages() -> Vec<&'static str> {
@@ -245,6 +250,12 @@ pub fn entries() -> Vec<Entry> {
             "Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more: setup/apt-packages.txt)",
             Check::By(|a| Apps::check_ubuntu_apps(a)),
             Apps::install_ubuntu_apps
+        ),
+        entry!(
+            "dev",
+            "Development tools for the dot app (Rust, GTK 4: setup/dev-packages.txt)",
+            Check::By(|a| Apps::check_dev_tools(a)),
+            Apps::install_dev_tools
         ),
         entry!(
             "nvidia",
@@ -380,6 +391,17 @@ impl<'a> Apps<'a> {
             &std::fs::read_to_string(self.setup().join("apt-packages.txt")).unwrap_or_default(),
         );
         self.ctx.choices.chosen_from(&list, "pkg:")
+    }
+
+    fn dev_tools(&self) -> Vec<String> {
+        dev_packages(&self.setup())
+    }
+
+    fn check_dev_tools(&self) -> (Status, Vec<String>) {
+        (
+            done_if(self.dev_tools().iter().all(|p| installed(p))),
+            vec![],
+        )
     }
 
     fn check_ubuntu_apps(&self) -> (Status, Vec<String>) {
@@ -940,6 +962,28 @@ impl<'a> Apps<'a> {
         }
         self.install_later(&names);
         for p in &names {
+            added::mark(self.ctx, &format!("pkg:{p}")); // for dot uninstall
+        }
+        Ok(())
+    }
+
+    /// The tools to build the dot app (setup/dev-packages.txt), with the other apps' packages.
+    fn install_dev_tools(&self) -> Result<(), String> {
+        let wanted = self.dev_tools();
+        let missing: Vec<&str> = wanted
+            .iter()
+            .filter(|p| !installed(p))
+            .map(String::as_str)
+            .collect();
+        if missing.is_empty() {
+            if self.ctx.dry_run {
+                self.line(format!("would install (if missing): {}", wanted.join(" ")));
+            }
+            return Ok(());
+        }
+        self.line(format!("installing: {}", missing.join(" ")));
+        self.install_later(&missing);
+        for p in &missing {
             added::mark(self.ctx, &format!("pkg:{p}")); // for dot uninstall
         }
         Ok(())

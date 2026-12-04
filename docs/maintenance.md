@@ -376,7 +376,7 @@ The `dot()` function in `.bashrc` runs the app (`/usr/bin/dotfiles`: Graphviz ha
 | [`crates/dot`](../crates/dot) | The `dot` command: the terminal commands, and `dot --gui` for the window |
 | [`packaging/`](../packaging) | The polkit policy, the app launcher and the icon, which the .deb installs |
 
-It's built with Ubuntu 26.04's own Rust, like the GitHub checks:
+It's built with Ubuntu 26.04's own Rust, like the GitHub checks. `dot apps` installs what it needs when **dev** is chosen ([`setup/dev-packages.txt`](../setup/dev-packages.txt); on the website it's off by default), or by hand:
 
 ```bash
 sudo apt install cargo rustc rustfmt rust-clippy libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev

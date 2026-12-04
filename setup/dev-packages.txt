@@ -1,0 +1,12 @@
+# Tools to build and test the dot app itself (crates/: scripts/dev-install.sh,
+# scripts/test-rust.sh), for a computer you change it on: Ubuntu 26.04's own Rust, and
+# GTK 4's, libadwaita's and VTE's development files. dot apps installs them when "dev" is
+# chosen (on the website it's off by default). Edit by hand.
+cargo
+rustc
+rustfmt
+rust-clippy
+pkg-config
+libgtk-4-dev
+libadwaita-1-dev
+libvte-2.91-gtk4-dev
