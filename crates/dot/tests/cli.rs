@@ -1,18 +1,26 @@
 //! The built dot command, run the way a terminal runs it, against a stand-in dotfiles folder
-//! whose bash dot only says what it was asked to run.
+//! whose scripts only say what they were asked to run.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// A home folder with a stand-in dotfiles folder: its dot prints its arguments.
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A home folder with a stand-in dotfiles folder: its dot, and its VM test that prints its
+/// arguments.
 fn home() -> (tempfile::TempDir, PathBuf) {
     let t = tempfile::tempdir().unwrap();
     let dotfiles = t.path().join("code/github/dotfiles");
-    std::fs::create_dir_all(&dotfiles).unwrap();
-    let dot = dotfiles.join("dot");
-    std::fs::write(&dot, "#!/bin/sh\necho \"bash dot: $*\"\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script(&dotfiles.join("dot"), "echo \"bash dot: $*\"");
+    script(
+        &dotfiles.join("scripts/test-vm.sh"),
+        "echo \"test-vm: $* in $DOTFILES\"",
+    );
     (t, dotfiles)
 }
 
@@ -59,11 +67,36 @@ fn without_a_screen_or_arguments_it_shows_the_help() {
 }
 
 #[test]
-fn commands_go_to_the_bash_dot_with_their_arguments() {
-    let (t, _) = home();
+fn vm_runs_the_scripts_test_with_its_arguments() {
+    let (t, dotfiles) = home();
     let out = dot_in(t.path(), &["vm", "--no-cache", "two words"]);
-    assert_eq!(stdout(&out), "bash dot: vm --no-cache two words\n");
-    assert_eq!(stdout(&dot_in(t.path(), &["edit"])), "bash dot: edit\n");
+    assert_eq!(
+        stdout(&out),
+        format!("test-vm: --no-cache two words in {}\n", dotfiles.display())
+    );
+}
+
+#[test]
+fn edit_opens_the_dotfiles_in_vs_code() {
+    // A stand-in code, first on PATH: the real VS Code never opens.
+    let (t, dotfiles) = home();
+    let bin = t.path().join("bin");
+    script(&bin.join("code"), "echo \"code: $*\"");
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+        .arg("edit")
+        .env("HOME", t.path())
+        .env("PATH", path)
+        .env_remove("DOTFILES")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), format!("code: {}\n", dotfiles.display()));
 }
 
 #[test]

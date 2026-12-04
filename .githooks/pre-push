@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks before each push to GitHub, so a mistake shows up here rather than in GitHub's
-# checks after it's public: the quick tests (scripts/test-helpers.sh), and when the push
+# checks after it's public: the quick tests (scripts/test-scripts.sh), and when the push
 # changes anything lint.sh looks at, scripts/lint.sh too (shellcheck and the rest), side
 # by side: about 7 seconds (2 for settings or docs). When the push changes the Rust app
 # (crates/, Cargo.*), also its tests (scripts/test-rust.sh), and lint.sh's rustfmt and
@@ -36,7 +36,7 @@ needs_rust() {
   done
   return 1
 }
-[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (scripts/test-helpers.sh): only the function
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (scripts/test-scripts.sh): only the function
 
 DOTFILES="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$DOTFILES" ]] || exit 0
@@ -67,7 +67,7 @@ while read -r _ local_id _ remote_id; do
     echo "Checking what you're pushing (${local_id:0:7}):"
     # Both at once (lint.sh spreads shellcheck over the cores too); each one's output goes to
     # a file beside the copy, shown only if it fails.
-    checks=(scripts/test-helpers.sh)
+    checks=(scripts/test-scripts.sh)
     if (( lint )); then checks=(scripts/lint.sh "${checks[@]}")
     else echo "  – scripts/lint.sh: nothing it checks has changed"; fi
     (( rust )) && checks+=(scripts/test-rust.sh)

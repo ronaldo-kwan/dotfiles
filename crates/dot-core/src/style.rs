@@ -1,4 +1,4 @@
-//! Colours in a terminal, the same as bin/lib.sh's: Catppuccin Mocha where the terminal
+//! Colours in a terminal: Catppuccin Mocha where the terminal
 //! has true colour, the 8 basic colours otherwise, and none in pipes, logs, with NO_COLOR or
 //! TERM=dumb.
 

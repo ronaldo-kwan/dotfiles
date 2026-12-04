@@ -21,7 +21,7 @@ if (( ${#missing[@]} )); then
   exit 1
 fi
 
-bash_files=(bootstrap.sh bin/*.sh dot scripts/*.sh .githooks/pre-commit .githooks/pre-push home/bash/.bashrc
+bash_files=(bootstrap.sh dot scripts/*.sh .githooks/pre-commit .githooks/pre-push home/bash/.bashrc
             packaging/dot.bash-completion)
 sh_files=(system/etc/cron.*/*)
 rc=0
@@ -49,8 +49,8 @@ eslint() {
 }
 
 step "syntax (bash -n, sh -n)" syntax
-# One shellcheck per file, all at once (it uses one core, and the scripts that read lib.sh
-# each go through it again): about a third of the time of one shellcheck for them all.
+# One shellcheck per file, all at once (it uses one core): quicker than one shellcheck for
+# them all.
 shellcheck_all() {
   printf '%s\0' "${bash_files[@]}" "${sh_files[@]}" | xargs -0 -n 1 -P "$(nproc)" shellcheck -x -S style
 }

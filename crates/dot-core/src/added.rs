@@ -2,7 +2,7 @@
 //! installed or switched on that wasn't there before (flatpak:<ID>, extension:<uuid>, …),
 //! so uninstall removes only those. A computer set up before the record was kept gets
 //! "legacy": then nobody knows what was there before. The same as added_init and
-//! mark_added in lib.sh, the same file (ADDED_FILE, ~/.local/state/dotfiles/added).
+//! mark_added in lib.sh did, the same file (ADDED_FILE, ~/.local/state/dotfiles/added).
 
 use crate::step::Ctx;
 use std::path::PathBuf;

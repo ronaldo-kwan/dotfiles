@@ -4,5 +4,5 @@
 # call most of their functions by name from tables (run_steps "Title|function"), which
 # shellcheck can't
 # follow, so it reports nearly every function. A function that's really unused still shows
-# up in the tests (scripts/test-helpers.sh checks every check in APPS exists).
+# up in the tests.
 disable=SC2317,SC2329

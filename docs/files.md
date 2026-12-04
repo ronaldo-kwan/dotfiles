@@ -17,9 +17,8 @@ A map of every file and folder, and what each one is for.
 ```text
 dotfiles/
 ├── bootstrap.sh                      the one command for a new computer (stays here: its web address)
-├── dot                               the bash dot command (computers without the app)
+├── dot                               runs the dot app (or offers to install it)
 ├── crates/                           the dot app (Rust): setting up, saving, the window
-├── bin/lib.sh                        the bash dot's helpers (until it goes too)
 ├── home/                             config files, linked into ~ by dot install
 │   └── bash/ git/ starship/ ghostty/ …
 ├── setup/                            snapshots: apps, extensions, desktop settings
@@ -38,7 +37,7 @@ dotfiles/
 
 ## Linked config files
 
-The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/stow/). Each one is a "package" whose contents mirror your home folder, and the real files in `~` are links into this repo: `~/.bashrc` is a link to `home/bash/.bashrc`, for example.
+The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/stow/) packages (`dot install` links them the same way Stow would). Each one is a "package" whose contents mirror your home folder, and the real files in `~` are links into this repo: `~/.bashrc` is a link to `home/bash/.bashrc`, for example.
 
 | Package | Links to | What it is |
 |---|---|---|
@@ -67,23 +66,23 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 
 | File | What it is |
 |---|---|
-| `bootstrap.sh` | The one command for a fresh Ubuntu: installs git, gum and gh, downloads the repo, installs the dot app pinned in `dist/app.pin` and starts `dot fresh` |
+| `bootstrap.sh` | The one command for a fresh Ubuntu: installs git and gh, downloads the repo, installs the dot app pinned in `dist/app.pin` and starts `dot fresh` |
 | `crates/dot-core/src/fresh.rs` | `dot fresh`: sets up a freshly installed Ubuntu in one go: system and firmware update, tools (the Flatpak apps start installing in the background there), then the two below, and a restart that waits for any other software update to finish |
 | `crates/dot-core/src/install.rs` | `dot install`: configs, fonts, Flatpak apps, extensions, settings, the secret check and the reminder (no sudo) |
 | `crates/dot-core/src/apps.rs` | `dot apps`: apps from their makers' sources (each source added and checked, then all their packages installed in one go), the NVIDIA driver, Steam on the NVIDIA card, weekly updates, monthly clean-up, Snap Firefox removal (as root, through the app's root helper) |
 | `crates/dot-core/src/upgrade.rs` | `dot upgrade`: after upgrading Ubuntu to a new release, switches app update sources back on and puts everything back |
 | `crates/dot-core/src/uninstall.rs` | `dot uninstall`: undoes `dot install` for your user (links, desktop settings, extensions, fonts, reminder, secret check); `--apps` also removes the apps and system parts you pick, through the root helper |
-| `scripts/install-app.sh` | Installs the pinned dot app on a computer set up before it (the bash `dot` and `dot check` offer it) |
+| `scripts/install-app.sh` | Installs the pinned dot app on a computer set up before it (`dot` offers it there, and `dot check` when the app is older than the pin) |
 
 ### Everyday
 
 | File | What it is |
 |---|---|
-| `dot` | The bash `dot` command (`push`, `pull`, `check`, ...): a menu on its own, or `dot help`. The [Rust app](maintenance.md#the-rust-app) runs it for the commands not yet in Rust, and computers without the app use it directly. `.bashrc` adds `dot cd` and <kbd>Tab</kbd> completion |
+| `dot` | Runs the dot app (`/usr/bin/dotfiles`) with what you typed. `.bashrc`'s `dot()` runs the app directly and adds `dot cd`; this file is for a computer without the app yet: it offers to install the pinned release first |
 | `crates/dot-core/src/check.rs` | The health check (`dot check`), and its fixes; `--notify` is the weekly reminder |
 | `crates/dot-core/src/ssh.rs` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
 | `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
-| `scripts/test-helpers.sh` | Quick checks of the helpers in `lib.sh`, the bash `dot`, `bootstrap.sh` and the git hooks, in five groups at once (about 2 seconds); GitHub's checks and the checks before each push run it |
+| `scripts/test-scripts.sh` | Quick checks of the scripts that stay scripts: `dot`, `bootstrap.sh`, `install-app.sh`, the git hooks, the website's build and the VM test, in four groups at once (a few seconds); GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |
 | `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint; GitHub's checks run it, and so do the checks before a push that changes scripts |
@@ -94,7 +93,6 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 
 | File | What it is |
 |---|---|
-| `bin/lib.sh` | Helpers shared by the scripts (questions, gum, the progress panel, steps, spinner, summary, clock check, apt-get, dry runs, reading the `setup/` lists, which packages are installed, fetching both repos at once, the Flatpak apps in the background), plus the lists of terminal tools and stow packages and the places outside `~/code/github/dotfiles` the scripts use (notes vault, wallpaper, fonts, which dconf file goes where) |
 
 ## Snapshots (`setup/`)
 
@@ -122,7 +120,7 @@ Written by `dot push` and restored by `dot install`, except `apt-packages.txt`, 
 |---|---|
 | `system/etc/` | The weekly update and monthly clean-up jobs (`@USER@` is replaced by your username when installed), and Brave Origin's settings (`brave/policies/managed/dotfiles.json`) |
 | `.githooks/pre-commit` | The [secret check](maintenance.md#secret-check-before-commits) |
-| `.githooks/pre-push` | The [checks before pushing](maintenance.md#checks-before-pushing): `test-helpers.sh`, and `lint.sh` when a push changes scripts |
+| `.githooks/pre-push` | The [checks before pushing](maintenance.md#checks-before-pushing): `test-scripts.sh`, and `lint.sh` when a push changes scripts |
 | `.shellcheckrc` | `shellcheck`'s settings for every script (and why each one is there) |
 | `package.json`, `package-lock.json`, `eslint.config.mjs` | ESLint for the website's scripts (`scripts/lint.sh` runs it; `node_modules/` isn't saved). Nothing here goes on the computers |
 | `SECURITY.md` | How to report a security problem privately (GitHub's private vulnerability reporting is on) |

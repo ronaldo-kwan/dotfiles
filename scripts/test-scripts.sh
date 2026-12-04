@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# Quick checks of the scripts that stay scripts: the dot that stands in for the app,
+# bootstrap.sh and scripts/install-app.sh (and the app's pinned release), the git hooks (the
+# secret check, the checks before pushing), the website's build, the test in a virtual
+# machine, and a few files the app reads. Changes nothing outside a temporary folder; needs
+# no network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
+# Run by GitHub's checks (.github/workflows/check.yml) and before each push, or by hand:
+#   bash scripts/test-scripts.sh
+# shellcheck disable=SC2016  # many tests pass a literal $NAME on purpose, for the code under test to expand
+
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SETUP="$ROOT/setup"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export HOME="$T/home" NO_COLOR=1   # no saved choices, no colours
+export LC_ALL=C.UTF-8
+# Nothing from whatever started this: what was chosen, or the app's own settings.
+unset DOTFILES DOTFILES_CHOICES DOTFILES_SKIP DRY_RUN YES_ALL DOT_STANDIN
+mkdir -p "$HOME"
+
+fails=0 n=0
+# t "what" command...: one check; passes when the command succeeds
+t() {
+  local what="$1"; shift
+  n=$((n + 1))
+  if "$@"; then printf '  ✔ %s\n' "$what"; else printf '  ✘ %s\n' "$what"; fails=$((fails + 1)); fi
+}
+same() { [[ "$1" == "$2" ]] || { printf '      expected: %q\n      got:      %q\n' "$2" "$1"; return 1; }; }
+not() { ! "$@"; }
+# load_fn <script> <function>: just that function, from a script that runs as soon as it
+# starts if sourced.
+# shellcheck source=/dev/null  # (a function cut from the script; shellcheck checks the script itself)
+load_fn() { source <(sed -n "/^$2() {/,/^}/p" "$ROOT/$1"); }
+
+# The sections run in four groups at once: each group in the background, in a folder and
+# home of its own, its output kept and shown afterwards, in order. A section can use what an
+# earlier section of its own group set up, not another group's.
+group_start() {
+  T="$T/group$1"; export HOME="$T/home"
+  mkdir -p "$HOME" "$T/bin" "$T/state"   # home, stand-in commands, records
+  fails=0 n=0
+}
+group_end() { printf '##counts %s %s\n' "$n" "$fails"; }
+GROUPS_OUT="$T/groups"; mkdir -p "$GROUPS_OUT"
+
+{ group_start 1
+echo "Terminal configs"
+# Every custom-shader the Ghostty config names is a file next to it (Ghostty only logs a
+# missing or broken shader, so nothing else would notice).
+shaders_exist() {
+  local s ok=0
+  while read -r s; do
+    [[ -f "$ROOT/home/ghostty/.config/ghostty/$s" ]] || { echo "      missing: $s"; ok=1; }
+  done < <(sed -n 's/^custom-shader *= *//p' "$ROOT/home/ghostty/.config/ghostty/config")
+  return "$ok"
+}
+t "Ghostty's shaders are in the ghostty package" shaders_exist
+
+echo "Login screen"
+# (Its theme, accent and font from setup/gnome-desktop.dconf, and its profile: the Rust
+# test parity_apps.rs.)
+t "its background is in the repo" test -f "$SETUP/wallpaper/login-blurred.jpg"
+group_end; } > "$GROUPS_OUT/1" 2>&1 &
+
+{ group_start 2
+echo "Secret check (.githooks/pre-commit)"
+git init -q "$T/secrets"
+# hook_on "line": does the secret check stop a commit that adds this line?
+hook_on() {
+  printf '%s\n' "$1" > "$T/secrets/f.txt"
+  git -C "$T/secrets" add f.txt
+  local rc=0; (cd "$T/secrets" && bash "$ROOT/.githooks/pre-commit" >/dev/null 2>&1) || rc=$?
+  git -C "$T/secrets" rm -q --cached f.txt
+  return "$rc"
+}
+# The made-up secrets are put together here, so this file itself never holds one (CI
+# runs the secret check on every file).
+gh36="ghp_$(printf 'a%.0s' {1..36})" oai="$(printf 'Ab1_-%.0s' {1..8})" K=Key P=word
+t "stops a GitHub token" not hook_on "TOKEN=$gh36"
+t "stops a token on a line that ends in false" not hook_on "{\"token\": \"$gh36\", \"debug\": false}"
+t "stops a real setting on a line that ends in true" not hook_on "{\"api$K\":\"abcdef123456\",\"enabled\":true}"
+t "stops an OpenAI sk-proj- key" not hook_on "OPENAI=sk-proj-$oai"
+t "stops an OpenAI sk-svcacct- key" not hook_on "x sk-svcacct-$oai"
+t "stops a private key" not hook_on "-----BEGIN OPENSSH PRIVATE ${K^^}-----"
+t "stops a password setting" not hook_on "pass$P = hunter2hunter2"
+t "lets a placeholder through" hook_on "password = xxxxxxxx"
+t "lets a variable through" hook_on 'token: ${GITHUB_TOKEN}'
+t "lets <placeholder> through" hook_on 'api_key=<your-api-key>'
+t "lets @HOME@ through" hook_on 'password: @HOME@'
+t "lets true/false settings through" hook_on '"token": true, "debug": false'
+t "lets sk- inside a word through" hook_on "risk-management-of-the-whole-project-today"
+g30="$(printf 'Ab1_-%.0s' {1..7})"
+t "stops a Google access token (rclone's, say)" not hook_on "x {\"access\":\"ya29.$g30\"}"
+t "stops a Google refresh token" not hook_on "refresh: 1//0$g30"
+t "lets a URL with 1// in it through" hook_on "see https://example.com/v1//$g30"
+a24="$(printf 'Ab1x%.0s' {1..6})" a36="$(printf 'Ab1x%.0s' {1..9})"
+t "stops a Stripe live key" not hook_on "STRIPE=sk_live_$a24"
+t "stops an npm token" not hook_on "NPM=npm_$a36"
+t "stops a Hugging Face token" not hook_on "HF=hf_${a36:2}"
+t "lets a Stripe test key through" hook_on "STRIPE_KEY_FOR_TESTS: sk_test_"
+t "checks a line that isn't valid UTF-8" not hook_on "$(printf '\xff\xfe ')TOKEN=$gh36"
+# --history: a token committed with --no-verify, then removed, is still found.
+git init -q "$T/hist"
+printf 'TOKEN=%s\n' "$gh36" > "$T/hist/a.txt"
+git -C "$T/hist" add a.txt && git -C "$T/hist" -c user.name=t -c user.email=t@t commit -qm add --no-verify
+echo clean > "$T/hist/a.txt"
+git -C "$T/hist" -c user.name=t -c user.email=t@t commit -qam remove --no-verify
+hist_out="$(cd "$T/hist" && bash "$ROOT/.githooks/pre-commit" --history 2>&1)"; hist_rc=$?
+t "--history finds a token a later commit removed" same "$hist_rc" 1
+t "--history names the file, line and commit" same "$(grep -c 'a.txt:1 (commit [0-9a-f]*) looks like a token' <<< "$hist_out")" 1
+t "--history shows nothing of the value" same "$(grep -c "$gh36" <<< "$hist_out")" 0
+# hook_file <name>: does the secret check stop a commit that adds a file with this name?
+hook_file() {
+  mkdir -p "$T/secrets/$(dirname "$1")"; echo "harmless" > "$T/secrets/$1"
+  git -C "$T/secrets" add "$1"
+  local rc=0; (cd "$T/secrets" && bash "$ROOT/.githooks/pre-commit" >/dev/null 2>&1) || rc=$?
+  git -C "$T/secrets" rm -q --cached "$1"
+  return "$rc"
+}
+for f in rclone.conf sub/credentials.json .npmrc .pypirc .pgpass work.ovpn; do
+  t "stops a file named $f" not hook_file "$f"
+done
+t "lets an ordinary file through" hook_file notes/rclone.md
+
+echo "Checks before pushing (.githooks/pre-push)"
+# lint.sh only when the push changes something it checks; the tests every time.
+lints() { bash -c 'source "$1/.githooks/pre-push"; needs_lint "${@:2}"' _ "$ROOT" "$@"; }
+t "pre-push: a changed script needs lint.sh" lints setup/flatpaks.txt scripts/test-vm.sh
+each_lints() { local f; for f in "$@"; do lints "$f" || { echo "      $f"; return 1; }; done; }
+t "pre-push: so do dot, the hooks, .bashrc, the cron jobs, Python and the website's scripts" each_lints \
+  dot .githooks/pre-push home/bash/.bashrc system/etc/cron.weekly/system-update scripts/build-site.py site/docs/docs.js package-lock.json
+t "pre-push: saved settings and docs alone don't" not lints setup/flatpaks.txt setup/apps/brave-settings.json docs/maintenance.md README.md
+t "pre-push: the Rust app needs lint.sh too (rustfmt, clippy)" each_lints \
+  crates/dot/src/main.rs crates/dot-core/Cargo.toml Cargo.toml Cargo.lock
+rust_tests() { bash -c 'source "$1/.githooks/pre-push"; needs_rust "${@:2}"' _ "$ROOT" "$@"; }
+each_rust() { local f; for f in "$@"; do rust_tests "$f" || { echo "      $f"; return 1; }; done; }
+t "pre-push: the Rust tests run when the Rust app changes" rust_tests README.md crates/dot-helper/tests/serve.rs
+t "pre-push: ... or a file made from its table" each_rust site/commands.json packaging/dot.bash-completion
+t "pre-push: and not for anything else" not rust_tests dot scripts/test-vm.sh setup/flatpaks.txt packaging/io.github.ronaldo_kwan.Dotfiles.desktop
+t "pre-push: in another repo (the Obsidian vault) it does nothing" bash -c '
+  git init -q "$1/vault" && cd "$1/vault" && echo "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000" \
+    | bash "$2/.githooks/pre-push" origin url >/dev/null' _ "$T" "$ROOT"
+
+echo "Brave Origin's settings (system/etc/brave)"
+# (The recommended policy is made from your saved search engine: tested further down.)
+policy="$ROOT/system/etc/brave/policies/managed/dotfiles.json"
+t "the managed policy file is valid JSON" python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$policy"
+# Every setting in it is explained in docs/apps.md (Brave ignores a misspelt one silently).
+undocumented="$(python3 -c 'import json, sys; [print(k) for k in json.load(open(sys.argv[1]))]' "$policy" \
+  | while read -r k; do grep -q "\`$k\`" "$ROOT/docs/apps.md" || echo "$k"; done)"
+t "every managed setting is in docs/apps.md" same "$undocumented" ""
+
+echo "bootstrap.sh's choices"
+sed -n '/^# Remember what was picked/,/^fi$/p' "$ROOT/bootstrap.sh" > "$T/choices.sh"
+mkdir -p "$HOME/.config/dotfiles"; echo terminal > "$HOME/.config/dotfiles/choices"
+DOTFILES_CHOICES='' DOTFILES_SKIP='' bash "$T/choices.sh" >/dev/null
+t "bootstrap.sh with no picks removes earlier choices" not test -e "$HOME/.config/dotfiles/choices"
+group_end; } > "$GROUPS_OUT/2" 2>&1 &
+
+{ group_start 3
+echo "The dot that stands in for the app"
+# A stand-in app that writes down what it was asked, and a PATH with or without it.
+mkdir -p "$T/withapp" "$T/noapp"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "dot 0.1"; exit 0; }\necho "$*|$DOTFILES" > "%s/app.args"\n' "$T" > "$T/withapp/dotfiles"
+chmod +x "$T/withapp/dotfiles"
+for p in bash dirname readlink sed head; do ln -s "$(command -v "$p")" "$T/noapp/$p"; ln -s "$(command -v "$p")" "$T/withapp/$p"; done
+PATH="$T/withapp" "$ROOT/dot" install --yes </dev/null >/dev/null 2>&1
+t "dot runs the app, with this dotfiles folder" same "$(cat "$T/app.args" 2>/dev/null)" "install --yes|$ROOT"
+without="$(PATH="$T/noapp" "$ROOT/dot" check </dev/null 2>&1; echo "rc=$?")"
+t "without the app, and no one to ask: says how to install it" same "$without" \
+  $'dot is the dot app, which isn\'t installed here yet.\nInstall it later: bash '"$ROOT"$'/scripts/install-app.sh\nrc=1'
+handed_back="$(PATH="$T/withapp" DOT_STANDIN=1 "$ROOT/dot" check </dev/null 2>&1; echo "rc=$?")"
+t "an older app that hands a command back: says so, no going round" bash -c \
+  '[[ "$1" == *"older than these dotfiles"* && "$1" == *rc=1 ]]' _ "$handed_back"
+
+echo "Setting up from a release"
+# A stand-in GitHub repo with a release tag, and bootstrap.sh's part that downloads it.
+git init -q -b main "$T/origin" && git -C "$T/origin" -c user.name=t -c user.email=t@e commit -q --allow-empty -m one
+git -C "$T/origin" tag v0.1.0 && git -C "$T/origin" -c user.name=t -c user.email=t@e commit -q --allow-empty -m two
+sed -n '/^# DOTFILES_REF: set up from/,/^# The dot app (a window/p' "$ROOT/bootstrap.sh" | sed '$d' > "$T/get.sh"
+get() { REPO="file://$T/origin" DIR="$T/clone" DOTFILES_REF="${1:-}" bash -e "$T/get.sh" >/dev/null 2>&1; }
+on() { echo "$(git -C "$T/clone" symbolic-ref -q --short HEAD)|$(git -C "$T/clone" log -1 --format=%s)"; }
+get v0.1.0
+t "DOTFILES_REF sets up from that release, on main" same "$(on)" "main|one"
+get v0.1.0
+t "... again on a computer that already has it" same "$(on)" "main|one"
+get
+t "without DOTFILES_REF: main, up to date" same "$(on)" "main|two"
+git -C "$T/clone" -c advice.detachedHead=false checkout -q v0.1.0
+get
+t "a release from an older bootstrap.sh (not on a branch) goes back to main" same "$(on)" "main|two"
+git -C "$T/clone" -c advice.detachedHead=false checkout -q v0.1.0
+git -C "$T/clone" checkout -q main
+git -C "$T/clone" -c user.name=t -c user.email=t@e commit -q --allow-empty -m mine
+t "DOTFILES_REF stops when main has commits not on GitHub" not get v0.1.0
+t "... and leaves them" same "$(on)" "main|mine"
+# bootstrap.sh's part that installs the dot app from the pin, with stand-ins for wget (a local
+# file), sudo and dotfiles that write down what they were asked.
+sed -n '/^# The dot app (a window/,/^fi$/p' "$ROOT/bootstrap.sh" > "$T/app.sh"
+mkdir -p "$T/appdir/dist" "$T/appbin"
+printf 'the deb\n' > "$T/app.deb"
+good_sum="$(sha256sum "$T/app.deb" | cut -d' ' -f1)"
+printf '#!/bin/sh\necho "dotfiles $* in $DOTFILES" > "%s/app.ran"\n' "$T" > "$T/appbin/dotfiles"
+chmod +x "$T/appbin/dotfiles"
+app() {   # app <url> <sha256>: run that part with this pin; what ran is in $T/app.sudo, $T/app.ran
+  printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/appdir/dist/app.pin"
+  rm -f "$T/app.sudo" "$T/app.ran"
+  ( wget() { cp "$T/app.deb" "$2"; }   # wget -qO <file> <url>
+    sudo() { echo "sudo $*" > "$T/app.sudo"; }
+    export -f wget sudo; export T
+    DIR="$T/appdir" PATH="$T/appbin:$PATH" bash -e "$T/app.sh" --yes ) >/dev/null 2>&1
+}
+deb_url=https://example.invalid/r/dotfiles_9.9.9-1_amd64.deb
+app "$deb_url" "$good_sum"
+t "app.pin: the pinned .deb is installed" grep -q '^sudo apt-get install -y -qq /.*/dotfiles_9.9.9-1_amd64.deb$' "$T/app.sudo"
+t "... then dot fresh sets the computer up, with the options and the dotfiles folder" \
+  same "$(cat "$T/app.ran")" "dotfiles fresh --yes in $T/appdir"
+nothing_ran() { [[ ! -e "$T/app.sudo" && ! -e "$T/app.ran" ]]; }
+wrong_sum() { ! app "$deb_url" "$(printf '0%.0s' {1..64})" && nothing_ran; }
+bad_pins() { ! app http://example.invalid/x.deb "$good_sum" && nothing_ran && ! app "$deb_url" "" && nothing_ran; }
+t "a download that isn't the pinned one is refused: nothing installed, nothing run" wrong_sum
+t "a pin that isn't https, or has no checksum, is refused too" bad_pins
+# scripts/install-app.sh: the same, for a computer set up before the app.
+inst() {   # inst <url> <sha256>: install-app.sh with this pin; what sudo ran is in $T/app.sudo
+  printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/inst.pin"
+  rm -f "$T/app.sudo"
+  ( wget() { cp "$T/app.deb" "$2"; }   # wget -qO <file> <url>
+    sudo() { echo "sudo $*" > "$T/app.sudo"; }
+    export -f wget sudo; export T
+    APP_PIN="$T/inst.pin" bash "$ROOT/scripts/install-app.sh" ) >/dev/null 2>&1
+}
+inst "$deb_url" "$good_sum"
+t "install-app.sh: the pinned .deb is installed" grep -q '^sudo apt-get install -y -qq /.*/dotfiles_9.9.9-1_amd64.deb$' "$T/app.sudo"
+inst_refused() { ! inst "$@" && [[ ! -e "$T/app.sudo" ]]; }
+t "... not a download that isn't the pinned one, nor from a pin that isn't https" eval \
+  'inst_refused "$deb_url" "$(printf "0%.0s" {1..64})" && inst_refused http://example.invalid/x.deb "$good_sum"'
+# The website offers the newest v1.2.3 tag (by version, not by name: v1.10.0 > v1.9.0).
+for v in v1.2.0 v1.10.0 v1.9.0 test-tag; do git -C "$T/origin" tag "$v"; done
+newest="$(python3 -I -B - "$ROOT/scripts/build-site.py" "$T/origin" <<'PY'
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("build_site", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+m.ROOT = pathlib.Path(sys.argv[2]); print(m.latest_release())
+PY
+)"
+t "build-site.py finds the latest release" same "$newest" v1.10.0
+# The docs site (site/docs/): built from the repo's Markdown and dot's own help (build_docs stops on a
+# link to a heading that doesn't exist), and the Markdown comes out as the site shows it.
+site_py() {
+  python3 -I -B - "$ROOT/scripts/build-site.py" "$@" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("build_site", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+what = sys.argv[2]
+if what == "pages":      # the pages' ids
+    print(" ".join(p["id"] for p in m.build_docs()))
+elif what == "commands": # the commands in dot's table that the dot page shows
+    page = next(p for p in m.build_docs() if p["id"] == "dot")
+    print(" ".join(c["name"] for c in m.dot_commands()[0] if f'<code>dot {c["name"]}' in page["html"]))
+else:                    # Markdown, as a page in docs/ called t.md
+    page = m.Page("t", "docs/t.md")
+    print(m.blocks(what.split("\n"), page, {"docs/t.md": {"id": "t", "readme_slugs": set()}}))
+PY
+}
+t "build-site.py builds every docs page, with no broken links" same "$(site_py pages 2>&1)" "start dot new-computer apps brave-phone maintenance files"
+t "... and the dot page has every command the app has (site/commands.json)" same "$(site_py commands)" \
+  "$(python3 -I -c 'import json, sys; print(" ".join(c["name"] for c in json.load(open(sys.argv[1]))["commands"]))' "$ROOT/site/commands.json")"
+t "... and turns Markdown into the site's HTML" same "$(site_py $'## The `dot` menu\n\n- [ ] Run **dot ssh** ([how](#signed-commits))\n\n> [!TIP]\n> Use <kbd>Tab</kbd>.\n\n| A | B |\n|---|---|\n| `x` | [y](../setup/) |')" \
+  '<h2 id="t-the-dot-menu">The <code>dot</code> menu</h2>
+<ul><li class=task><input type="checkbox" disabled> Run <strong>dot ssh</strong> (<a href="#t-signed-commits">how</a>)</li></ul>
+<div class="alert tip"><p class="alert-title">Tip</p><p>Use <kbd>Tab</kbd>.</p></div>
+<div class="tbl"><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td><code>x</code></td><td><a href="https://github.com/ronaldo-kwan/dotfiles/tree/main/setup">y</a></td></tr></tbody></table></div>'
+group_end; } > "$GROUPS_OUT/3" 2>&1 &
+
+{ group_start 4
+echo "The virtual machine test (scripts/test-vm.sh)"
+# Only its pieces that need no machine: the command it pastes, the machine's description
+# and the installer's answers. (Run in a bash of their own: sourcing it redefines ok().)
+vm() { bash -c 'source "$1/scripts/test-vm.sh"; WORK="$2" ISO=/x.iso ANSWERS_PORT=1234; shift 2; "$@"' _ "$ROOT" "$T/vm" "$@"; }
+vm_boot="bash <(wget -qO- https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main/bootstrap.sh) --yes"
+t "test-vm: the website's command for what's on GitHub, with a test git identity" same \
+  "$(vm website_command)" "DOTFILES_GIT_NAME=Dotfiles\\ Test DOTFILES_GIT_EMAIL=tester@dotfiles-test.invalid $vm_boot"
+t "test-vm: the website's choices go in front, and your own git identity wins" same \
+  "$(DOTFILES_CHOICES='terminal desktop' DOTFILES_GIT_NAME=A DOTFILES_GIT_EMAIL=a@b vm website_command)" \
+  "DOTFILES_CHOICES=terminal\\ desktop DOTFILES_GIT_NAME=A DOTFILES_GIT_EMAIL=a@b $vm_boot"
+xml_ok() { python3 -I -c 'import sys, xml.etree.ElementTree as E; E.fromstring(sys.stdin.read())' <<< "$1"; }
+vm_install="$(vm domain_xml install)" vm_normal="$(vm domain_xml normal 1-2-3)"
+t "test-vm: the machine's description is valid XML (install and normal)" bash -c "$(declare -f xml_ok); xml_ok \"\$1\" && xml_ok \"\$2\"" _ "$vm_install" "$vm_normal"
+t "test-vm: the installer boots with autoinstall and the answers' address" \
+  grep -qF "<cmdline>autoinstall ds=nocloud-net;s=http://10.0.2.2:1234/ ---" <<< "$vm_install"
+t "test-vm: afterwards it boots the disk, keeping its ID" bash -c '[[ "$1" != *"<kernel>"* && "$1" == *"<uuid>1-2-3</uuid>"* ]]' _ "$vm_normal"
+vm answers "$T/vm/answers"
+t "test-vm: the answers are cloud-config with a hashed password" \
+  bash -c 'head -1 "$1" | grep -qx "#cloud-config" && grep -q "password: '"'"'\$6\\$" "$1" && ! grep -q dotfiles\$ "$1"' _ "$T/vm/answers/user-data"
+if python3 -c 'import yaml' 2>/dev/null; then
+  t "test-vm: the answers are valid YAML, with what the test needs" python3 -I -c '
+import sys, yaml
+a = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
+assert a["identity"]["username"] == "tester" and a["shutdown"] == "poweroff", a
+assert any("qemu-guest-agent" in c for c in a["late-commands"]) and len(a["late-commands"]) == 4, a["late-commands"]' "$T/vm/answers/user-data"
+fi
+
+# The download cache: the disk is formatted only when blank, and apt's folder goes on it.
+mount_script="$(vm cache_mount_script)"
+t "test-vm: the cache disk is formatted only when it's blank" grep -qx 'blkid /dev/vdb >/dev/null 2>&1 || mkfs.ext4 -q -L dotfiles-cache /dev/vdb' <<< "$mount_script"
+t "test-vm: apt's download folder goes on the cache disk (owned as apt needs)" bash -c \
+  'grep -q "mount --bind /mnt/dotfiles-cache/apt /var/cache/apt/archives" <<< "$1" && grep -q "install -d -o _apt -g root -m 700" <<< "$1"' _ "$mount_script"
+t "test-vm: --no-cache is an option, not an unknown command" same \
+  "$(bash "$ROOT/scripts/test-vm.sh" --no-cache frobnicate 2>&1; echo "rc=$?")" $'Unknown: frobnicate (test, create, open or delete; and --no-cache)\nrc=2'
+group_end; } > "$GROUPS_OUT/4" 2>&1 &
+
+wait
+for g in 1 2 3 4; do
+  grep -v '^##counts ' "$GROUPS_OUT/$g"
+  read -r _ gn gfails < <(grep '^##counts ' "$GROUPS_OUT/$g") || { echo "  ✘ group $g stopped before its end"; gn=0 gfails=1; }
+  n=$((n + gn)) fails=$((fails + gfails))
+done
+
+echo
+if (( fails )); then echo "✘ $fails of $n checks failed"; exit 1; fi
+echo "✔ all $n checks passed"

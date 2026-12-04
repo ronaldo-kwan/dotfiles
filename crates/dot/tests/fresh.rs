@@ -1,7 +1,6 @@
-//! dot fresh against the bash that stays: the same terminal tools as lib.sh's TOOLS (which
-//! dot uninstall reads), the same system check as bootstrap.sh's copy (on made-up
-//! /etc/os-release files and desktops), and with `-- --ignored`, a dry run on this computer,
-//! over the network, where no step may fail.
+//! dot fresh: the same system check as bootstrap.sh's copy (which runs before the app is
+//! there), on made-up /etc/os-release files and desktops; and with `-- --ignored`, a dry run
+//! on this computer, over the network, where no step may fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,24 +10,6 @@ use std::process::Command;
 /// in that copy, maybe gone by then.)
 fn repo() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it")).join("../..")
-}
-
-#[test]
-fn the_same_terminal_tools() {
-    let out = Command::new("bash")
-        .args([
-            "-c",
-            r#"source "$1/bin/lib.sh"; printf '%s\n' "${TOOLS[@]}""#,
-            "_",
-        ])
-        .arg(repo())
-        .output()
-        .unwrap();
-    let bash: Vec<String> = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(dot_core::fresh::TOOLS, bash);
 }
 
 /// (stdout, exit code) of a system check.

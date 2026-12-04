@@ -3,7 +3,7 @@
 #
 #   bash <(wget -qO- https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main/bootstrap.sh)
 #
-# (wget, because a fresh Ubuntu has it but not curl.) It installs git, gum and gh,
+# (wget, because a fresh Ubuntu has it but not curl.) It installs git and gh,
 # downloads the dotfiles to ~/code/github/dotfiles (no GitHub sign-in needed: the repo is public)
 # and sets the computer up: it installs the dot app's .deb pinned in the repo (dist/app.pin)
 # and runs dot fresh. Options are passed on, e.g. ... bootstrap.sh) --yes
@@ -52,14 +52,14 @@ check_system
 export DOTFILES_SYSTEM_CHECKED=1   # dot fresh doesn't ask again
 
 REPO="${DOTFILES_REPO:-https://github.com/ronaldo-kwan/dotfiles.git}"
-DIR="${DOTFILES_DIR:-$HOME/code/github/dotfiles}"   # also DEFAULT_DOTFILES in lib.sh
+DIR="${DOTFILES_DIR:-$HOME/code/github/dotfiles}"   # also where .bashrc and the app look
 
 printf '\n\e[1mSetting up this computer from %s\e[0m\n' "$REPO"
-echo "First: git, gum (menus) and gh (GitHub, used later). Asks for your password."
+echo "First: git and gh (GitHub, used later). Asks for your password."
 # A failed refresh (for example a wrong clock) isn't fatal: the installer's package
 # lists still work for these, and dot fresh fixes the clock and updates fully.
 sudo apt-get update -qq || echo "  (couldn't refresh the package lists; carrying on)"
-sudo apt-get install -y -qq git gum gh
+sudo apt-get install -y -qq git gh
 
 # Remember what was picked on the website, so later runs (dot install, dot check) follow it.
 if [[ -n "${DOTFILES_CHOICES:-}${DOTFILES_SKIP:-}" ]]; then
@@ -70,7 +70,7 @@ if [[ -n "${DOTFILES_CHOICES:-}${DOTFILES_SKIP:-}" ]]; then
   echo "Your choices are saved in ~/.config/dotfiles/choices"
 elif [[ -f "$HOME/.config/dotfiles/choices" ]]; then
   # Nothing picked this time means everything: choices from an earlier run would
-  # otherwise still leave parts out (lib.sh reads the file when nothing is given).
+  # otherwise still leave parts out (the app reads the file when nothing is given).
   rm -f "$HOME/.config/dotfiles/choices"
   echo "Choices from an earlier run removed: this run sets up everything"
 fi

@@ -9,8 +9,16 @@
 set -uo pipefail
 [[ "${CI:-}" == true ]] || { echo "Only for GitHub's checks: this changes the desktop settings."; exit 1; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=bin/lib.sh
-source "$ROOT/bin/lib.sh"   # DCONF_FILES, fill_home, WALLPAPER, SETUP
+SETUP="$ROOT/setup"
+# The saved desktop settings and where in dconf each goes, and the wallpaper's place: as the
+# dot app has them (DCONF_FILES and wallpaper() in crates/dot-core/src/install.rs), written
+# out here so the test reads them independently of the app it tests.
+DCONF_FILES=("gnome-desktop.dconf|/org/gnome/"
+  "gnome-shortcuts.dconf|/org/gnome/settings-daemon/plugins/media-keys/"
+  "gnome-extension-settings.dconf|/org/gnome/shell/extensions/"
+  "desktop-settings.dconf|/")
+WALLPAPER="$HOME/Pictures/Wallpapers/current/catppuccin-tropic-island-night-16x9.jpg"
+fill_home() { sed "s|@HOME@|$HOME|g" "$1"; }
 export NO_COLOR=1 DOT_PLAIN=1 DOTFILES_CHOICES=desktop DOTFILES="$ROOT"
 DOT_APP="${DOT_APP:-dotfiles}"
 

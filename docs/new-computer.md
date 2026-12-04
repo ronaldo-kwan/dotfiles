@@ -52,7 +52,7 @@ After Ubuntu is installed, open a terminal (<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <
 bash <(wget -qO- https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main/bootstrap.sh)
 ```
 
-1. `bootstrap.sh` first checks the system, then installs git, gum and gh, downloads the dotfiles to `~/code/github/dotfiles`, installs the dot app (the release pinned in `dist/app.pin`, used only if its SHA-256 matches) and starts `dot fresh`. The repo is public, so no GitHub sign-in is needed.
+1. `bootstrap.sh` first checks the system, then installs git and gh, downloads the dotfiles to `~/code/github/dotfiles`, installs the dot app (the release pinned in `dist/app.pin`, used only if its SHA-256 matches) and starts `dot fresh`. The repo is public, so no GitHub sign-in is needed.
    - On another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or a desktop other than GNOME, it says why and asks before changing anything (<kbd>Enter</kbd> = no). To try it there without the question, put `DOTFILES_ANY_SYSTEM=1` in front of the command. On anything else it stops.
 2. The first time, it asks your **name and email for git commits**. <kbd>Enter</kbd> keeps the suggestion from `setup/git-identity`. They're saved in `~/.config/git/user.gitconfig`, on this computer only.
 3. It asks **how questions should be answered**. Press <kbd>Enter</kbd> on **Yes to everything**, type your password once, and walk away.
@@ -63,7 +63,7 @@ A command from [the website](https://ronaldo-kwan.github.io/dotfiles/) ends with
 <summary>Without the one-line command</summary>
 
 ```bash
-sudo apt install git gum gh
+sudo apt install git gh
 git clone https://github.com/ronaldo-kwan/dotfiles ~/code/github/dotfiles
 bash ~/code/github/dotfiles/scripts/install-app.sh
 dotfiles fresh
@@ -180,7 +180,7 @@ Only what the dotfiles added is on the list. The install scripts write down each
 | On the list | What removing it does |
 |---|---|
 | Apps from their makers (Chrome, Brave Origin, VS Code, Claude, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam) | Removes the app and its update source and key |
-| Ubuntu apps from `setup/apt-packages.txt`, terminal tools | Removes them, except ones Ubuntu's own desktop includes (like Backups) and general tools (git, curl, gum, gh) |
+| Ubuntu apps from `setup/apt-packages.txt`, terminal tools | Removes them, except ones Ubuntu's own desktop includes (like Backups) and general tools (git, curl, gh) |
 | Flatpak apps from `setup/flatpaks.txt` | Removes each, then runtimes nothing uses |
 | Weekly updates and monthly clean-up, the firewall | Deletes the jobs; switches the firewall off |
 | The login screen's look | Removes its settings, background and profile, so the login screen is Ubuntu's again |
@@ -221,7 +221,7 @@ done
 
 ### Config files
 
-Stow won't replace files that already exist, so move them aside first:
+With [GNU Stow](https://www.gnu.org/software/stow/) (`sudo apt install stow`), which makes the same links. It won't replace files that already exist, so move them aside first:
 
 ```bash
 mv ~/.bashrc ~/.bashrc.orig

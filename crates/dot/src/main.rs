@@ -58,7 +58,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        // The system check alone (tests compare it with lib.sh's and bootstrap.sh's).
+        // The system check alone (tests/fresh.rs compares it with bootstrap.sh's).
         "check-system" => {
             let file = rest.first().map_or("/etc/os-release", String::as_str);
             let ui = term::Terminal::new(false);
@@ -191,7 +191,9 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
             ExitCode::from(dot_core::ssh::run(&paths, &term::Terminal::new(false)))
         }
         // Everything else is still the bash dot's (it starts bin/*.sh).
-        name => run_bash(name, rest),
+        "edit" => edit(rest, s),
+        "vm" => vm(rest, s),
+        name => unknown(name, s),
     }
 }
 
@@ -461,20 +463,52 @@ fn paths_or_say(s: &Style) -> Option<Paths> {
 }
 
 /// Hands the command to the bash dot in the dotfiles folder, in this process's place.
-fn run_bash(name: &str, rest: &[String]) -> ExitCode {
-    let s = Style::for_stdout();
-    let paths = match Paths::discover() {
-        Ok(p) => p,
-        Err(e) => {
-            err(&s, &format!("couldn't run dot {name}: {e}"));
-            return ExitCode::FAILURE;
-        }
+/// `dot edit`: the dotfiles in VS Code, or else in $VISUAL or $EDITOR.
+fn edit(rest: &[String], s: &Style) -> ExitCode {
+    if let Some(a) = rest.first() {
+        return usage_error(s, &format!("dot edit: unknown option {a}"), Some("edit"));
+    }
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
     };
-    let e = Command::new(paths.dotfiles.join("dot"))
-        .arg(name)
-        .args(rest)
+    let editor = if dot_core::step::have("code") {
+        "code".to_owned()
+    } else {
+        ["VISUAL", "EDITOR"]
+            .iter()
+            .filter_map(|v| std::env::var(v).ok())
+            .find(|e| !e.trim().is_empty())
+            .unwrap_or_default()
+    };
+    // $EDITOR may be a command with options: "code --wait".
+    let mut words = editor.split_whitespace();
+    let Some(program) = words.next() else {
+        err(s, "VS Code isn't installed, and $EDITOR isn't set");
+        hint(
+            s,
+            &format!("The files are in {}", paths.tilde(&paths.dotfiles)),
+        );
+        return ExitCode::FAILURE;
+    };
+    let e = Command::new(program)
+        .args(words)
+        .arg(&paths.dotfiles)
         .exec();
-    err(&s, &format!("couldn't run dot {name}: {e}"));
+    err(s, &format!("couldn't start {program}: {e}"));
+    ExitCode::FAILURE
+}
+
+/// `dot vm …`: the test in a virtual machine, which stays a script (scripts/test-vm.sh).
+fn vm(rest: &[String], s: &Style) -> ExitCode {
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    let e = Command::new("bash")
+        .arg(paths.dotfiles.join("scripts/test-vm.sh"))
+        .args(rest)
+        .env("DOTFILES", &paths.dotfiles)
+        .exec();
+    err(s, &format!("couldn't run dot vm: {e}"));
     ExitCode::FAILURE
 }
 

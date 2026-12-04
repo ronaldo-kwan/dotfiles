@@ -174,7 +174,7 @@ function picks() {
            off: all.filter((i) => !i.checked).map((i) => i.value) };
 }
 
-// The variables the scripts read (bootstrap.sh, lib.sh).
+// The variables bootstrap.sh and the dot app read.
 function settings(on, total, off) {
   const vars = [];
   // Everything picked: nothing to say. Otherwise whichever list is shorter.
@@ -335,7 +335,7 @@ function demo() {
   const apps = data.apps.length + data.ubuntu.length + data.flatpaks.length;
   const out = [
     line([["Checking this computer… ", "dim"], ["Ubuntu 26.04, GNOME ", ""], ["✔", "ok"]]),
-    line([["Installing git, gum and gh…", "dim"]]),
+    line([["Installing git and gh…", "dim"]]),
     ...groups.map((g) => {
       const d = (g.desc || "").split(/[;(]/)[0].trim();
       return line([["✔ ", "ok"], [g.name, "hl"], ["  " + (d.length > 40 ? d.slice(0, 38).replace(/[ ,]+\S*$/, "") + "…" : d), "dim"]]);

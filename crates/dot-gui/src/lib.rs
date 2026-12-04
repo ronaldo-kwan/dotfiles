@@ -249,8 +249,10 @@ impl Ui {
 
     /// Opens the dotfiles in VS Code (dot edit), and says so.
     fn edit(&self) {
-        let opened = Command::new(self.paths.dotfiles.join("dot"))
+        let dot = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
+        let opened = Command::new(dot)
             .arg("edit")
+            .env("DOTFILES", &self.paths.dotfiles)
             .stdin(Stdio::null())
             .spawn()
             .map(|mut child| std::thread::spawn(move || child.wait()));

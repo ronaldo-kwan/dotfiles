@@ -92,8 +92,8 @@ jobs:
           newest rhysd/actionlint "v$ACTIONLINT_VERSION"
           newest ryanoasis/nerd-fonts "$(sed -n 's/^pub const NERD_FONT_VERSION: &str = "\(.*\)";$/\1/p' crates/dot-core/src/fonts.rs)"
           [[ "$stale" == 0 || "$EVENT" != schedule ]]
-      - name: Shared helpers and the app table (scripts/test-helpers.sh)
-        run: bash scripts/test-helpers.sh
+      - name: The scripts that stay (scripts/test-scripts.sh)
+        run: bash scripts/test-scripts.sh
       - name: No secrets in any file (the pre-commit secret check, on the whole repo)
         # The hook only sees what a commit adds, and git commit --no-verify skips it:
         # here every file is checked, as if all were being added at once.
@@ -354,15 +354,6 @@ jobs:
         run: |
           install -m 755 /tmp/app/dot /usr/local/bin/dotfiles
           echo "DOTFILES=$PWD" >> "$GITHUB_ENV"
-      - name: How the choices are read (DOTFILES_CHOICES, DOTFILES_SKIP, the choices file)
-        run: |
-          DOTFILES_SKIP='claude-md app:steam' bash -c 'source bin/lib.sh
-            chosen terminal && chosen app:chrome && ! chosen claude-md && ! chosen app:steam'
-          DOTFILES_CHOICES='terminal pkg:vlc' bash -c 'source bin/lib.sh
-            chosen terminal && chosen pkg:vlc && ! chosen desktop && chosen_any pkg: && ! chosen_any app:'
-          mkdir -p /tmp/h/.config/dotfiles && printf 'terminal\n-app:steam\n' > /tmp/h/.config/dotfiles/choices
-          HOME=/tmp/h bash -c 'source bin/lib.sh
-            [[ "$DOTFILES_CHOICES" == terminal && "$DOTFILES_SKIP" == app:steam ]]'
       - name: dot install with only the terminal and safety checks chosen (as bootstrap.sh saves them)
         run: |
           mkdir -p "$HOME/.config/dotfiles"

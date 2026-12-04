@@ -35,8 +35,43 @@
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=bin/lib.sh
-source "$ROOT/bin/lib.sh"   # header, note, warn, ask, have, fmt_time, C_*
+
+# Colours only in a terminal (plain text in logs and pipes, and with NO_COLOR): Catppuccin
+# Mocha where the terminal shows true colour, as the dot app's.
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != dumb ]]; then
+  C_B=$'\e[1m' C_N=$'\e[0m'
+  if [[ "${COLORTERM:-}" == *truecolor* || "${COLORTERM:-}" == *24bit* ]]; then
+    C_ACC=$'\e[38;2;203;166;247m' C_OK=$'\e[38;2;166;227;161m' C_ERR=$'\e[38;2;243;139;168m'
+    C_WARN=$'\e[38;2;249;226;175m' C_INFO=$'\e[38;2;137;180;250m' C_DIM=$'\e[38;2;127;132;156m'
+  else
+    C_ACC=$'\e[35m' C_OK=$'\e[32m' C_ERR=$'\e[31m' C_WARN=$'\e[33m' C_INFO=$'\e[34m' C_DIM=$'\e[2m'
+  fi
+else
+  C_B='' C_N='' C_ACC='' C_OK='' C_ERR='' C_WARN='' C_INFO='' C_DIM=''
+fi
+have() { command -v "$1" >/dev/null 2>&1; }
+fmt_time() { local t="$1"; if (( t < 60 )); then printf '%ss' "$t"; else printf '%dm %02ds' $((t / 60)) $((t % 60)); fi; }
+note() { printf '    %s•%s %s\n' "$C_INFO" "$C_N" "$*"; }
+warn() { printf '    %s!%s %s\n' "$C_WARN" "$C_N" "$*"; }
+# ask "question": Enter = yes; with no terminal to ask in, no (it downloads 6 GB, or
+# replaces or deletes the test machine).
+ask() {
+  [[ -t 0 ]] || return 1
+  local a; read -rp "    ${C_INFO}?${C_N} $1 ${C_DIM}[Y/n]${C_N} " a || return 1
+  [[ ! "$a" =~ ^[Nn] ]]
+}
+# header "Title" "line"...: the box at the start.
+header() {
+  local title="$1" l w; shift
+  w=${#title}; for l in "$@"; do (( ${#l} > w )) && w=${#l}; done
+  local bar; bar="$(printf '%*s' $((w + 4)) '' | sed 's/ /─/g')"
+  printf '\n%s╭%s╮%s\n' "$C_ACC" "$bar" "$C_N"
+  printf '%s│%s  %s%s%s%*s  %s│%s\n' "$C_ACC" "$C_N" "$C_B" "$title" "$C_N" $((w - ${#title})) '' "$C_ACC" "$C_N"
+  for l in "$@"; do
+    printf '%s│%s  %s%*s  %s│%s\n' "$C_ACC" "$C_N" "$l" $((w - ${#l})) '' "$C_ACC" "$C_N"
+  done
+  printf '%s╰%s╯%s\n' "$C_ACC" "$bar" "$C_N"
+}
 
 VM=dotfiles-test
 # The machine's login: a test value, only in that machine and written in the docs.
@@ -526,7 +561,7 @@ bash -c $(printf '%q' "script -qefc $(printf '%q' "$inner") ~/dotfiles-test.log;
   (( setup_ok && ${#bad[@]} == 0 ))
 }
 
-[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (scripts/test-helpers.sh): only the functions
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (scripts/test-scripts.sh): only the functions
 args=()
 for a in "$@"; do
   if [[ "$a" == --no-cache ]]; then NO_CACHE=1; else args+=("$a"); fi

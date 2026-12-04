@@ -541,7 +541,7 @@ pub fn added_candidates(paths: &Paths) -> Vec<(String, String)> {
     }
     for p in TOOLS {
         // general tools stay anyway
-        if !["git", "curl", "gum", "gh", "stow", "flatpak"].contains(p) && apps::installed(p) {
+        if !["git", "curl", "gh", "flatpak"].contains(p) && apps::installed(p) {
             out.push((format!("pkg:{p}"), format!("{p} (terminal tool)")));
         }
     }

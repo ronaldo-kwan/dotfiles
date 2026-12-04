@@ -1,6 +1,6 @@
 //! Where the dotfiles and the notes stand against GitHub: saved, unsaved, or behind. From
 //! what this computer last heard from GitHub; [`fetch`] asks GitHub first.
-//! The same as repo_line, next_step and repo_state in the bash dot and bin/lib.sh.
+//! (repo_line, next_step and repo_state in the bash dot and bin/lib.sh before the app.)
 
 use crate::git;
 use crate::paths::Paths;

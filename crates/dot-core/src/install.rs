@@ -587,7 +587,8 @@ fn allow_extensions(ctx: &Ctx) -> Outcome {
 
 // --- 6. GNOME settings ---------------------------------------------------------------------
 
-/// The desktop settings in setup/ and where in dconf each goes (DCONF_FILES in lib.sh).
+/// The desktop settings in setup/ and where in dconf each goes (scripts/test-desktop.sh has
+/// its own copy, to test against).
 pub const DCONF_FILES: &[(&str, &str)] = &[
     ("gnome-desktop.dconf", "/org/gnome/"),
     (

@@ -23,14 +23,13 @@ use dot_privileged::{AptAction, Op};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The terminal tools from apt (the same as TOOLS in lib.sh: tests/parity_fresh.rs checks).
-/// The last four check the dotfiles' own scripts (lint.sh, and so the checks before a push).
+/// The terminal tools from apt. (gum and stow were here for the bash scripts' menus and
+/// links, before the dot app.) The last four check the dotfiles' own scripts (lint.sh, and
+/// so the checks before a push).
 pub const TOOLS: &[&str] = &[
     "git",
     "gh",
-    "gum",
     "curl",
-    "stow",
     "starship",
     "eza",
     "bat",
@@ -62,7 +61,7 @@ pub struct Options {
 /// Is this a system the dotfiles are made for? Ubuntu 26.04 with GNOME carries on without a
 /// word. Another Ubuntu version, an Ubuntu-based system or another desktop says why and asks
 /// first (DOTFILES_ANY_SYSTEM=1 carries on); anything else stops before changing anything.
-/// Err(exit code) to stop. The same as check_system in lib.sh and bootstrap.sh.
+/// Err(exit code) to stop. The same as check_system in bootstrap.sh (tests/fresh.rs checks).
 pub fn check_system(ui: &dyn Ui, os_release: &Path) -> Result<(), u8> {
     if std::env::var_os("DOTFILES_SYSTEM_CHECKED").is_some_and(|v| !v.is_empty()) {
         return Ok(()); // bootstrap.sh checked already

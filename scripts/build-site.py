@@ -20,7 +20,7 @@ SETUP = ROOT / "setup"
 REPO = "https://github.com/ronaldo-kwan/dotfiles"
 SITE_URL = "https://ronaldo-kwan.github.io/dotfiles"
 
-# Groups: one switch each. Tokens are what the scripts check (lib.sh: chosen).
+# Groups: one switch each. Tokens are what the app checks (crates/dot-core/src/choices.rs).
 GROUPS = [
     ("terminal", "Terminal", "bash, ble.sh, Starship prompt, Ghostty, btop, lazygit, fzf, zoxide, eza, bat, fastfetch and coloured man pages, all in Catppuccin Mocha, with the RobotoMono Nerd Font"),
     ("desktop", "Desktop look", "Adwaita dark with a blue accent, Roboto fonts in every app, close-only window buttons, 4 workspaces, GNOME extensions (no Ubuntu Dock), keyboard shortcuts, dock, wallpaper, default apps"),

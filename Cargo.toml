@@ -1,6 +1,5 @@
-# The dot app in Rust: a GNOME window plus the same terminal commands. It replaces the bash
-# dot, bin/*.sh and gum one part at a time; until then the bash scripts still do the work
-# (docs/maintenance.md, "The Rust app").
+# The dot app in Rust: a GNOME window plus the same terminal commands. It replaced the bash
+# dot, bin/*.sh and gum, one part at a time (docs/maintenance.md, "The Rust app").
 #   crates/dot-core        the logic, without GTK
 #   crates/dot-privileged  what the app may ask the root helper to do (a short, fixed list)
 #   crates/dot-helper      the root helper, started through pkexec (one password prompt)

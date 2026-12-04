@@ -126,7 +126,7 @@ The same pages, with search, are also on the [docs website](https://ronaldo-kwan
 
 ## Credits
 
-Built with [GNU Stow](https://www.gnu.org/software/stow/) and [gum](https://github.com/charmbracelet/gum). Colours by [Catppuccin](https://catppuccin.com); the wallpaper is from [catppuccin-wallpapers](https://github.com/zhichaoh/catppuccin-wallpapers) (MIT; see [`licenses/wallpaper.txt`](licenses/wallpaper.txt)). The bat, eza and fzf colours are Catppuccin's own themes ([`licenses/catppuccin.txt`](licenses/catppuccin.txt)).
+Built in Rust with [GTK 4](https://gtk.org) and [libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/); the config folders are laid out as [GNU Stow](https://www.gnu.org/software/stow/) packages. Colours by [Catppuccin](https://catppuccin.com); the wallpaper is from [catppuccin-wallpapers](https://github.com/zhichaoh/catppuccin-wallpapers) (MIT; see [`licenses/wallpaper.txt`](licenses/wallpaper.txt)). The bat, eza and fzf colours are Catppuccin's own themes ([`licenses/catppuccin.txt`](licenses/catppuccin.txt)).
 
 ## Security
 

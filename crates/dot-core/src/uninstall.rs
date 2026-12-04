@@ -468,7 +468,7 @@ pub fn app_items(paths: &Paths) -> Vec<(String, Part)> {
     // Terminal tools, except the general ones other things use
     let tools: Vec<String> = TOOLS
         .iter()
-        .filter(|p| !["git", "curl", "gum", "gh", "stow", "flatpak"].contains(p))
+        .filter(|p| !["git", "curl", "gh", "flatpak"].contains(p))
         .filter(|p| apps::installed(p) && added(&format!("pkg:{p}")))
         .map(|p| (*p).to_owned())
         .collect();

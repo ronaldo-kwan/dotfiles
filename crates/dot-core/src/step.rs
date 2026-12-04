@@ -1,7 +1,7 @@
 //! What a setup step (dot install's, and later the others') has to hand: where things are,
 //! what was chosen, the Ui, and whether it's a dry run. In a dry run a step says what it
 //! would change ("would run: …") and changes nothing, but downloads are still made and
-//! checked, the point of GitHub's dry runs. The same as run, run_quiet and did in lib.sh.
+//! checked, the point of GitHub's dry runs.
 
 use crate::choices::Choices;
 use crate::paths::Paths;

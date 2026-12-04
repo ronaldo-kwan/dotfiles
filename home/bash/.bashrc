@@ -135,40 +135,19 @@ alias bashrc='code --wait ~/.bashrc && source ~/.bashrc'   # edit in VS Code, re
 # DOTFILES_DIR in bootstrap.sh), else ~/code/github/dotfiles. $DOTFILES, if set, wins.
 __dotfiles_dir="$(readlink -f "${BASH_SOURCE[0]}")"   # <dotfiles>/home/bash/.bashrc
 __dotfiles_dir="${__dotfiles_dir%/home/bash/.bashrc}"
-[ -x "$__dotfiles_dir/dot" ] || __dotfiles_dir="$HOME/code/github/dotfiles"   # also DEFAULT_DOTFILES in lib.sh
-# The rest goes to the dot app when it's installed (/usr/bin/dotfiles, from the dotfiles .deb:
-# a window, and the same commands here; not /usr/bin/dot, which is Graphviz's), else to the
-# bash dot in the dotfiles folder. DOT_BASH=1 picks the bash one anyway.
+[ -x "$__dotfiles_dir/dot" ] || __dotfiles_dir="$HOME/code/github/dotfiles"   # where bootstrap.sh puts them
+# The rest goes to the dot app (/usr/bin/dotfiles, from the dotfiles .deb: a window, and the
+# same commands here; not /usr/bin/dot, which is Graphviz's). Without it, the dotfiles' own
+# dot offers to install it.
 dot() {
   if [ "${1:-}" = cd ]; then cd "${DOTFILES:-$__dotfiles_dir}" || return
-  elif [ -x /usr/bin/dotfiles ] && [ -z "${DOT_BASH:-}" ]; then DOTFILES="${DOTFILES:-$__dotfiles_dir}" /usr/bin/dotfiles "$@"
+  elif [ -x /usr/bin/dotfiles ]; then DOTFILES="${DOTFILES:-$__dotfiles_dir}" /usr/bin/dotfiles "$@"
   else "${DOTFILES:-$__dotfiles_dir}/dot" "$@"; fi
 }
-# Tab completes dot's commands, the command after `dot help`, and each command's options.
-# The dot app brings its own (loaded here: bash-completion's own "dot" is Graphviz's);
-# without it, this reads the commands from the bash dot's COMMANDS table when you press Tab.
-if [ -x /usr/bin/dotfiles ] && [ -r /usr/share/dotfiles/dot.bash-completion ]; then
+# Tab completes dot's commands, the command after `dot help`, and each command's options:
+# the dot app brings it (loaded here: bash-completion's own "dot" is Graphviz's).
+if [ -r /usr/share/dotfiles/dot.bash-completion ]; then
   . /usr/share/dotfiles/dot.bash-completion
-else
-_dot() {
-  local cur="${COMP_WORDS[COMP_CWORD]}" words="" cmds
-  cmds="$(sed -n 's/^  "\([a-z]\{1,\}\)|.*/\1/p' "${DOTFILES:-$__dotfiles_dir}/dot")"
-  if [ "$COMP_CWORD" = 1 ]; then words="$cmds"
-  else
-    case "${COMP_WORDS[1]}" in
-      help)         [ "$COMP_CWORD" = 2 ] && words="$cmds" ;;
-      push)         words="--dry-run --yes --no-snapshot --help" ;;
-      pull)         words="--yes --help" ;;
-      check)        words="--fix --help" ;;
-      install|apps) words="--yes --help" ;;
-      uninstall)    words="--apps --help" ;;
-      vm)           words="open create delete --no-cache --help" ;;
-      *)            words="--help" ;;
-    esac
-  fi
-  mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
-}
-complete -F _dot dot
 fi
 
 # --- Terminal customization ---

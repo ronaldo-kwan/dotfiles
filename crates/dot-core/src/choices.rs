@@ -1,7 +1,8 @@
 //! What was chosen on the website: DOTFILES_CHOICES (only these) and DOTFILES_SKIP
 //! (everything but these), which bootstrap.sh saves in ~/.config/dotfiles/choices so later
 //! runs keep following them. Nothing chosen means everything. The same as chosen, need,
-//! chosen_from, list_of and chosen_packages in bin/lib.sh.
+//! chosen_from, list_of and chosen_packages in bin/lib.sh before the app (tests/choices.rs
+//! keeps its answers).
 //!
 //! The words: terminal desktop notes safety updates firewall nvidia firmware claude-md
 //! nosnapfirefox, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>.
@@ -50,7 +51,7 @@ impl Choices {
     /// file, a line "-name" means skip it and "#" starts a comment line.
     pub fn from(only: &str, skip: &str, file: Option<String>) -> Choices {
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-        // (Only when both are unset or empty: as lib.sh, which reads the file then.)
+        // (Only when both are unset or empty: then the file.)
         if only.is_empty()
             && skip.is_empty()
             && let Some(text) = file

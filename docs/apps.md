@@ -25,7 +25,7 @@ dot apps --dry-run    # only checks the downloads, installs nothing
 
 It asks for your password once (GNOME's dialog; in a terminal without a desktop, sudo), for the app's root helper, which does only a fixed list of things ([details](maintenance.md#the-rust-app)). In the window, **Apps and firewall** shows the same checklist.
 
-It first asks whether to answer Yes to everything. Choose **Let me choose** to get one checklist of the apps not yet installed: all pre-ticked, <kbd>Space</kbd> unticks, <kbd>Enter</kbd> starts. The codecs' font licence is a checkbox in it. Without gum, it asks Y/n for each app instead.
+It first asks whether to answer Yes to everything. Choose **Let me choose** to get one checklist of the apps not yet installed: all pre-ticked, <kbd>Space</kbd> unticks, <kbd>Enter</kbd> starts. The codecs' font licence is a checkbox in it.
 
 > [!NOTE]
 > **If the computer's clock is wrong** by more than 5 minutes (common in a VM resumed from a saved state), installs would fail with "Release file … is not valid yet". The script checks the clock against the internet first and offers to fix it. If another software update is already running, it waits for it instead of failing.
