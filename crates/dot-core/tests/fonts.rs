@@ -1,5 +1,4 @@
-//! The fonts step: its pins are lib.sh's (so dot check, which still reads lib.sh's, agrees),
-//! and a pinned download is only used when its checksum matches. Local file:// downloads,
+//! The fonts step: a pinned download is only used when its checksum matches. Local file:// downloads,
 //! so no network.
 
 use dot_core::choices::Choices;
@@ -8,44 +7,12 @@ use dot_core::paths::Paths;
 use dot_core::step::Ctx;
 use dot_core::ui::{Outcome, Recorder};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
 /// cargo reuses for another copy of the repo, like the checks before a push make, would look
 /// in that copy, maybe gone by then.)
 fn repo() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it")).join("../..")
-}
-
-fn lib_sh(expr: &str) -> String {
-    let out = Command::new("bash")
-        .args(["-c", &format!(r#"source "$1/bin/lib.sh"; {expr}"#), "_"])
-        .arg(repo())
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
-}
-
-#[test]
-fn the_pins_are_lib_shs() {
-    assert_eq!(
-        lib_sh(r#"echo "$NERD_FONT_VERSION""#),
-        fonts::NERD_FONT_VERSION
-    );
-    assert_eq!(lib_sh(r#"echo "$NERD_FONT_URL""#), fonts::nerd_font_url());
-    assert_eq!(
-        lib_sh(r#"echo "$NERD_FONT_SHA256""#),
-        fonts::NERD_FONT_SHA256
-    );
-    assert_eq!(lib_sh(r#"echo "$ROBOTO_MONO_URL""#), fonts::ROBOTO_MONO_URL);
-    let files: Vec<String> = fonts::ROBOTO_MONO_FILES
-        .iter()
-        .map(|(f, s)| format!("{f}|{s}"))
-        .collect();
-    assert_eq!(
-        lib_sh(r#"printf '%s\n' "${ROBOTO_MONO_FILES[@]}""#),
-        files.join("\n")
-    );
 }
 
 fn ctx_in<'a>(paths: &'a Paths, choices: &'a Choices, ui: &'a Recorder) -> Ctx<'a> {

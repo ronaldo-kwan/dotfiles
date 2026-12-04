@@ -1,6 +1,6 @@
-//! dot apps: the same entries and login screen files as bin/apps-list.sh (which dot check
-//! and dot uninstall still read: delete those two tests with them), and update sources
-//! checked against the maker's key (local keys and file:// sources, so no network). The
+//! dot apps: the same entries and packages as bin/apps-list.sh (which dot uninstall and the
+//! website still read: delete those two tests with it), the login screen's look, and update
+//! sources checked against the maker's key (local keys and file:// sources, so no network). The
 //! last test is a dry run on this computer, over the network, where no step may fail:
 //! cargo test -p dot-core --test parity_apps -- --ignored
 
@@ -24,7 +24,7 @@ fn repo() -> PathBuf {
     .unwrap()
 }
 
-/// What apps-list.sh says (with lib.sh, as check.sh loads it).
+/// What apps-list.sh says (with lib.sh, as uninstall.sh loads it).
 fn bash(script: &str) -> String {
     let out = Command::new("bash")
         .args([
@@ -56,7 +56,7 @@ fn paths() -> Paths {
 #[test]
 fn the_same_entries_in_the_same_order() {
     let bash = bash(
-        r#"for e in "${APPS[@]}"; do IFS='|' read -r c n _ v <<< "$e"; echo "$c|$n|${v:-Install}"; done"#,
+        r#"for e in "${APPS[@]}"; do IFS='|' read -r c n v <<< "$e"; echo "$c|$n|${v:-Install}"; done"#,
     );
     let rust: Vec<String> = apps::entries()
         .iter()
@@ -66,7 +66,20 @@ fn the_same_entries_in_the_same_order() {
 }
 
 #[test]
-fn the_login_screen_files_are_the_same() {
+fn the_same_packages_for_each_app() {
+    let parts = bash(r#"for c in "${!APP_PARTS[@]}"; do echo "$c|${APP_PARTS[$c]%%|*}"; done"#);
+    let mut rust: Vec<String> = apps::APP_PACKAGES
+        .iter()
+        .map(|(c, p)| format!("{c}|{}", p.join(" ")))
+        .collect();
+    rust.sort();
+    let mut bash_parts: Vec<&str> = parts.lines().collect();
+    bash_parts.sort();
+    assert_eq!(rust, bash_parts);
+}
+
+#[test]
+fn the_login_screen_gets_the_desktops_look() {
     let (p, c, ui) = (paths(), Choices::default(), Recorder::default());
     let ctx = Ctx {
         paths: &p,
@@ -77,9 +90,24 @@ fn the_login_screen_files_are_the_same() {
     let root = Root::new(true);
     let t = tempfile::tempdir().unwrap();
     let a = Apps::new(&ctx, &root, t.path().into());
-    assert_eq!(a.login_settings(), bash("login_settings"));
+    let settings = a.login_settings();
+    assert!(settings.contains(
+        "[com/ubuntu/login-screen]\nbackground-picture-uri='file:///usr/share/backgrounds/dotfiles/login-blurred.jpg'\nbackground-size='cover'\n"
+    ));
+    // The desktop's dark theme, accent colour and font, as saved.
+    let desktop = std::fs::read_to_string(repo().join("setup/gnome-desktop.dconf")).unwrap();
+    for key in ["color-scheme=", "accent-color=", "font-name="] {
+        let saved = desktop
+            .lines()
+            .skip_while(|l| *l != "[desktop/interface]")
+            .find(|l| l.starts_with(key))
+            .unwrap();
+        assert!(settings.contains(&format!("{saved}\n")), "{key}");
+    }
     if Path::new("/usr/share/dconf/profile/gdm").exists() {
-        assert_eq!(a.login_profile(), bash("login_profile"));
+        let profile = a.login_profile();
+        assert!(profile.starts_with("# Written by ~/dotfiles"));
+        assert!(profile.lines().any(|l| l == "system-db:gdm"));
     }
 }
 

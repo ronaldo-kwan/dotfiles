@@ -194,7 +194,7 @@ fn link(target: &Path, source: &Path) -> Result<(), LinkError> {
 
 /// Does bat know its Catppuccin theme? (It reads themes from a cache that `batcat cache
 /// --build` makes from ~/.config/bat/themes.)
-fn bat_theme_ok() -> bool {
+pub fn bat_theme_ok() -> bool {
     Command::new("batcat")
         .arg("--list-themes")
         .output()

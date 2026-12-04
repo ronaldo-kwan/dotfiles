@@ -1,7 +1,7 @@
 //! The dot app's window: where the dotfiles and the notes stand against GitHub, the step
-//! that needs doing most, and dot's commands as buttons. A command runs in a terminal inside
-//! the window, since for now the commands are still the bash scripts (with their own
-//! questions and progress); each gets a page of its own as it moves to Rust.
+//! that needs doing most, and dot's commands as buttons. Push, pull, install, apps and
+//! upgrade have pages of their own; the others (check, ssh, uninstall, vm) run in a terminal
+//! inside the window, with their own questions and progress, until they get one too.
 
 use adw::prelude::*;
 use dot_core::commands;

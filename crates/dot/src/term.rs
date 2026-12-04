@@ -4,7 +4,7 @@
 
 use dot_core::git;
 use dot_core::style::Style;
-use dot_core::ui::{Answer, Event, Outcome, Preview, Question, Ui};
+use dot_core::ui::{Answer, Event, Mark, Outcome, Preview, Question, Ui};
 use std::cell::Cell;
 use std::io::IsTerminal;
 use std::time::Instant;
@@ -118,7 +118,7 @@ impl Terminal {
         }
     }
 
-    fn interactive() -> bool {
+    pub fn interactive() -> bool {
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
     }
 
@@ -221,6 +221,15 @@ impl Ui for Terminal {
                     self.preview(p);
                 }
                 println!();
+            }
+            Event::Section(title) => println!("\n{}{}{title}{}", s.acc, s.b, s.n),
+            Event::Check { mark, text, fix } => {
+                let fix = fix.map_or_else(String::new, |f| format!(" {}→ {f}{}", s.dim, s.n));
+                match mark {
+                    Mark::Ok => println!("  {}✔{} {text}", s.ok, s.n),
+                    Mark::Bad => println!("  {}✘{} {text}{fix}", s.err, s.n),
+                    Mark::Info => println!("  {}–{} {text}", s.dim, s.n),
+                }
             }
         }
     }

@@ -9,7 +9,7 @@ use dot_core::git;
 use dot_core::pull::{self, Pulled};
 use dot_core::root::Root;
 use dot_core::style::Style;
-use dot_core::ui::{self as core_ui, Answer, Event, Outcome, Preview, Question};
+use dot_core::ui::{self as core_ui, Answer, Event, Mark, Outcome, Preview, Question};
 use dot_core::{apps, install, push, upgrade};
 use gtk::glib;
 use std::cell::RefCell;
@@ -312,6 +312,13 @@ impl Page {
                     self.slot.append(&preview_group(p));
                 }
             }
+            // (No native page shows a check yet: dot check runs in a terminal page.)
+            Event::Section(title) => self.message("view-list-symbolic", "dim-label", &title),
+            Event::Check { mark, text, .. } => match mark {
+                Mark::Ok => self.message("object-select-symbolic", "success", &text),
+                Mark::Bad => self.message("dialog-error-symbolic", "error", &text),
+                Mark::Info => self.message("dialog-information-symbolic", "dim-label", &text),
+            },
         }
     }
 

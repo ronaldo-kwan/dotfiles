@@ -4,8 +4,8 @@
 //! - RobotoMono Nerd Font (the terminal's): Roboto Mono plus the icons the prompt uses
 //! - Roboto Mono (the desktop's monospace font), from Google Fonts' own repo
 //!
-//! The pins in lib.sh (dot check's, until it moves here too) must match these
-//! (tests/fonts.rs checks; moving to a newer one: docs/maintenance.md).
+//! Moving to a newer one: docs/maintenance.md. (GitHub's weekly check says when the Nerd
+//! Font has a newer release.)
 
 use crate::step::{self, Ctx};
 use crate::ui::Outcome;

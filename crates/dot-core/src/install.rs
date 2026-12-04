@@ -634,11 +634,13 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
             return Outcome::Failed(format!("dconf load {path} failed"));
         }
     }
-    let dock = std::fs::read_to_string(setup.join("dock-favorites.txt")).unwrap_or_default();
-    ctx.run(cmd(
-        "gsettings",
-        &["set", "org.gnome.shell", "favorite-apps", dock.trim_end()],
-    ));
+    // (No saved dock: the one here stays.)
+    if let Ok(dock) = std::fs::read_to_string(setup.join("dock-favorites.txt")) {
+        ctx.run(cmd(
+            "gsettings",
+            &["set", "org.gnome.shell", "favorite-apps", dock.trim_end()],
+        ));
+    }
     // Ptyxis keeps its colours in a profile with a different ID on each computer, made the
     // first time it opens; on a new computer there's none yet: make one here (32 hex digits,
     // as Ptyxis does), and Ptyxis uses it from its first start.
@@ -740,6 +742,13 @@ fn wallpaper_step(ctx: &Ctx) -> Outcome {
         .setup()
         .join("wallpaper")
         .join(wall.file_name().expect("a file"));
+    // Never the desktop's background set to a file that isn't there.
+    if !saved.is_file() && !wall.is_file() {
+        return Outcome::Skipped(format!(
+            "no saved wallpaper (setup/wallpaper/{})",
+            wall.file_name().expect("a file").to_string_lossy()
+        ));
+    }
     if std::fs::read(&saved).ok() != std::fs::read(&wall).ok()
         && let Err(e) = ctx.copy_into(wall.parent().expect("a folder"), &[saved])
     {
@@ -1188,8 +1197,8 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
     Outcome::Done
 }
 
-/// The reminder's unit runs ~/code/github/dotfiles/bin/check.sh; dotfiles kept somewhere
-/// else get a drop-in next to it that points it at the real folder.
+/// The reminder's unit runs dot check --notify on ~/code/github/dotfiles; dotfiles kept
+/// somewhere else get a drop-in next to it that points it at the real folder (DOTFILES).
 fn reminder_folder(ctx: &Ctx) {
     let dropin = ctx
         .paths
@@ -1214,16 +1223,13 @@ fn reminder_folder(ctx: &Ctx) {
     let shown = dotfiles.to_string_lossy();
     // (In unit files % starts a specifier, so a literal one is written %%.)
     let text = format!(
-        "# Written by dot install: the dotfiles are in {shown}, not ~/code/github/dotfiles.\n[Service]\nExecStart=\nExecStart=\"{}/bin/check.sh\" --notify\n",
+        "# Written by dot install: the dotfiles are in {shown}, not ~/code/github/dotfiles.\n[Service]\nEnvironment=\"DOTFILES={}\"\n",
         shown.replace('%', "%%")
     );
     if std::fs::create_dir_all(dropin.parent().expect("a folder")).is_ok()
         && std::fs::write(&dropin, text).is_ok()
     {
-        ctx.did(format!(
-            "weekly reminder runs {}/bin/check.sh",
-            ctx.tilde(dotfiles)
-        ));
+        ctx.did(format!("weekly reminder looks in {}", ctx.tilde(dotfiles)));
     }
 }
 
@@ -1296,7 +1302,7 @@ mod tests {
         assert!(
             text.lines().any(|l| l
                 == format!(
-                    "ExecStart=\"{}/bin/check.sh\" --notify",
+                    "Environment=\"DOTFILES={}\"",
                     elsewhere.display().to_string().replace('%', "%%")
                 )),
             "{text}"

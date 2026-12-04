@@ -42,10 +42,7 @@ fn main() -> ExitCode {
         // Not in the help: for the build (site/commands.json, the .deb's tab completion).
         "commands" => commands_out(rest),
         "helper-ping" => helper_ping(rest),
-        // Brave Origin's own settings, as scripts/brave-settings.py took them (for dot
-        // check's bash and the tests that compare the two).
-        "brave-settings" => brave_settings(rest),
-        // The snapshots, into setup/ or another folder (for dot check's bash and the tests).
+        // The snapshots, into setup/ or another folder (for the bash dot push and the tests).
         "snapshot" => {
             let Some(paths) = paths_or_say(&s) else {
                 return ExitCode::FAILURE;
@@ -86,54 +83,6 @@ fn main() -> ExitCode {
             }
             None => unknown(cmd, &s),
         },
-    }
-}
-
-/// `dot brave-settings save <Preferences> [<saved.json>] | restore <saved.json> <Preferences>
-/// [<images folder>] | missing <saved.json> <Preferences> | policy <saved.json>`: what
-/// scripts/brave-settings.py did (dot_core::brave), for scripts that still need it.
-fn brave_settings(rest: &[String]) -> ExitCode {
-    use dot_core::brave;
-    use std::path::Path;
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let a: Vec<&str> = rest.iter().map(String::as_str).collect();
-    let result = match a.as_slice() {
-        ["save", prefs, previous @ ..] if previous.len() <= 1 => {
-            brave::save(Path::new(prefs), previous.first().map(Path::new), &home)
-                .map(|text| print!("{text}"))
-        }
-        ["restore", saved, prefs, images @ ..] if images.len() <= 1 => brave::restore(
-            Path::new(saved),
-            Path::new(prefs),
-            images.first().map(Path::new),
-            &home,
-        )
-        .map(|said| {
-            if let Some(said) = said {
-                eprintln!("brave-settings: {said}");
-            }
-        }),
-        ["missing", saved, prefs] => brave::missing(Path::new(saved), Path::new(prefs)).map(|m| {
-            for (id, name) in m {
-                println!("{id} {name}");
-            }
-        }),
-        ["policy", saved] => {
-            brave::policy(Path::new(saved)).map(|p| print!("{}", p.unwrap_or_default()))
-        }
-        _ => {
-            eprintln!(
-                "usage: dot brave-settings save <Preferences> [<saved.json>] | restore <saved.json> <Preferences> [<images folder>] | missing <saved.json> <Preferences> | policy <saved.json>"
-            );
-            return ExitCode::from(2);
-        }
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("brave-settings: {e}");
-            ExitCode::FAILURE
-        }
     }
 }
 
@@ -230,6 +179,7 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
         "apps" => apps(rest, s),
         "upgrade" => upgrade(rest, s),
         "fresh" => fresh(rest, s),
+        "check" => check(rest, s),
         // Everything else is still the bash dot's (it starts bin/*.sh).
         name => run_bash(name, rest),
     }
@@ -393,11 +343,38 @@ fn upgrade(rest: &[String], s: &Style) -> ExitCode {
     o.yes = ui.yes_all;
     let root = dot_core::root::Root::new(o.dry_run);
     let code = upgrade::run(&paths, &ui, &root, &o);
-    // dot check is still the bash one: what to fix after the upgrade, asking as it goes.
+    // Then dot check: what to fix after the upgrade, asking as it goes.
     if !o.sources_only && !o.dry_run {
-        let _ = Command::new(paths.dotfiles.join("bin/check.sh")).status();
+        let c = dot_core::check::Options {
+            mode: dot_core::check::Mode::Full,
+            can_ask: term::Terminal::interactive() && !ui.yes_all,
+        };
+        dot_core::check::run(&paths, &ui, &root, &c);
     }
     ExitCode::from(code)
+}
+
+/// `dot check [--fix] [--notify]`: is this computer still set up as the dotfiles say?
+fn check(rest: &[String], s: &Style) -> ExitCode {
+    use dot_core::check::{Mode, Options};
+    let mut mode = Mode::Full;
+    for a in rest {
+        match a.as_str() {
+            "--fix" => mode = Mode::Fix,
+            "--notify" => mode = Mode::Notify,
+            a => return usage_error(s, &format!("dot check: unknown option {a}"), Some("check")),
+        }
+    }
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    let ui = term::Terminal::new(false);
+    let o = Options {
+        mode,
+        can_ask: term::Terminal::interactive() && !ui.yes_all,
+    };
+    let root = dot_core::root::Root::new(false);
+    ExitCode::from(dot_core::check::run(&paths, &ui, &root, &o))
 }
 
 /// `dot fresh [--yes|-y] [--dry-run|-n]`: a new computer's whole setup (DRY_RUN=1 too).

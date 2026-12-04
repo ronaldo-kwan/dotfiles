@@ -150,7 +150,7 @@ Each part can also run on its own, for example on a computer that's already set 
 | `dot install` | No | Links the config files (keeping existing ones as `.orig`; later, saved app settings it replaces go to `.prev`, so the `.orig` from before the dotfiles is never overwritten), installs the Roboto Mono fonts, VS Code extensions, Flatpak apps and GNOME extensions for this GNOME version, and restores the desktop look, shortcuts, settings, dock, wallpaper, app settings and the Obsidian vault. Switches on the secret check and the weekly reminder. Extensions start after you log out and back in. `dot install --yes --dry-run` only shows what it would change |
 | `dot apps` | Yes, once (GNOME asks; in a terminal without a desktop, sudo) | Apps and system parts; see [Apps](apps.md) |
 | `dot fresh` | Yes, once | All of the above, plus the system and firmware update. `dot fresh --yes --dry-run` only shows what it would do |
-| `dot check` (`bin/check.sh`) | No | Shows what's missing. Changes nothing |
+| `dot check` | No | Shows what's missing, and offers to fix it, asking before each fix |
 | `dot uninstall` (`bin/uninstall.sh`) | No | Undoes `dot install`; see [Undoing it](#undoing-it) |
 
 ## Undoing it

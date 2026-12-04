@@ -1,6 +1,5 @@
 //! Saves and puts back Brave Origin's own settings: an allowlist of them, never the rest.
-//! (scripts/brave-settings.py did this before; tests/parity_brave.rs checks both write the
-//! same, until the script goes.)
+//! (scripts/brave-settings.py did this before the dot app; tests/brave.rs checks it.)
 //!
 //! Brave keeps settings in its profile's Preferences file (JSON), together with things that
 //! mustn't go in a public repo: your account and sync details, open tabs, and the per-site

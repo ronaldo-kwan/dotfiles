@@ -21,6 +21,10 @@ fn dot_in(home: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("HOME", home)
         .env_remove("DOTFILES")
+        // Settings in a store of their own, and no session bus: whatever a command does, it
+        // can't change this computer's desktop settings.
+        .env("GSETTINGS_BACKEND", "memory")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         // No screen, so dot with no arguments doesn't open a window.
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
@@ -60,8 +64,8 @@ fn commands_go_to_the_bash_dot_with_their_arguments() {
     let out = dot_in(t.path(), &["vm", "--no-cache", "two words"]);
     assert_eq!(stdout(&out), "bash dot: vm --no-cache two words\n");
     assert_eq!(
-        stdout(&dot_in(t.path(), &["check", "--fix"])),
-        "bash dot: check --fix\n"
+        stdout(&dot_in(t.path(), &["uninstall", "--apps"])),
+        "bash dot: uninstall --apps\n"
     );
 }
 

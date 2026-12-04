@@ -90,7 +90,7 @@ jobs:
             else echo "::warning::$1 has a newer release, $latest (this repo uses $2)"; stale=1; fi
           }
           newest rhysd/actionlint "v$ACTIONLINT_VERSION"
-          newest ryanoasis/nerd-fonts "$(sed -n 's/^NERD_FONT_VERSION="\(.*\)"$/\1/p' bin/lib.sh)"
+          newest ryanoasis/nerd-fonts "$(sed -n 's/^pub const NERD_FONT_VERSION: &str = "\(.*\)";$/\1/p' crates/dot-core/src/fonts.rs)"
           [[ "$stale" == 0 || "$EVENT" != schedule ]]
       - name: Shared helpers and the app table (scripts/test-helpers.sh)
         run: bash scripts/test-helpers.sh
@@ -242,7 +242,7 @@ jobs:
         run: dotfiles install --yes
       - name: Config files are linked and the font is installed
         run: |
-          ./bin/check.sh | tee check.txt || true
+          dotfiles check | tee check.txt || true
           grep -q '✔ all config files linked' check.txt
           grep -q '✔ RobotoMono Nerd Font' check.txt
           test "$(git config core.hooksPath)" = "$PWD/.githooks"
@@ -378,7 +378,7 @@ jobs:
           done
       - name: dot check shows the rest as not chosen
         run: |
-          ./bin/check.sh | tee check.txt || true
+          dotfiles check | tee check.txt || true
           grep -q '✔ all config files linked' check.txt
           grep -q 'Roboto Mono: not chosen' check.txt
           grep -q 'Google Chrome.*not chosen' check.txt

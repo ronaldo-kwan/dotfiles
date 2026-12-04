@@ -36,6 +36,26 @@ pub enum Event {
     Plan(Vec<String>),
     /// How each step went, with its time in seconds, at the end.
     Summary(Vec<(String, Outcome, u64)>),
+    /// A part of a check, with its title: "Config links".
+    Section(String),
+    /// One line of a check: what was looked at and how it is; for a problem, what fixes it
+    /// ("dot install").
+    Check {
+        mark: Mark,
+        text: String,
+        fix: Option<String>,
+    },
+}
+
+/// How one thing a check looked at is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// ✔ as it should be.
+    Ok,
+    /// ✘ needs fixing.
+    Bad,
+    /// – worth knowing, not a problem ("not chosen").
+    Info,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +251,14 @@ impl Recorder {
                 Event::Error(m) => Some(format!("✘ {m}")),
                 Event::Hint(m) => Some(format!("  {m}")),
                 Event::Text(m) => Some(m),
+                Event::Check { mark, text, .. } => Some(format!(
+                    "{} {text}",
+                    match mark {
+                        Mark::Ok => "✔",
+                        Mark::Bad => "✘",
+                        Mark::Info => "–",
+                    }
+                )),
                 _ => None,
             })
             .collect()

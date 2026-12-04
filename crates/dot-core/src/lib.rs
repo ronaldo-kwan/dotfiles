@@ -5,6 +5,7 @@
 pub mod added;
 pub mod apps;
 pub mod brave;
+pub mod check;
 pub mod choices;
 pub mod commands;
 pub mod fonts;

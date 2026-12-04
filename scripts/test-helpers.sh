@@ -38,7 +38,7 @@ not() { ! "$@"; }
 # shellcheck source=/dev/null  # (a function cut from the script; shellcheck checks the script itself)
 load_fn() { source <(sed -n "/^$2() {/,/^}/p" "$ROOT/$1"); }
 
-# The sections run in five groups at once (about 2 seconds instead of 6): each group in
+# The sections run in four groups at once (about 2 seconds instead of 6): each group in
 # the background, in a folder and home of its own (lib.sh loaded again for that home), its
 # output kept and shown afterwards, in order. A section can use what an earlier section of
 # its own group set up, not another group's.
@@ -62,8 +62,6 @@ DOTFILES_CHOICES="terminal pkg:vlc" DOTFILES_SKIP=""
 t "a chosen group" chosen terminal
 t "an unchosen group" not chosen desktop
 t "chosen_any finds pkg:" chosen_any pkg:
-t "entry_chosen pkg:* = any Ubuntu app" entry_chosen 'pkg:*'
-t "entry_chosen of an unchosen app" not entry_chosen app:chrome
 DOTFILES_CHOICES="" DOTFILES_SKIP="app:steam"
 t "a skipped app" not chosen app:steam
 t "everything else with a skip list" chosen app:chrome
@@ -224,12 +222,8 @@ pkg_change() (
 t "installed: read again only after dpkg's database changes, also seen past a subshell" pkg_change
 
 echo "Login screen"
-# Its theme, accent and font come from setup/gnome-desktop.dconf; if a name there changed,
-# they'd silently go missing.
-login_keys() { [[ "$(login_settings | grep -cE '^(color-scheme|accent-color|font-name)=')" == 3 ]]; }
-t "the login screen gets the desktop's theme, accent and font" login_keys
-profile_ok() { [[ ! -f /usr/share/dconf/profile/gdm || "$(login_profile | grep -cx "system-db:gdm")" == 1 ]]; }
-t "its profile is Ubuntu's plus system-db:gdm (where Ubuntu's exists)" profile_ok
+# (Its theme, accent and font from setup/gnome-desktop.dconf, and its profile: the Rust
+# test parity_apps.rs.)
 t "its background is in the repo" test -f "$SETUP/wallpaper/login-blurred.jpg"
 
 group_end; } > "$GROUPS_OUT/1" 2>&1 &
@@ -310,7 +304,7 @@ lints() { bash -c 'source "$1/.githooks/pre-push"; needs_lint "${@:2}"' _ "$ROOT
 t "pre-push: a changed script needs lint.sh" lints setup/flatpaks.txt bin/lib.sh
 each_lints() { local f; for f in "$@"; do lints "$f" || { echo "      $f"; return 1; }; done; }
 t "pre-push: so do dot, the hooks, .bashrc, the cron jobs, Python and the website's scripts" each_lints \
-  dot .githooks/pre-push home/bash/.bashrc system/etc/cron.weekly/system-update scripts/brave-settings.py site/docs/docs.js package-lock.json
+  dot .githooks/pre-push home/bash/.bashrc system/etc/cron.weekly/system-update scripts/build-site.py site/docs/docs.js package-lock.json
 t "pre-push: saved settings and docs alone don't" not lints setup/flatpaks.txt setup/apps/brave-settings.json docs/maintenance.md README.md
 t "pre-push: the Rust app needs lint.sh too (rustfmt, clippy)" each_lints \
   crates/dot/src/main.rs crates/dot-core/Cargo.toml Cargo.toml Cargo.lock
@@ -323,7 +317,7 @@ t "pre-push: in another repo (the Obsidian vault) it does nothing" bash -c '
   git init -q "$1/vault" && cd "$1/vault" && echo "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000" \
     | bash "$2/.githooks/pre-push" origin url >/dev/null' _ "$T" "$ROOT"
 
-echo "What a fix would change (lib.sh diff_lines, check.sh preview_pull)"
+echo "What a change looks like (lib.sh diff_lines)"
 printf 'diff --git a/setup/x.json b/setup/x.json\nindex 1..2 100644\n--- a/setup/x.json\n+++ b/setup/x.json\n@@ -1 +1 @@\n-"font": "Arial"\n+"font": "Roboto"\n' > "$T/d.diff"
 t "shows the file, then what was removed and added" same "$(diff_lines 10 x < "$T/d.diff")" \
   "$(printf '  setup/x.json:\n    - "font": "Arial"\n    + "font": "Roboto"')"
@@ -331,19 +325,6 @@ seq 1 60 | sed 's/^/+line /' | { echo 'diff --git a/f b/f'; cat; } > "$T/long.di
 t "cuts a long change, and says how to see all of it" same "$(diff_lines 5 'git diff' < "$T/long.diff" | tail -n 1)" \
   "  … and 56 more lines (git diff to see all)"
 t "shows nothing for no change" same "$(diff_lines 5 x < /dev/null)" ""
-# Two clones of one repo: "laptop" is two commits behind "desktop".
-git init -q --bare "$T/remote.git"
-git clone -q "$T/remote.git" "$T/laptop" 2>/dev/null
-gt() { git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "${@:2}"; }
-echo a > "$T/laptop/a" && gt "$T/laptop" add a && gt "$T/laptop" commit -qm first && gt "$T/laptop" push -q origin HEAD 2>/dev/null
-git clone -q "$T/remote.git" "$T/desktop" 2>/dev/null
-for m in "Add Steam" "Update dock"; do echo "$m" >> "$T/desktop/a"; gt "$T/desktop" commit -qam "$m"; done
-gt "$T/desktop" push -q 2>/dev/null; git -C "$T/laptop" fetch -q
-load_fn bin/check.sh preview_pull
-pulled="$(DOTFILES="$T/laptop" VAULT="$T/none" preview_pull)"
-t "lists the commits waiting on GitHub" grep -q 'Add Steam' <<< "$pulled"
-t "says how much they change" grep -q '1 file changed, 2 insertions' <<< "$pulled"
-
 echo "Brave Origin's settings (system/etc/brave)"
 # (The recommended policy is made from your saved search engine: tested further down.)
 policy="$ROOT/system/etc/brave/policies/managed/dotfiles.json"
@@ -352,233 +333,6 @@ t "the managed policy file is valid JSON" python3 -c 'import json, sys; json.loa
 undocumented="$(python3 -c 'import json, sys; [print(k) for k in json.load(open(sys.argv[1]))]' "$policy" \
   | while read -r k; do grep -q "\`$k\`" "$ROOT/docs/apps.md" || echo "$k"; done)"
 t "every managed setting is in docs/apps.md" same "$undocumented" ""
-
-echo "Brave Origin's own settings (scripts/brave-settings.py)"
-bs() { python3 -I "$ROOT/scripts/brave-settings.py" "$@"; }
-mkdir -p "$T/brave"
-# A made-up profile: kept settings, things Brave changes by itself, and private parts.
-cat > "$T/brave/Preferences" <<JSON
-{"bookmark_bar": {"show_on_all_tabs": true, "visibility_state": 0, "rendered_on_ntp_count": 3},
- "brave": {"dark_mode": 2, "tabs": {"vertical_tabs_enabled": true},
-           "new_tab_page": {"show_clock": true, "p3a_new_tabs_created_daily": [1]},
-           "sidebar": {"sidebar_show_option": 1, "sidebar_items": [{"url": "https://secret.example"}]}},
- "download": {"default_directory": "$HOME/Downloads/web"},
- "profile": {"default_content_setting_values": {"notifications": 2},
-             "content_settings": {"exceptions": {"cookies": {"https://secret.example,*": {}}}}},
- "signin": {"allowed": true}, "brave_sync_v2": {"seed": "secret-seed"},
- "session": {"startup_urls": ["https://secret.example"]}}
-JSON
-bs save "$T/brave/Preferences" > "$T/brave/saved.json"
-t "keeps the allowlisted settings" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-assert d["brave.dark_mode"] == 2 and d["brave.tabs"] == {"vertical_tabs_enabled": True}
-assert d["bookmark_bar"] == {"show_on_all_tabs": True, "visibility_state": 0}
-assert d["brave.sidebar.sidebar_show_option"] == 1 and d["brave.new_tab_page.show_clock"] is True
-assert d["profile.default_content_setting_values"] == {"notifications": 2}' "$T/brave/saved.json"
-t "leaves out counters and Brave's own records" not grep -qE 'rendered_on_ntp|p3a' "$T/brave/saved.json"
-t "leaves out sites, sync and account details" not grep -qE 'secret|sync|signin|exceptions' "$T/brave/saved.json"
-t "stores the home folder as @HOME@" grep -q '"@HOME@/Downloads/web"' "$T/brave/saved.json"
-# Putting them back: into a new profile, and into one Brave already has (its other parts stay).
-bs restore "$T/brave/saved.json" "$T/brave/new/Default/Preferences"
-t "creates a profile Brave hasn't made yet" python3 -c '
-import json, os, sys; d = json.load(open(sys.argv[1]))
-assert d["brave"]["dark_mode"] == 2 and d["bookmark_bar"]["visibility_state"] == 0
-assert d["download"]["default_directory"] == os.path.expanduser("~/Downloads/web")' "$T/brave/new/Default/Preferences"
-echo '{"brave": {"dark_mode": 1, "stats": {"x": 1}}, "signin": {"allowed": false}}' > "$T/brave/old.json"
-bs restore "$T/brave/saved.json" "$T/brave/old.json"
-t "merges into a profile Brave already has" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-assert d["brave"]["dark_mode"] == 2 and d["brave"]["stats"] == {"x": 1} and d["signin"] == {"allowed": False}' "$T/brave/old.json"
-echo '{"signin.allowed": true, "brave.dark_mode": 1}' > "$T/brave/odd.json"
-bs restore "$T/brave/odd.json" "$T/brave/odd-prefs.json"
-t "puts back only allowlisted settings from a saved file" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1])); assert d == {"brave": {"dark_mode": 1}}, d' "$T/brave/odd-prefs.json"
-t "the settings file it writes is readable by you only" same "$(stat -c %a "$T/brave/old.json") $(stat -c %a "$T/brave/new/Default/Preferences")" "600 600"
-# Search engines: private windows' is an ordinary setting; normal windows' becomes a policy.
-cat > "$T/brave/search.json" <<JSON
-{"brave": {"default_private_search_provider_guid": "485bf7d3-0215-45af-87dc-538868000501"},
- "default_search_provider": {"guid": "485bf7d3-0215-45af-87dc-538868000550"},
- "default_search_provider_data": {"template_url_data": {"short_name": "Brave", "keyword": ":br",
-   "url": "https://search.brave.com/search?q={searchTerms}", "suggestions_url": "https://search.brave.com/api/suggest?q={searchTerms}",
-   "last_visited": "1", "usage_count": 7}}}
-JSON
-bs save "$T/brave/search.json" > "$T/brave/search-saved.json"
-t "saves private windows' engine as a setting" grep -q '"brave.default_private_search_provider_guid": "485bf7d3-0215-45af-87dc-538868000501"' "$T/brave/search-saved.json"
-t "saves normal windows' engine: name, keyword and addresses only" python3 -c '
-import json, sys; e = json.load(open(sys.argv[1]))["search_engine"]
-assert e == {"name": "Brave", "keyword": ":br", "url": "https://search.brave.com/search?q={searchTerms}",
-             "suggest_url": "https://search.brave.com/api/suggest?q={searchTerms}"}, e' "$T/brave/search-saved.json"
-t "turns it into a recommended policy" python3 -c '
-import json, sys; p = json.load(sys.stdin)
-assert p["DefaultSearchProviderName"] == "Brave" and p["DefaultSearchProviderEnabled"] is True
-assert p["DefaultSearchProviderSearchURL"].startswith("https://search.brave.com/")' < <(bs policy "$T/brave/search-saved.json")
-t "no saved engine, no policy" same "$(bs policy "$T/brave/saved.json")" ""
-bs restore "$T/brave/search-saved.json" "$T/brave/search-restored.json"
-t "never writes normal windows' engine into Brave's settings (Brave would replace it)" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-assert "default_search_provider_data" not in d and "default_search_provider" not in d and "search_engine" not in d
-assert d["brave"]["default_private_search_provider_guid"].endswith("501")' "$T/brave/search-restored.json"
-echo '{"brave": {"dark_mode": 1}}' > "$T/brave/none-picked.json"
-t "a profile that picked none keeps the saved engine" same \
-  "$(bs save "$T/brave/none-picked.json" "$T/brave/search-saved.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["search_engine"]["name"])')" Brave
-# What opens on start: like the search engine, a policy. A background of your own: its image
-# is copied from the dotfiles' wallpapers, or the background left as Brave's.
-cat > "$T/brave/start.json" <<JSON
-{"session": {"restore_on_startup": 4, "startup_urls": ["https://example.org/"]},
- "brave": {"new_tab_page": {"background": {"type": "custom_image", "selected_value": "mine.jpg", "random": false},
-                            "custom_background_image_list": ["mine.jpg"]}}}
-JSON
-bs save "$T/brave/start.json" > "$T/brave/start-saved.json"
-t "saves what opens on start, with its pages" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-assert d["startup"] == {"restore_on_startup": 4, "startup_urls": ["https://example.org/"]}, d
-assert d["brave.new_tab_page.background"]["selected_value"] == "mine.jpg"' "$T/brave/start-saved.json"
-t "puts it back as a recommended policy" python3 -c '
-import json, sys; p = json.load(sys.stdin)
-assert p == {"RestoreOnStartup": 4, "RestoreOnStartupURLs": ["https://example.org/"]}, p' < <(bs policy "$T/brave/start-saved.json")
-t "a profile that picked nothing keeps the saved start choice" same \
-  "$(bs save "$T/brave/none-picked.json" "$T/brave/start-saved.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["startup"]["restore_on_startup"])')" 4
-mkdir -p "$T/brave/walls"; echo "an image" > "$T/brave/walls/mine.jpg"
-bs restore "$T/brave/start-saved.json" "$T/brave/bg/Default/Preferences" "$T/brave/walls"
-t "copies your background image into the profile" same "$(cat "$T/brave/bg/Default/sanitized_background_images/mine.jpg")" "an image"
-t "the image is readable by you only" same "$(stat -c %a "$T/brave/bg/Default/sanitized_background_images/mine.jpg")" 600
-t "and sets it as the background" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))["brave"]["new_tab_page"]
-assert d["background"]["selected_value"] == "mine.jpg" and d["custom_background_image_list"] == ["mine.jpg"]
-assert "session" not in json.load(open(sys.argv[1]))' "$T/brave/bg/Default/Preferences"
-bs restore "$T/brave/start-saved.json" "$T/brave/nobg/Default/Preferences" "$T/brave/empty-walls" 2>/dev/null
-t "without the image, the background stays Brave's" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1])).get("brave", {}).get("new_tab_page", {})
-assert "background" not in d and d.get("custom_background_image_list") == [], d' "$T/brave/nobg/Default/Preferences"
-# Extensions and themes: Chrome Web Store ones only, as IDs and names.
-cat > "$T/brave/ext.json" <<JSON
-{"extensions": {"pinned_extensions": ["bbbb"], "settings": {
-   "bbbb": {"from_webstore": true, "location": 1, "manifest": {"name": "Bitwarden"}, "preferences": {"secret": "x"}},
-   "tttt": {"from_webstore": true, "location": 1, "manifest": {"name": "A Theme", "theme": {"colors": {}}}},
-   "cccc": {"from_webstore": false, "location": 5, "manifest": {"name": "Chrome PDF Viewer"}},
-   "dddd": {"from_webstore": true, "location": 1, "was_installed_by_default": true, "manifest": {"name": "Default one"}},
-   "eeee": {}}},
- "toolbar": {"pinned_actions": ["kActionShowDownloads"]}}
-JSON
-bs save "$T/brave/ext.json" > "$T/brave/ext-saved.json"
-t "saves Web Store extensions and themes, by name" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-assert d["extensions"] == [{"id": "tttt", "name": "A Theme", "theme": True}, {"id": "bbbb", "name": "Bitwarden"}], d["extensions"]
-assert d["toolbar.pinned_actions"] == ["kActionShowDownloads"] and d["extensions.pinned_extensions"] == ["bbbb"]' "$T/brave/ext-saved.json"
-t "never their data" not grep -q secret "$T/brave/ext-saved.json"
-t "lists the ones a profile is missing" same "$(bs missing "$T/brave/ext-saved.json" "$T/brave/start.json")" "$(printf 'tttt A Theme\nbbbb Bitwarden')"
-t "and none when it has them" same "$(bs missing "$T/brave/ext-saved.json" "$T/brave/ext.json")" ""
-# Shields' levels for every site: only the "*,*" entries, never a site's own.
-cat > "$T/brave/shields.json" <<JSON
-{"brave": {"cosmetic_filtering_migration": true},
- "profile": {"content_settings": {"exceptions": {
-   "shieldsAds": {"*,*": {"last_modified": "1", "setting": 2}, "https://secret.example,*": {"setting": 1}},
-   "cosmeticFilteringV2": {"*,*": {"setting": {"cosmeticFilteringV2": 1}}},
-   "cookies": {"https://secret.example,*": {"setting": 1}}}}}}
-JSON
-bs save "$T/brave/shields.json" > "$T/brave/shields-saved.json"
-t "saves every site's Shields levels" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-assert d["shields"] == {"cosmeticFilteringV2": {"cosmeticFilteringV2": 1}, "shieldsAds": 2}, d["shields"]
-assert d["brave.cosmetic_filtering_migration"] is True' "$T/brave/shields-saved.json"
-t "and not a single site's" not grep -q secret "$T/brave/shields-saved.json"
-echo '{"profile": {"content_settings": {"exceptions": {"shieldsAds": {"https://mine.example,*": {"setting": 1}}}}}}' > "$T/brave/shields-old.json"
-bs restore "$T/brave/shields-saved.json" "$T/brave/shields-old.json"
-t "puts them back, keeping a site's own and the marker Brave needs" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1])); ex = d["profile"]["content_settings"]["exceptions"]
-assert ex["shieldsAds"] == {"https://mine.example,*": {"setting": 1}, "*,*": {"setting": 2}}, ex
-assert ex["cosmeticFilteringV2"]["*,*"] == {"setting": {"cosmeticFilteringV2": 1}}
-assert d["brave"]["cosmetic_filtering_migration"] is True' "$T/brave/shields-old.json"
-# Content filtering: from Local State, next to the profile's folder, never the rest of it.
-mkdir -p "$T/brave/ls/Default"
-echo '{"brave": {"dark_mode": 1}}' > "$T/brave/ls/Default/Preferences"
-cat > "$T/brave/ls/Local State" <<'JSON'
-{"os_crypt": {"encrypted_key": "secret-key"}, "profile": {"info_cache": {"Default": {"user_name": "secret@example.org"}}},
- "brave": {"ad_block": {"checked_all_default_regions": true, "cookie_list_setting_touched": true, "debug_mode": true,
-   "custom_filters": "||ads.example.org^",
-   "regional_filters": {"AAAA": {"enabled": true}, "BBBB": {"enabled": false}},
-   "list_subscriptions": {"https://lists.example.org/mine.txt": {"enabled": true, "title": "Mine", "last_update_attempt": "1", "expires": 7}}},
-   "stats": {"secret": 1}}}
-JSON
-bs save "$T/brave/ls/Default/Preferences" > "$T/brave/ls-saved.json"
-t "saves content filtering from Local State" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))["local_state"]
-assert d == {"brave.ad_block.checked_all_default_regions": True, "brave.ad_block.cookie_list_setting_touched": True,
-             "brave.ad_block.custom_filters": "||ads.example.org^",
-             "brave.ad_block.regional_filters": {"AAAA": {"enabled": True}, "BBBB": {"enabled": False}},
-             "brave.ad_block.list_subscriptions": {"https://lists.example.org/mine.txt": {"enabled": True, "name": "Mine"}}}, d' "$T/brave/ls-saved.json"
-t "and nothing else from it" not grep -qE 'secret|debug_mode|last_update|title' "$T/brave/ls-saved.json"
-t "no Local State, nothing saved from it" not grep -q local_state "$T/brave/saved.json"
-# Back into a Local State Brave already has: its other parts, and a subscription's download
-# record, stay; and into one Brave hasn't made yet.
-mkdir -p "$T/brave/ls2/Default"
-cat > "$T/brave/ls2/Local State" <<'JSON'
-{"os_crypt": {"encrypted_key": "kept-key"}, "brave": {"ad_block": {"custom_filters": "old",
-   "regional_filters": {"CCCC": {"enabled": true}, "BBBB": {"enabled": true}},
-   "list_subscriptions": {"https://lists.example.org/mine.txt": {"enabled": false, "last_update_attempt": "9"}}}}}
-JSON
-bs restore "$T/brave/ls-saved.json" "$T/brave/ls2/Default/Preferences"
-t "puts content filtering back into Local State, keeping the rest" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1])); ab = d["brave"]["ad_block"]
-assert d["os_crypt"] == {"encrypted_key": "kept-key"} and ab["custom_filters"] == "||ads.example.org^"
-assert ab["regional_filters"] == {"AAAA": {"enabled": True}, "BBBB": {"enabled": False}, "CCCC": {"enabled": True}}, ab
-assert ab["list_subscriptions"] == {"https://lists.example.org/mine.txt": {"enabled": True, "last_update_attempt": "9"}}, ab
-assert ab["checked_all_default_regions"] is True' "$T/brave/ls2/Local State"
-t "Local State stays readable by you only" same "$(stat -c %a "$T/brave/ls2/Local State")" 600
-bs restore "$T/brave/ls-saved.json" "$T/brave/ls3/Default/Preferences"
-t "creates Local State if Brave hasn't" python3 -c '
-import json, sys; ab = json.load(open(sys.argv[1]))["brave"]["ad_block"]; assert ab["custom_filters"] == "||ads.example.org^"' "$T/brave/ls3/Local State"
-echo '{"local_state": {"os_crypt.encrypted_key": "x", "brave.ad_block.debug_mode": true, "brave.ad_block.custom_filters": "a"}}' > "$T/brave/ls-odd.json"
-bs restore "$T/brave/ls-odd.json" "$T/brave/ls4/Default/Preferences"
-t "puts back only allowlisted Local State settings from a saved file" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1])); assert d == {"brave": {"ad_block": {"custom_filters": "a"}}}, d' "$T/brave/ls4/Local State"
-t "no saved content filtering, Local State untouched" not test -e "$T/brave/new/Local State"
-# (Less the names: a subscription's comes back once Brave downloads it again.)
-t "content filtering saved, put back and saved again is the same" same "$(bs save "$T/brave/ls3/Default/Preferences")" \
-  "$(python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))
-for lists in d["local_state"].values():
-    for e in lists.values() if isinstance(lists, dict) else []:
-        e.pop("name", None)
-json.dump(d, sys.stdout, indent=1, sort_keys=True); print()' "$T/brave/ls-saved.json")"
-# Names: from Brave's list catalog (the newest, if there are two), and a subscription's title.
-mkdir -p "$T/brave/ls/comp/1.0.1" "$T/brave/ls/comp/1.0.2"
-echo '[{"uuid": "AAAA", "title": "Old name"}]' > "$T/brave/ls/comp/1.0.1/list_catalog.json"
-echo '[{"uuid": "AAAA", "title": "List A", "desc": "x"}, {"uuid": "ZZZZ", "title": "Not on"}]' > "$T/brave/ls/comp/1.0.2/list_catalog.json"
-touch -d '1 hour ago' "$T/brave/ls/comp/1.0.1/list_catalog.json"
-bs save "$T/brave/ls/Default/Preferences" > "$T/brave/ls-named.json"
-t "saves each filter list's name next to its ID" python3 -c '
-import json, sys; d = json.load(open(sys.argv[1]))["local_state"]
-assert d["brave.ad_block.regional_filters"] == {"AAAA": {"enabled": True, "name": "List A"}, "BBBB": {"enabled": False}}, d
-assert d["brave.ad_block.list_subscriptions"] == {"https://lists.example.org/mine.txt": {"enabled": True, "name": "Mine"}}, d' "$T/brave/ls-named.json"
-bs restore "$T/brave/ls-named.json" "$T/brave/ls5/Default/Preferences"
-t "and leaves the names out when putting them back" python3 -c '
-import json, sys; ab = json.load(open(sys.argv[1]))["brave"]["ad_block"]
-assert ab["regional_filters"] == {"AAAA": {"enabled": True}, "BBBB": {"enabled": False}}, ab
-assert ab["list_subscriptions"] == {"https://lists.example.org/mine.txt": {"enabled": True}}, ab' "$T/brave/ls5/Local State"
-echo '{"translate_allowlists": {"de": "en"}, "translate_blocked_languages": ["fr"], "translate_recent_target": "en", "translate_site_blocklist_with_time": {"secret.example": "1"}, "translate_accepted_count": {"de": 3}}' > "$T/brave/tr.json"
-t "saves the languages to always and never translate, not sites or counts" python3 -c '
-import json, sys; d = json.load(sys.stdin)
-assert d == {"translate_allowlists": {"de": "en"}, "translate_blocked_languages": ["fr"], "translate_recent_target": "en"}, d' < <(bs save "$T/brave/tr.json")
-echo '{"custom_links": {"initialized": true, "list": [{"isMostVisited": false, "title": "Mine", "url": "https://example.org/"}, {"isMostVisited": true, "title": "From history", "url": "https://secret.example/"}]}}' > "$T/brave/links.json"
-t "saves the new tab shortcuts you added, not ones from your history" python3 -c '
-import json, sys; d = json.load(sys.stdin)["custom_links"]
-assert d == {"initialized": True, "list": [{"isMostVisited": False, "title": "Mine", "url": "https://example.org/"}]}, d' < <(bs save "$T/brave/links.json")
-t "a profile saved, put back and saved again is the same" same "$(bs save "$T/brave/new/Default/Preferences")" "$(cat "$T/brave/saved.json")"
-
-echo "Snapshots (dot save, dot push)"
-# A stand-in dconf: `dump` prints one setting, except for a folder with nothing set.
-printf '#!/bin/sh\n[ "$1" = dump ] && [ "$2" = /org/gnome/desktop/wm/keybindings/ ] && exit 0\n[ "$1" = dump ] && printf "[/]\\nk=1\\n"\nexit 0\n' > "$T/bin/dconf"
-chmod +x "$T/bin/dconf"
-dump_ok() { PATH="$T/bin:$PATH" bash "$ROOT/scripts/dump-desktop-settings.sh" > "$T/desktop.dconf" && grep -q '^\[org/gnome/deja-dup\]' "$T/desktop.dconf"; }
-t "an empty dconf folder doesn't stop the desktop settings halfway" dump_ok
-cp -r "$SETUP" "$T/snap-setup"; before="$(sha256sum < "$T/snap-setup/desktop-settings.dconf")"
-printf '#!/bin/sh\nexit 1\n' > "$T/bin/dconf"
-snap_rc=0; PATH="$T/bin:$PATH" bash "$ROOT/scripts/snapshot.sh" "$T/snap-setup" >/dev/null 2>&1 || snap_rc=$?
-t "a failed read of the desktop settings makes snapshot.sh fail" same "$snap_rc" 1
-t "... and leaves the saved desktop-settings.dconf as it was" same "$(sha256sum < "$T/snap-setup/desktop-settings.dconf")" "$before"
-t "... with no half-written file left" not test -e "$T/snap-setup/desktop-settings.dconf.new"
-mv "$T/bin/dconf" "$T/bin/dconf.off"   # (later checks use no dconf)
 
 echo "What the dotfiles added (dot uninstall removes only these)"
 ADDED_FILE="$T/state/added" WEEKLY_JOB="$T/no-weekly-job"   # (this computer may have the real one)
@@ -602,30 +356,8 @@ trap_kept() {
     quiet test true >/dev/null 2>&1 </dev/null; [[ -n "$(trap -p TERM)" ]]' _ "$ROOT"
 }
 t "quiet() keeps the progress panel's TERM trap" trap_kept
-fix_run() {   # fix_run <command>: one dot check fix of a "demo" problem, answered yes
-  bash -c 'source "$1/bin/lib.sh"; for f in fix_why fix_step; do source <(sed -n "/^$f() {/,/^}/p" "$1/bin/check.sh"); done
-    YES_ALL=1; declare -A FIX_WHY=([demo]=$'"'"'the demo is broken\n'"'"')
-    half() { false; echo "    KEPT-GOING"; }
-    fix_step demo "A fix" "Fix it?" "$2"; [[ "${FAILED[*]}" == "A fix" ]] && echo MARKED-FAILED' _ "$ROOT" "$1"
-}
-t "a dot check fix stops at its first error and is marked failed" same "$(fix_run half | grep -cE 'KEPT-GOING|MARKED-FAILED')" 1
-t "it shows the fix's problems before asking" grep -q '✘ the demo is broken' <<< "$(fix_run true)"
-# Saving, at the end of the fixes: the snapshots, then GitHub, each asked on its own.
 t "ask_no: no terminal means no" not bash -c 'source "$1/bin/lib.sh"; YES_ALL=0; ask_no "Push?" < /dev/null' _ "$ROOT"
 t "ask_no: yes to everything still says yes" bash -c 'source "$1/bin/lib.sh"; YES_ALL=1; ask_no "Push?" >/dev/null' _ "$ROOT"
-saving() {   # saving <fixes> <answer to the snapshots: ok or skip>: the steps the end of dot check offers
-  bash -c 'source "$1/bin/lib.sh"
-    FIXES=" $2 " ANSWER="$3" DOTFILES=/dots VAULT=/none RESULTS=()
-    has_fix() { [[ "$FIXES" == *" $1 "* ]]; }
-    repo_state() { echo uncommitted; }
-    fix_step() { echo "$1: asked with ${FIX_ASK:-ask}, runs ${*:4}"; RESULTS+=("$ANSWER|$2|0"); }
-    eval "$(sed -n "/^# Saving last/,/^summary$/p" "$1/bin/check.sh" | sed "\$d")"' _ "$ROOT" "$1" "$2"
-}
-t "saving: the snapshots first (Enter = yes), then GitHub (Enter = no)" same "$(saving save ok)" \
-  $'save: asked with ask, runs refresh_snapshots\npush: asked with ask_no, runs /dots/dot push --yes'
-t "saving: snapshots declined, so the push doesn't refresh them either" same "$(saving save skip | tail -1)" \
-  "push: asked with ask_no, runs /dots/dot push --yes --no-snapshot"
-t "saving: nothing to refresh, just the push" same "$(saving push ok)" "push: asked with ask_no, runs /dots/dot push --yes"
 sed -n '/^# Remember what was picked/,/^fi$/p' "$ROOT/bootstrap.sh" > "$T/choices.sh"
 mkdir -p "$HOME/.config/dotfiles"; echo terminal > "$HOME/.config/dotfiles/choices"
 DOTFILES_CHOICES='' DOTFILES_SKIP='' bash "$T/choices.sh" >/dev/null
@@ -636,7 +368,7 @@ group_end; } > "$GROUPS_OUT/2" 2>&1 &
 echo "The dot command"
 mkdir -p "$T/dotcopy/bin"; cp "$ROOT/dot" "$T/dotcopy/"; cp "$ROOT/bin/lib.sh" "$T/dotcopy/bin/"
 mkdir -p "$T/dotcopy/scripts"
-for s in bin/uninstall.sh bin/check.sh scripts/test-vm.sh; do
+for s in bin/uninstall.sh scripts/test-vm.sh; do
   printf '#!/bin/sh\ntouch "%s/ran"\n' "$T/dotcopy" > "$T/dotcopy/$s"; chmod +x "$T/dotcopy/$s"
 done
 dot_rc() { local rc=0; "$T/dotcopy/dot" "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
@@ -783,67 +515,7 @@ t "... and turns Markdown into the site's HTML" same "$(site_py $'## The `dot` m
 
 group_end; } > "$GROUPS_OUT/3" 2>&1 &
 
-# (with the weekly reminder: it counts the backups this section leaves in the home folder)
 { group_start 4
-echo "dot check: the record and backups"
-load_fn bin/check.sh adopt_record
-ADDED_FILE="$T/state/adopt"; printf 'legacy\n' > "$ADDED_FILE"
-t "a legacy record is noticed" added_is_legacy
-adopted() (   # ( ): the stand-ins below stay in here
-  added_candidates() { printf 'app:chrome|Google Chrome\npkg:vlc|vlc (Ubuntu app)\n'; }
-  ui_gum() { false; }; ask() { [[ "$1" != *vlc* ]]; }   # "you had VLC before"
-  adopt_record >/dev/null
-)
-adopted
-t "your answers replace it: only what the dotfiles added" same "$(grep -v '^#' "$ADDED_FILE")" app:chrome
-t "... and it's no longer legacy" not added_is_legacy
-t "added_candidates runs on this computer" eval 'added_candidates >/dev/null'
-load_fn bin/check.sh dotfiles_backups
-mkdir -p "$HOME/.config/qBittorrent"
-touch "$HOME/.bashrc.orig" "$HOME/.bashrc.orig.20261122-101010" "$HOME/.config/qBittorrent/qBittorrent.conf.prev"
-t "dot check lists the backups dot install made" same "$(dotfiles_backups | sed "s|$HOME/||" | sort | tr '\n' ' ')" \
-  ".bashrc.orig .bashrc.orig.20261122-101010 .config/qBittorrent/qBittorrent.conf.prev "
-
-# Backups: on, off, never run (a new computer, nowhere to back up to yet), or behind.
-load_fn bin/check.sh backups_state
-backups_with() (   # backups_with <periodic> <last-backup, as gsettings shows it> [interval]: what it says
-  gsettings() {    # ( ): this stand-in stays in here
-    case "$1 ${3:-}" in
-      "list-keys "*) return 0 ;;
-      "get periodic") echo "$bk_periodic" ;;
-      "get last-backup") echo "$bk_last" ;;
-      "get periodic-period") echo "${bk_interval:-7}" ;;
-    esac
-  }
-  bk_periodic="$1" bk_last="$2" bk_interval="${3:-}"
-  backups_state
-)
-days_ago() { printf "'%s'" "$(date -d "-$1 days" --iso-8601=seconds)"; }
-t "backups: off" same "$(backups_with false "''")" off
-t "backups: on, but none has run yet (a new computer) is never, not on" same "$(backups_with true "''")" never
-t "backups: on, the last one 3 days ago" same "$(backups_with true "$(days_ago 3)")" "on 3"
-t "backups: more than twice the interval ago is late" same "$(backups_with true "$(days_ago 20)" 7)" "late 20"
-t "backups: a month-long interval isn't late at 20 days" same "$(backups_with true "$(days_ago 20)" 30)" "on 20"
-t "backups: Backups not installed says nothing" same "$(gsettings() { return 1; }; backups_state)" ""
-
-echo "The weekly reminder (check.sh --notify)"
-# notify-send is a stand-in, so no real notification pops up.
-printf '#!/bin/sh\nexit 0\n' > "$T/bin/notify-send"; chmod +x "$T/bin/notify-send"
-remind() { PATH="$T/bin:$PATH" ADDED_FILE="$1" timeout 120 bash "$ROOT/bin/check.sh" --notify 2>/dev/null; }
-mkdir -p "$T/state" && printf 'legacy\n' > "$T/state/remind-legacy"
-for day in 1 2 3; do touch "$HOME/.bashrc.orig.2026010$day-000000"; done   # 6, with the 3 from above
-reminder="$(remind "$T/state/remind-legacy")"
-t "it mentions a legacy record" grep -q "which apps you had before" <<< "$reminder"
-t "it mentions backups once they pile up (6)" grep -q "6 backups of files the dotfiles replaced" <<< "$reminder"
-rm -f "$HOME"/.bashrc.orig.2026010?-000000
-printf '# answered\n' > "$T/state/remind-answered"
-reminder="$(remind "$T/state/remind-answered")"
-t "... but not once the record is answered" not grep -q "which apps you had before" <<< "$reminder"
-t "... nor for a few backups (3)" not grep -q "backups of files the dotfiles replaced" <<< "$reminder"
-
-group_end; } > "$GROUPS_OUT/4" 2>&1 &
-
-{ group_start 5
 echo "The virtual machine test (scripts/test-vm.sh)"
 # Only its pieces that need no machine: the command it pastes, the machine's description
 # and the installer's answers. (Run in a bash of their own: sourcing it redefines ok().)
@@ -886,17 +558,11 @@ t "every app: entry has its APP_PARTS" bash -c '
 t "every APP_PARTS entry is in APPS" bash -c '
   for c in $1; do printf "%s\n" "${@:2}" | grep -q "^$c|" || { echo "      $c is in APP_PARTS but not APPS"; exit 1; }; done' \
   _ "${!APP_PARTS[*]}" "${APPS[@]}"
-t "every check function in APPS exists" bash -c '
-  for e in "${@:2}"; do IFS="|" read -r _ _ check _ <<< "$e"
-    [[ "$check" == check_* ]] || continue
-    grep -q "^$check() {" "$1" || { echo "      no function $check"; exit 1; }; done' \
-  _ "$ROOT/bin/apps-list.sh" "${APPS[@]}"
-t "APP_PACKAGES has each app's packages" bash -c '[[ " $* " == *" google-chrome-stable "* && " $* " == *" steam-launcher "* ]]' _ "${APP_PACKAGES[@]}"
 t "every DCONF_FILES file is in setup/" bash -c 'for e in "${@:2}"; do [[ -f "$1/${e%%|*}" ]] || exit 1; done' _ "$SETUP" "${DCONF_FILES[@]}"
-group_end; } > "$GROUPS_OUT/5" 2>&1 &
+group_end; } > "$GROUPS_OUT/4" 2>&1 &
 
 wait
-for g in 1 2 3 4 5; do
+for g in 1 2 3 4; do
   grep -v '^##counts ' "$GROUPS_OUT/$g"
   read -r _ gn gfails < <(grep '^##counts ' "$GROUPS_OUT/$g") || { echo "  ✘ group $g stopped before its end"; gn=0 gfails=1; }
   n=$((n + gn)) fails=$((fails + gfails))

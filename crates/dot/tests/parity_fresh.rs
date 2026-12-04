@@ -1,5 +1,5 @@
 //! dot fresh against the bash that stays: the same terminal tools as lib.sh's TOOLS (which
-//! dot check reads), the same system check as bootstrap.sh's copy (on made-up
+//! dot uninstall reads), the same system check as bootstrap.sh's copy (on made-up
 //! /etc/os-release files and desktops), and with `-- --ignored`, a dry run on this computer,
 //! over the network, where no step may fail.
 

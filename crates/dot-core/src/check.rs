@@ -1,0 +1,2137 @@
+//! dot check: is this computer still set up the way ~/code/github/dotfiles describes? It
+//! changes nothing unless you say yes to a fix, and never commits by itself.
+//!
+//! - [`Mode::Full`]: links, tools, apps, firewall, Flatpaks, extensions, signing, backups,
+//!   scheduled jobs, Obsidian, unsaved changes; if anything is wrong, asks whether to fix it,
+//!   then offers each fix in order (asks before each; Enter = yes, except for saving to
+//!   GitHub, the last one: Enter = no).
+//! - [`Mode::Fix`]: the same, without the first question.
+//! - [`Mode::Notify`]: only "anything to save? backups off or not running?", as a desktop
+//!   notification (the weekly reminder, dotfiles-reminder.service).
+//!
+//! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app;
+//! the lines are worded the same, so what you knew from it still fits.)
+
+use crate::added;
+use crate::apps::{self, Apps, Status};
+use crate::brave;
+use crate::choices::{Choices, list_of};
+use crate::fonts;
+use crate::fresh::TOOLS;
+use crate::git;
+use crate::links;
+use crate::paths::Paths;
+use crate::repo;
+use crate::root::Root;
+use crate::snapshot;
+use crate::step::{Ctx, have};
+use crate::style::Style;
+use crate::ui::{self, Answer, Event, Mark, Outcome, Question, Ui};
+use dot_privileged::{AptAction, Op};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Full,
+    Fix,
+    Notify,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub mode: Mode,
+    /// Someone is there to ask whether to fix what's wrong (a terminal, not "yes to
+    /// everything"): else a full check ends with how to fix it later.
+    pub can_ask: bool,
+}
+
+/// The fixes, in the order they're offered: pull first, so everything after works on the
+/// latest version; the dot app and the tools before what needs them; apps before dot
+/// install (VS Code's extensions, Obsidian); saving to GitHub last, after anything that
+/// changed files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fix {
+    Pull,
+    Tools,
+    App,
+    Apps,
+    Install,
+    Ssh,
+    AddApt,
+    AddOther,
+    Record,
+    BraveExt,
+    Backups,
+    GhKeys,
+    Restart,
+    NvidiaKernel,
+    Save,
+    Push,
+}
+
+/// The GitHub CLI's scopes that can add SSH keys to your account: dot ssh needs them
+/// briefly; left in place, a leaked gh token could add someone else's key.
+pub const GH_KEY_SCOPES: &str = "admin:public_key,admin:ssh_signing_key";
+
+/// Added by Ubuntu itself (language support adds dictionaries for your languages).
+const UBUNTU_AUTO_PACKAGES: &[&str] = &[
+    "language-pack-*",
+    "hunspell-*",
+    "hyphen-*",
+    "mythes-*",
+    "wbritish",
+    "wamerican",
+];
+
+/// The weekly reminder mentions backups from this many on.
+const BACKUPS_PILED_UP: usize = 5;
+
+// --- What it looks at ------------------------------------------------------------------
+
+fn output(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn works(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The packages installed by hand in apt's history (not as a dependency, and not by
+/// Ubuntu's installer or its automatic updates), sorted, once each.
+pub fn installed_by_hand(history: &str) -> Vec<String> {
+    let mut mine = false;
+    let mut out = std::collections::BTreeSet::new();
+    for line in history.lines() {
+        if line.starts_with("Commandline:") {
+            mine = ![
+                "force-unsafe-io",
+                "pkgDepCache::AutoInstall",
+                "unattended-upgrade",
+            ]
+            .iter()
+            .any(|m| line.contains(m));
+        } else if let Some(list) = line.strip_prefix("Install: ")
+            && mine
+        {
+            for part in list.split("), ") {
+                if !part.contains("automatic") {
+                    let name = part.split([':', ' ']).next().unwrap_or_default();
+                    if !name.is_empty() {
+                        out.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Ubuntu packages you installed yourself (apt, App Center, a .deb) that are still
+/// installed but in none of the dotfiles lists, so a new computer wouldn't get them. A line
+/// "-name" in setup/apt-packages.txt marks one as "on purpose, not for new computers".
+fn unsaved_apt_packages(paths: &Paths) -> Vec<String> {
+    let mut known: Vec<String> = TOOLS
+        .iter()
+        .chain(apps::own_packages().iter())
+        .chain(UBUNTU_AUTO_PACKAGES)
+        .map(|s| (*s).to_owned())
+        .collect();
+    known.push("dotfiles".into()); // the dot app itself, which bootstrap.sh installs
+    let saved = std::fs::read_to_string(paths.setup().join("apt-packages.txt")).unwrap_or_default();
+    for l in saved.lines() {
+        let l = l.split('#').next().unwrap_or_default();
+        if let Some(w) = l.split_whitespace().next() {
+            known.push(w.trim_start_matches('-').to_owned());
+        }
+    }
+    let manual = output("apt-mark", &["showmanual"]).unwrap_or_default();
+    let mut history = std::fs::read_to_string("/var/log/apt/history.log").unwrap_or_default();
+    let mut old: Vec<PathBuf> = std::fs::read_dir("/var/log/apt")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy();
+            n.starts_with("history.log.") && n.ends_with(".gz")
+        })
+        .collect();
+    old.sort();
+    for f in old {
+        if let Some(text) = output("zcat", &[&f.to_string_lossy()]) {
+            history += &text;
+        }
+    }
+    let unsaved: Vec<String> = installed_by_hand(&history)
+        .into_iter()
+        .filter(|p| manual.lines().any(|m| m == p)) // removed, or only a dependency
+        .filter(|p| !known.iter().any(|k| apps::glob(k, p)))
+        .collect();
+    sorted_as_sort_does(unsaved)
+}
+
+/// In the order `sort` puts them (by this computer's language, not byte by byte: "rustc"
+/// before "rust-clippy"), as the lists dot check shows always were.
+fn sorted_as_sort_does(lines: Vec<String>) -> Vec<String> {
+    if lines.len() < 2 {
+        return lines;
+    }
+    let sorted = Command::new("sort")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin
+                .take()
+                .expect("piped")
+                .write_all((lines.join("\n") + "\n").as_bytes())?;
+            c.wait_with_output()
+        });
+    match sorted {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        _ => lines,
+    }
+}
+
+/// The sources apt labels as Ubuntu's own (o=Ubuntu, so any mirror), from `apt-cache
+/// policy`: "<address> <suite/part>" each.
+pub fn ubuntu_sources(policy: &str) -> Vec<String> {
+    let addr = regex::Regex::new(r"^(https?|ftp|file|cdrom|mirror\+[a-z]+):").expect("a regex");
+    let mut src = String::new();
+    let mut out = Vec::new();
+    for line in policy.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() >= 3 && addr.is_match(f[1]) {
+            src = format!("{} {}", f[1], f[2]);
+        } else if line.starts_with(' ')
+            && line.trim_start().starts_with("release ")
+            && line.contains("o=Ubuntu,")
+        {
+            out.push(src.clone());
+        }
+    }
+    out
+}
+
+/// Can Ubuntu's own archive install it? Apps that only come from their maker's source, a
+/// PPA or a downloaded .deb can't go in setup/apt-packages.txt: a new computer doesn't have
+/// that source.
+fn from_ubuntu(package: &str, ubuntu: &[String]) -> bool {
+    output("apt-cache", &["madison", package])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let place = l.split('|').nth(2)?;
+            let mut w = place.split_whitespace();
+            Some(format!("{} {}", w.next()?, w.next()?))
+        })
+        .any(|s| ubuntu.contains(&s))
+}
+
+/// Apps you installed that aren't saved: from Ubuntu (for setup/apt-packages.txt), and only
+/// from a maker's source, a PPA or a .deb (for dot apps).
+fn find_unsaved(paths: &Paths) -> (Vec<String>, Vec<String>) {
+    let unsaved = unsaved_apt_packages(paths);
+    if unsaved.is_empty() {
+        return (vec![], vec![]);
+    }
+    let ubuntu = ubuntu_sources(&output("apt-cache", &["policy"]).unwrap_or_default());
+    unsaved.into_iter().partition(|p| from_ubuntu(p, &ubuntu))
+}
+
+/// What differs between two folders, as names: "file", "folder/new (new)", "gone (gone)".
+pub fn differences(a: &Path, b: &Path) -> Vec<String> {
+    fn walk(a: &Path, b: &Path, rel: &Path, out: &mut Vec<String>) {
+        let names = |d: &Path| -> std::collections::BTreeSet<std::ffi::OsString> {
+            std::fs::read_dir(d)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect()
+        };
+        let (na, nb) = (names(a), names(b));
+        for n in na.union(&nb) {
+            let (pa, pb, r) = (a.join(n), b.join(n), rel.join(n));
+            let shown = r.to_string_lossy().into_owned();
+            match (na.contains(n), nb.contains(n)) {
+                (true, false) => out.push(format!("{shown} (gone)")),
+                (false, true) => out.push(format!("{shown} (new)")),
+                _ => {
+                    if pa.is_dir() && pb.is_dir() {
+                        walk(&pa, &pb, &r, out);
+                    } else if std::fs::read(&pa).ok() != std::fs::read(&pb).ok() {
+                        out.push(shown);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(a, b, Path::new(""), &mut out);
+    out
+}
+
+/// Fresh snapshots, written into a copy of setup/ (so looking doesn't change it): the copy
+/// (kept while the TempDir lives).
+fn fresh_snapshots(paths: &Paths) -> Option<tempfile::TempDir> {
+    let tmp = tempfile::tempdir().ok()?;
+    let ok = Command::new("cp")
+        .arg("-r")
+        .arg(paths.setup())
+        .arg(tmp.path().join("setup"))
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        return None;
+    }
+    let _ = snapshot::write(paths, &tmp.path().join("setup"));
+    Some(tmp)
+}
+
+/// The snapshots that differ from this computer.
+fn stale_snapshots(paths: &Paths) -> Vec<String> {
+    fresh_snapshots(paths)
+        .map(|tmp| differences(&paths.setup(), &tmp.path().join("setup")))
+        .unwrap_or_default()
+}
+
+/// Backups dot install made when it replaced a file: <name>.orig (yours from before the
+/// dotfiles), <name>.orig.<date> and <name>.prev (replaced later). Not a problem, just
+/// listed so they don't pile up unseen. dot uninstall puts the .orig ones back.
+pub fn dotfiles_backups(paths: &Paths) -> Vec<PathBuf> {
+    let home = &paths.home;
+    let mut out = Vec::new();
+    let all = Choices::from("", "", None).packages();
+    for f in links::config_files(&paths.config_dir(), &all) {
+        let at = home.join(&f.rel);
+        let orig = PathBuf::from(format!("{}.orig", at.display()));
+        if std::fs::symlink_metadata(&orig).is_ok() {
+            out.push(orig);
+        }
+        let dir = at.parent().expect("in the home folder");
+        let prefix = format!(
+            "{}.orig.",
+            at.file_name().unwrap_or_default().to_string_lossy()
+        );
+        let mut dated: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| e.path())
+            .collect();
+        dated.sort();
+        out.extend(dated);
+    }
+    let cfg = home.join(".config");
+    let ends = |dir: &Path, end: &str| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(end))
+            .collect();
+        v.sort();
+        v
+    };
+    for name in ["mimeapps.list", "monitors.xml"] {
+        for ext in ["orig", "prev"] {
+            out.push(cfg.join(format!("{name}.{ext}")));
+        }
+    }
+    for ext in ["orig", "prev"] {
+        out.push(cfg.join(format!("qBittorrent/qBittorrent.conf.{ext}")));
+    }
+    for ext in [".orig", ".prev"] {
+        out.extend(ends(&cfg.join("qBittorrent/themes"), ext));
+    }
+    for ext in [".desktop.orig", ".desktop.prev"] {
+        out.extend(ends(&cfg.join("autostart"), ext));
+    }
+    let mut flatpak_apps: Vec<PathBuf> = std::fs::read_dir(home.join(".var/app"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    flatpak_apps.sort();
+    for ext in ["orig", "prev"] {
+        for app in &flatpak_apps {
+            out.push(app.join(format!("config/fontconfig/fonts.conf.{ext}")));
+        }
+    }
+    out.retain(|p| std::fs::symlink_metadata(p).is_ok());
+    out
+}
+
+/// Backups (Déjà Dup): is "Back Up Automatically" on, and does it back up?
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Backups {
+    /// On, and the last backup was this many days ago.
+    On(i64),
+    /// On, but the last backup was more than twice its interval ago.
+    Late(i64),
+    /// On, but no backup has finished yet: nowhere to back up to (a new computer is like
+    /// this until you connect Google Drive; setup/ doesn't save when this computer last
+    /// backed up).
+    Never,
+    Off,
+}
+
+/// How backups stand, from what Backups' settings say (None: it isn't installed).
+pub fn backups_state() -> Option<Backups> {
+    output("gsettings", &["list-keys", "org.gnome.DejaDup"])?;
+    backups_from(|k| {
+        output("gsettings", &["get", "org.gnome.DejaDup", k])
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    })
+}
+
+/// How backups stand, from Backups' settings as `get` gives them (as gsettings shows them).
+pub fn backups_from(get: impl Fn(&str) -> String) -> Option<Backups> {
+    if get("periodic") != "true" {
+        return Some(Backups::Off);
+    }
+    let last = get("last-backup").replace('\'', "");
+    // (Not date -d on an empty value: that's midnight today.)
+    let when = (!last.is_empty())
+        .then(|| output("date", &["-d", &last, "+%s"]))
+        .flatten()
+        .and_then(|s| s.trim().parse::<i64>().ok());
+    let Some(when) = when else {
+        return Some(Backups::Never);
+    };
+    let period: i64 = get("periodic-period")
+        .split_whitespace()
+        .last()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(7);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let days = (now - when) / 86400;
+    Some(if days > 2 * period {
+        Backups::Late(days)
+    } else {
+        Backups::On(days)
+    })
+}
+
+fn ago(days: i64) -> String {
+    match days {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        n => format!("{n} days ago"),
+    }
+}
+
+/// "uncommitted", "unpushed", "uncommitted and unpushed", or "" when it's all on GitHub.
+pub fn repo_state(dir: &Path) -> String {
+    let mut s = Vec::new();
+    if git::output(dir, &["status", "--porcelain"]).is_some_and(|o| !o.trim().is_empty()) {
+        s.push("uncommitted");
+    }
+    if git::output(dir, &["log", "--oneline", "@{u}.."]).is_some_and(|o| !o.trim().is_empty()) {
+        s.push("unpushed");
+    }
+    s.join(" and ")
+}
+
+/// The GitHub CLI's sign-in: Some(true) if it can add SSH keys, Some(false) if not, None if
+/// gh isn't signed in.
+fn gh_state() -> Option<bool> {
+    if !have("gh") || !works("gh", &["auth", "status"]) {
+        return None;
+    }
+    let headers = output("gh", &["api", "-i", "user"]).unwrap_or_default();
+    let scopes = headers
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("x-oauth-scopes:"))
+        .unwrap_or_default()
+        .to_owned();
+    Some(scopes.contains("admin:public_key") || scopes.contains("admin:ssh_signing_key"))
+}
+
+/// Was this computer set up before the record of what the dotfiles added was kept?
+pub fn added_is_legacy(home: &Path) -> bool {
+    std::fs::read_to_string(added::file_in(home)).is_ok_and(|t| t.lines().any(|l| l == "legacy"))
+}
+
+/// Replaces the record with exactly these (after you said which ones the dotfiles added):
+/// no longer legacy.
+fn added_write(home: &Path, items: &[String]) -> std::io::Result<()> {
+    let f = added::file_in(home);
+    std::fs::create_dir_all(f.parent().expect("a folder"))?;
+    let date = output("date", &["+%F"]).unwrap_or_default();
+    let mut text = format!(
+        "# What the dotfiles added to this computer (dot uninstall removes only these).\n# Written by dot check on {}, from your answers.\n",
+        date.trim()
+    );
+    for i in items {
+        text += i;
+        text += "\n";
+    }
+    std::fs::write(f, text)
+}
+
+/// "item|label" for each thing on this computer the dotfiles may have added (what dot
+/// uninstall --apps can offer), the item as the record writes it. For a computer set up
+/// before the record was kept: the fixes ask which of these the dotfiles added.
+pub fn added_candidates(paths: &Paths) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for e in apps::entries() {
+        let Some((_, packages)) = apps::APP_PACKAGES.iter().find(|(c, _)| *c == e.choice) else {
+            continue;
+        };
+        if packages.iter().any(|p| apps::installed(p)) {
+            let name = e.name.split(" (").next().unwrap_or(e.name);
+            out.push((e.choice.to_owned(), name.to_owned()));
+        }
+    }
+    // Not the ones Ubuntu's own desktop includes (like Backups), as in uninstall.sh
+    let desktop: Vec<String> = output(
+        "apt-cache",
+        &["depends", "ubuntu-desktop", "ubuntu-desktop-minimal"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let l = l.trim_start();
+        (l.starts_with("Depends:") || l.starts_with("Recommends:"))
+            .then(|| l.split_whitespace().nth(1).map(str::to_owned))
+            .flatten()
+    })
+    .collect();
+    let list = |name: &str| {
+        list_of(&std::fs::read_to_string(paths.setup().join(name)).unwrap_or_default())
+    };
+    for p in list("apt-packages.txt") {
+        if apps::installed(&p) && !desktop.contains(&p) {
+            out.push((format!("pkg:{p}"), format!("{p} (Ubuntu app)")));
+        }
+    }
+    for p in TOOLS {
+        // general tools stay anyway
+        if !["git", "curl", "gum", "gh", "stow", "flatpak"].contains(p) && apps::installed(p) {
+            out.push((format!("pkg:{p}"), format!("{p} (terminal tool)")));
+        }
+    }
+    if have("flatpak") {
+        let saved = list("flatpaks.txt");
+        for line in output("flatpak", &["list", "--app", "--columns=application,name"])
+            .unwrap_or_default()
+            .lines()
+        {
+            if let Some((id, name)) = line.split_once('\t')
+                && saved.iter().any(|s| s == id)
+            {
+                out.push((format!("flatpak:{id}"), format!("{name} (Flatpak)")));
+            }
+        }
+    }
+    for uuid in list("gnome-extensions.txt") {
+        if paths
+            .home
+            .join(".local/share/gnome-shell/extensions")
+            .join(&uuid)
+            .is_dir()
+        {
+            out.push((
+                format!("extension:{uuid}"),
+                format!("{uuid} (GNOME extension)"),
+            ));
+        }
+    }
+    if std::fs::read_to_string("/etc/ufw/ufw.conf")
+        .is_ok_and(|t| t.lines().any(|l| l == "ENABLED=yes"))
+    {
+        out.push(("firewall".into(), "the firewall (switched on)".into()));
+    }
+    if have("snap") && !works("snap", &["list", "firefox"]) {
+        out.push((
+            "snapfirefox".into(),
+            "Ubuntu's Snap Firefox (removed)".into(),
+        ));
+    }
+    out
+}
+
+// --- The check ---------------------------------------------------------------------------
+
+/// What a full check found, for the fixes after it.
+struct Found<'a> {
+    paths: &'a Paths,
+    ui: &'a dyn Ui,
+    problems: usize,
+    /// Each fix's ✘ lines, shown before it's offered.
+    why: BTreeMap<Fix, Vec<String>>,
+    missing_tools: Vec<String>,
+    unsaved: Vec<String>,
+    unsaved_other: Vec<String>,
+    brave_missing: Vec<(String, String)>,
+    app_tag: String,
+    /// For a kernel without the NVIDIA module: the newest other kernel with one, and
+    /// whether Ubuntu has published this one's.
+    nvidia: (String, bool),
+}
+
+impl Found<'_> {
+    fn section(&self, title: &str) {
+        self.ui.event(Event::Section(title.into()));
+    }
+
+    fn ok(&self, text: impl Into<String>) {
+        self.ui.event(Event::Check {
+            mark: Mark::Ok,
+            text: text.into(),
+            fix: None,
+        });
+    }
+
+    fn info(&self, text: impl Into<String>) {
+        self.ui.event(Event::Check {
+            mark: Mark::Info,
+            text: text.into(),
+            fix: None,
+        });
+    }
+
+    /// A ✘ line; the fix is shown and collected for the fixes.
+    fn bad(&mut self, text: impl Into<String>, fix: Option<Fix>) {
+        let text = text.into();
+        let hint = fix.map(|f| self.hint(f));
+        if let Some(f) = fix {
+            self.why.entry(f).or_default().push(text.clone());
+        }
+        self.problems += 1;
+        self.ui.event(Event::Check {
+            mark: Mark::Bad,
+            text,
+            fix: hint,
+        });
+    }
+
+    /// ok if nothing's missing, else one ✘ line.
+    fn missing(&mut self, what: &str, fix: Fix, items: &[String]) {
+        if items.is_empty() {
+            self.ok(what);
+        } else {
+            self.bad(format!("{what}: missing {}", items.join(" ")), Some(fix));
+        }
+    }
+
+    /// What fixes it, as the ✘ line shows it.
+    fn hint(&self, fix: Fix) -> String {
+        match fix {
+            Fix::Tools => format!("sudo apt install {}", self.missing_tools.join(" ")),
+            Fix::Apps => "dot apps".into(),
+            Fix::Install => "dot install".into(),
+            Fix::Ssh => "dot ssh".into(),
+            Fix::AddApt => "add them to setup/apt-packages.txt (or as -name to keep them off new computers)".into(),
+            Fix::AddOther => "add each to dot apps with its source, like ChatGPT (docs/apps.md); or write -name in setup/apt-packages.txt to keep it off new computers".into(),
+            Fix::App => format!("bash {}/scripts/install-app.sh", self.paths.tilde(&self.paths.dotfiles)),
+            Fix::Backups => "open Backups: connect where to back up (Google Drive), turn on Back Up Automatically, then dot push".into(),
+            Fix::Save | Fix::Push => "dot push".into(),
+            Fix::Pull => "dot pull".into(),
+            Fix::Restart => "restart; with Secure Boot, enrol the key on the blue MOK screen".into(),
+            Fix::NvidiaKernel => {
+                let (old, ready) = &self.nvidia;
+                if *ready {
+                    "Ubuntu has it now: sudo apt update && sudo apt full-upgrade, then restart".into()
+                } else {
+                    let old = if old.is_empty() { "the previous kernel" } else { old };
+                    format!("Ubuntu hasn't published it yet; meanwhile start {old} (boot menu: Advanced options for Ubuntu), later run sudo apt update && sudo apt full-upgrade")
+                }
+            }
+            Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
+            Fix::Record => "the fixes ask which ones the dotfiles installed".into(),
+            Fix::BraveExt => "the fixes open their Chrome Web Store pages in Brave, to add them".into(),
+        }
+    }
+
+    fn has(&self, fix: Fix) -> bool {
+        self.why.contains_key(&fix)
+    }
+}
+
+fn chosen_entry(choices: &Choices, choice: &str) -> bool {
+    match choice.strip_suffix('*') {
+        Some(prefix) => choices.chosen_any(prefix),
+        None => choices.chosen(choice),
+    }
+}
+
+/// The dot app: installed (from its .deb: dot install, dot apps and the window are in it),
+/// and not older than the release pinned in dist/app.pin (dot pull can bring a newer pin)?
+fn check_app(f: &mut Found) {
+    f.section("The dot app");
+    let pin = std::fs::read_to_string(f.paths.dotfiles.join("dist/app.pin")).unwrap_or_default();
+    f.app_tag = pin
+        .lines()
+        .find_map(|l| l.strip_prefix("tag="))
+        .unwrap_or_default()
+        .to_owned();
+    if apps::installed("dotfiles") {
+        let version =
+            output("dpkg-query", &["-W", "-f=${Version}", "dotfiles"]).unwrap_or_default();
+        let short = version
+            .rsplit_once('-')
+            .map_or(version.as_str(), |(v, _)| v)
+            .to_owned();
+        let pinned = f.app_tag.trim_start_matches('v').to_owned();
+        if !pinned.is_empty() && works("dpkg", &["--compare-versions", &version, "lt", &pinned]) {
+            f.bad(
+                format!("the dot app is {short}, older than the pinned one ({pinned})"),
+                Some(Fix::App),
+            );
+        } else {
+            f.ok(format!("the dot app {short}"));
+        }
+    } else if let Ok(exe) = std::env::current_exe() {
+        f.info(format!(
+            "the dot app: {}, not from its .deb (a build of your own?)",
+            exe.display()
+        ));
+    }
+}
+
+fn check_links(f: &mut Found, choices: &Choices) {
+    f.section("Config links");
+    let packages = choices.packages();
+    let home = &f.paths.home;
+    let broken: Vec<String> = links::config_files(&f.paths.config_dir(), &packages)
+        .into_iter()
+        .filter(|c| {
+            let here = std::fs::canonicalize(home.join(&c.rel)).ok();
+            here.is_none() || here != std::fs::canonicalize(&c.source).ok()
+        })
+        .map(|c| format!("~/{}", c.rel.display()))
+        .collect();
+    f.missing(
+        &format!("all config files linked ({})", packages.join(" ")),
+        Fix::Install,
+        &broken,
+    );
+    let backups = dotfiles_backups(f.paths);
+    if !backups.is_empty() {
+        f.info(format!(
+            "{} backup(s) of files the dotfiles replaced; look through them and delete what you don't need:",
+            backups.len()
+        ));
+        let mut lines: Vec<String> = backups
+            .iter()
+            .take(10)
+            .map(|b| format!("      {}", f.paths.tilde(b)))
+            .collect();
+        if backups.len() > 10 {
+            lines.push(format!("      … and {} more", backups.len() - 10));
+        }
+        f.ui.event(Event::Text(lines.join("\n")));
+    }
+}
+
+fn check_tools(f: &mut Found, choices: &Choices) {
+    f.section("Terminal tools");
+    f.missing_tools = TOOLS
+        .iter()
+        .filter(|t| !apps::installed(t))
+        .map(|t| (*t).to_owned())
+        .collect();
+    let missing = f.missing_tools.clone();
+    f.missing(
+        &format!("{} tools installed", TOOLS.len()),
+        Fix::Tools,
+        &missing,
+    );
+    // The fonts dot install downloads: installed, and the pinned version?
+    let home = f.paths.home.clone();
+    if !choices.chosen("terminal") {
+        f.info("RobotoMono Nerd Font: not chosen");
+    } else if fonts::nerd_font_current(&home) {
+        f.ok(format!("RobotoMono Nerd Font {}", fonts::NERD_FONT_VERSION));
+    } else if fonts::has_font("RobotoMono Nerd Font") {
+        f.bad(
+            format!(
+                "RobotoMono Nerd Font: not the pinned version ({})",
+                fonts::NERD_FONT_VERSION
+            ),
+            Some(Fix::Install),
+        );
+    } else {
+        f.bad("RobotoMono Nerd Font not installed", Some(Fix::Install));
+    }
+    if !choices.chosen("desktop") {
+        f.info("Roboto Mono: not chosen");
+    } else if fonts::roboto_mono_current(&home) {
+        f.ok("Roboto Mono");
+    } else if fonts::has_font("Roboto Mono") {
+        f.bad("Roboto Mono: not the pinned version", Some(Fix::Install));
+    } else {
+        f.bad("Roboto Mono not installed", Some(Fix::Install));
+    }
+    if choices.chosen("terminal") && have("batcat") {
+        if links::bat_theme_ok() {
+            f.ok("bat: Catppuccin Mocha theme");
+        } else {
+            f.bad(
+                "bat doesn't know its Catppuccin theme yet",
+                Some(Fix::Install),
+            );
+        }
+    }
+}
+
+fn check_apps(f: &mut Found, choices: &Choices) {
+    f.section("Apps and system jobs (dot apps)");
+    let ui = ui::Recorder::default();
+    let ctx = Ctx {
+        paths: f.paths,
+        choices,
+        ui: &ui,
+        dry_run: true,
+    };
+    let root = Root::new(true);
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let a = Apps::new(&ctx, &root, tmp.path().into());
+    for e in apps::entries() {
+        if !chosen_entry(choices, e.choice) {
+            f.info(format!("{}: not chosen", e.name));
+            continue;
+        }
+        let (status, lines) = a.check(&e);
+        let said = lines
+            .iter()
+            .flat_map(|l| l.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ");
+        match status {
+            Status::Todo if said.is_empty() => f.bad(e.name, Some(Fix::Apps)),
+            Status::Todo => f.bad(format!("{}: {said}", e.name), Some(Fix::Apps)),
+            _ if !said.is_empty() => f.info(format!("{}: {said}", e.name)), // "not needed", or a hint
+            _ => f.ok(e.name),
+        }
+    }
+    // The NVIDIA driver: running? If not, is it because this kernel has no NVIDIA module?
+    // (Ubuntu sometimes installs a new kernel days before the NVIDIA module for it.)
+    if apps::has_nvidia() && have("nvidia-smi") {
+        let module_for = |k: &str| works("modinfo", &["-k", k, "nvidia"]);
+        if works("nvidia-smi", &[]) {
+            f.ok("NVIDIA driver running (nvidia-smi)");
+            return;
+        }
+        let kernel = output("uname", &["-r"])
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if module_for(&kernel) {
+            f.bad(
+                "NVIDIA driver installed but not running",
+                Some(Fix::Restart),
+            );
+            return;
+        }
+        // The newest other installed kernel that has a module: start that one meanwhile.
+        let mut kernels: Vec<String> = std::fs::read_dir("/boot")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_prefix("vmlinuz-")
+                    .map(str::to_owned)
+            })
+            .collect();
+        kernels.sort_by(|a, b| version_cmp(b, a));
+        let old = kernels
+            .into_iter()
+            .find(|k| *k != kernel && module_for(k))
+            .unwrap_or_default();
+        // Has Ubuntu published the module for this kernel yet? (the installed driver series,
+        // linux-modules-nvidia-595-open-, say, with this kernel's version)
+        let suffix = format!("-{}", if old.is_empty() { "none" } else { &old });
+        let series = output(
+            "dpkg-query",
+            &["-W", "-f=${Package}\n", "linux-modules-nvidia-*"],
+        )
+        .unwrap_or_default()
+        .lines()
+        .find_map(|p| p.strip_suffix(&suffix).map(str::to_owned));
+        let ready = series.is_some_and(|s| {
+            output("apt-cache", &["policy", &format!("{s}-{kernel}")])
+                .unwrap_or_default()
+                .lines()
+                .any(|l| {
+                    l.trim_start()
+                        .strip_prefix("Candidate: ")
+                        .is_some_and(|c| c.starts_with(|ch: char| ch.is_ascii_digit()))
+                })
+        });
+        f.nvidia = (old, ready);
+        f.bad(
+            format!("no NVIDIA driver module for this kernel ({kernel}) yet, so the NVIDIA card isn't used"),
+            Some(Fix::NvidiaKernel),
+        );
+    }
+}
+
+/// Compares two version strings as `sort -V` does, near enough for kernel versions:
+/// numbers as numbers, the rest as text.
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parts = |s: &str| -> Vec<(u64, String)> {
+        let re = regex::Regex::new(r"(\d+)|(\D+)").expect("a regex");
+        re.captures_iter(s)
+            .map(|c| match c.get(1) {
+                Some(n) => (n.as_str().parse().unwrap_or(0), String::new()),
+                None => (0, c[2].to_owned()),
+            })
+            .collect()
+    };
+    parts(a).cmp(&parts(b))
+}
+
+fn check_flatpaks(f: &mut Found, choices: &Choices) {
+    f.section("Flatpaks and extensions");
+    let list = |name: &str| {
+        list_of(&std::fs::read_to_string(f.paths.setup().join(name)).unwrap_or_default())
+    };
+    if have("flatpak") {
+        let apps = choices.chosen_from(&list("flatpaks.txt"), "flatpak:");
+        let missing: Vec<String> = apps
+            .iter()
+            .filter(|a| !works("flatpak", &["info", a]))
+            .cloned()
+            .collect();
+        if !apps.is_empty() {
+            f.missing(
+                &format!("{} Flatpak apps", apps.len()),
+                Fix::Install,
+                &missing,
+            );
+        }
+    } else if choices.chosen_any("flatpak:") {
+        f.missing_tools.push("flatpak".into());
+        f.bad("flatpak isn't installed", Some(Fix::Tools));
+    } else {
+        f.info("Flatpak apps: not chosen");
+    }
+    if have("gnome-extensions") && choices.chosen("desktop") {
+        let enabled = output("gnome-extensions", &["list", "--enabled"]).unwrap_or_default();
+        let missing: Vec<String> = list("gnome-extensions.txt")
+            .into_iter()
+            .filter(|u| !enabled.lines().any(|l| l == u))
+            .collect();
+        f.missing("GNOME extensions enabled", Fix::Install, &missing);
+    }
+    if have("code") && choices.chosen("app:code") {
+        let installed = output("code", &["--list-extensions"]).unwrap_or_default();
+        let missing: Vec<String> = list("vscode-extensions.txt")
+            .into_iter()
+            .filter(|e| !installed.lines().any(|l| l.eq_ignore_ascii_case(e)))
+            .collect();
+        f.missing("VS Code extensions", Fix::Install, &missing);
+    }
+}
+
+fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
+    f.section("Obsidian, safety, backups and reminder");
+    let (paths, home) = (f.paths, &f.paths.home);
+    if !choices.chosen("notes") {
+        f.info("Obsidian vault: not chosen");
+    } else if paths.vault.join(".git").is_dir() {
+        f.ok(format!("Obsidian vault: {}", paths.tilde(&paths.vault)));
+    } else if gh.is_none() {
+        // dot install can't clone it without the sign-in (a new computer, until you do it).
+        f.bad(
+            "Obsidian vault not cloned: sign in to GitHub first (gh auth login), then dot install",
+            None,
+        );
+    } else {
+        f.bad("Obsidian vault not cloned", Some(Fix::Install));
+    }
+    // The hooks: the secret check in both repos; the checks before pushing only run in the
+    // dotfiles.
+    for d in [&paths.dotfiles, &paths.vault] {
+        if !d.join(".git").is_dir() || !choices.chosen("safety") {
+            continue;
+        }
+        let hooks_path = git::output(d, &["config", "core.hooksPath"]).unwrap_or_default();
+        let hooks_path = hooks_path.trim();
+        let mut hooks = vec!["pre-commit"];
+        let mut what = "secret check before commits".to_owned();
+        if d == &paths.dotfiles {
+            hooks.push("pre-push");
+            what += ", checks before pushing";
+        }
+        let dir = std::fs::canonicalize(d.join(hooks_path)).ok();
+        let on = !hooks_path.is_empty()
+            && hooks.iter().all(|h| {
+                dir.as_ref().is_some_and(|dir| {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::metadata(dir.join(h))
+                        .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                })
+            });
+        if on {
+            f.ok(format!("{what}: {}", paths.tilde(d)));
+        } else {
+            f.bad(
+                format!("{what} not switched on for {}", paths.tilde(d)),
+                Some(Fix::Install),
+            );
+        }
+    }
+    let git_config = |k: &str| {
+        output("git", &["config", "--get", k])
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    if git_config("user.email").is_empty() {
+        f.bad("git doesn't know your name and email", Some(Fix::Install));
+    } else {
+        f.ok(format!(
+            "git name and email set ({})",
+            git_config("user.name")
+        ));
+    }
+    if choices.chosen("safety") {
+        if home.join(".config/git/signing.gitconfig").is_file()
+            && home.join(".ssh/id_ed25519.pub").is_file()
+        {
+            f.ok("commits signed with this computer's SSH key");
+        } else {
+            f.bad("commits aren't signed", Some(Fix::Ssh));
+        }
+    }
+    match gh {
+        Some(true) => f.bad(
+            "the GitHub CLI can still add SSH keys to your account",
+            Some(Fix::GhKeys),
+        ),
+        Some(false) => f.ok("the GitHub CLI can't add SSH keys to your account"),
+        None => {}
+    }
+    let period = || {
+        output(
+            "gsettings",
+            &["get", "org.gnome.DejaDup", "periodic-period"],
+        )
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+    };
+    match backups_state() {
+        Some(Backups::On(days)) => f.ok(format!(
+            "automatic backups (every {} days; the last one {})",
+            period(),
+            ago(days)
+        )),
+        Some(Backups::Late(days)) => f.bad(
+            format!(
+                "automatic backups: the last one was {}, though they're meant to run every {} days",
+                ago(days),
+                period()
+            ),
+            Some(Fix::Backups),
+        ),
+        Some(Backups::Never) => f.bad(
+            "automatic backups haven't run yet (nowhere to back up to: a new computer needs Google Drive connected)",
+            Some(Fix::Backups),
+        ),
+        Some(Backups::Off) => f.bad("automatic backups are off", Some(Fix::Backups)),
+        None => {}
+    }
+    if have("systemctl") && choices.chosen("safety") {
+        if works(
+            "systemctl",
+            &["--user", "is-enabled", "dotfiles-reminder.timer"],
+        ) {
+            f.ok("weekly reminder to save settings (dotfiles-reminder.timer)");
+        } else {
+            f.bad("weekly reminder not switched on", Some(Fix::Install));
+        }
+    }
+    // Set up before the dotfiles kept a record of what they added: dot uninstall --apps
+    // can't tell your own apps from the dotfiles' ones, so it would offer to remove them all.
+    if added_is_legacy(home) {
+        f.bad(
+            "dot uninstall can't tell which apps you had before the dotfiles (set up before it kept track)",
+            Some(Fix::Record),
+        );
+    }
+}
+
+fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf]) {
+    f.section("Saved settings");
+    let paths = f.paths;
+    let (unsaved, other) = find_unsaved(paths);
+    f.unsaved = unsaved;
+    f.unsaved_other = other;
+    if !f.unsaved_other.is_empty() {
+        f.bad(
+            format!(
+                "Apps from their makers' own sources that a new computer wouldn't get: {}",
+                f.unsaved_other.join(" ")
+            ),
+            Some(Fix::AddOther),
+        );
+    }
+    if f.unsaved.is_empty() {
+        f.ok("every Ubuntu app you installed is in setup/apt-packages.txt");
+    } else {
+        f.bad(
+            format!(
+                "Ubuntu apps you installed that a new computer wouldn't get: {}",
+                f.unsaved.join(" ")
+            ),
+            Some(Fix::AddApt),
+        );
+    }
+    // Extensions and themes saved from Brave (setup/apps/brave-settings.json) that this
+    // computer's Brave doesn't have: they aren't installed for you, so the fix opens their
+    // pages.
+    let saved = paths.setup().join("apps/brave-settings.json");
+    if choices.chosen("app:brave-origin") && apps::installed("brave-origin") && saved.is_file() {
+        let prefs = paths
+            .home
+            .join(".config/BraveSoftware/Brave-Origin/Default/Preferences");
+        f.brave_missing = brave::missing(&saved, &prefs).unwrap_or_default();
+        if !f.brave_missing.is_empty() {
+            let names: Vec<&str> = f.brave_missing.iter().map(|(_, n)| n.as_str()).collect();
+            f.bad(
+                format!(
+                    "Brave extensions you saved that aren't added here: {}",
+                    names.join(", ")
+                ),
+                Some(Fix::BraveExt),
+            );
+        } else if std::fs::read_to_string(&saved)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("extensions").cloned())
+            .is_some_and(|e| e.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            f.ok("Brave extensions: all the saved ones are added");
+        }
+    }
+    let stale = stale_snapshots(paths);
+    if stale.is_empty() {
+        f.ok("snapshots match this computer");
+    } else {
+        f.bad(
+            format!("snapshots out of date: {}", stale.join(", ")),
+            Some(Fix::Save),
+        );
+    }
+    for d in repos {
+        let name = paths.tilde(d);
+        let state = repo_state(d);
+        if state.is_empty() {
+            f.ok(format!("{name}: everything committed and pushed"));
+        } else {
+            f.bad(format!("{name}: {state} changes"), Some(Fix::Push));
+        }
+        let n = repo::behind(d);
+        if n > 0 {
+            let s = if n > 1 { "s" } else { "" };
+            f.bad(
+                format!("{name}: GitHub has {n} new commit{s} from another computer"),
+                Some(Fix::Pull),
+            );
+        } else {
+            f.ok(format!("{name}: nothing new on GitHub"));
+        }
+    }
+}
+
+/// The repos there are: the dotfiles, and the notes if cloned.
+fn repos(paths: &Paths) -> Vec<PathBuf> {
+    [&paths.dotfiles, &paths.vault]
+        .into_iter()
+        .filter(|d| d.join(".git").is_dir())
+        .cloned()
+        .collect()
+}
+
+/// The weekly reminder: what's unsaved, and backups, as one desktop notification. 1 if
+/// there's something, else 0.
+fn notify(paths: &Paths, ui: &dyn Ui) -> u8 {
+    let repos = repos(paths);
+    let fetch = {
+        let repos = repos.clone();
+        std::thread::spawn(move || repo::fetch(&repos, 10))
+    };
+    let mut msgs = Vec::new();
+    let stale = stale_snapshots(paths);
+    if !stale.is_empty() {
+        msgs.push(format!(
+            "Settings changed since your last save ({} files). Run: dot push",
+            stale.len()
+        ));
+    }
+    let (unsaved, other) = find_unsaved(paths);
+    if !unsaved.is_empty() {
+        msgs.push(format!(
+            "Ubuntu apps not in apt-packages.txt: {}",
+            unsaved.join(" ")
+        ));
+    }
+    if !other.is_empty() {
+        msgs.push(format!(
+            "Apps from other sources not saved: {} (add to dot apps, or -name)",
+            other.join(" ")
+        ));
+    }
+    match backups_state() {
+        Some(Backups::Off) => msgs.push(
+            "Automatic backups are off. Open Backups and turn on Back Up Automatically.".into(),
+        ),
+        Some(Backups::Never) => msgs.push(
+            "Automatic backups haven't run yet. Open Backups and connect Google Drive.".into(),
+        ),
+        Some(Backups::Late(days)) => msgs.push(format!(
+            "The last backup was {}. Open Backups to see why.",
+            ago(days)
+        )),
+        _ => {}
+    }
+    // Once, until answered: dot uninstall --apps can't tell your apps from the dotfiles' ones.
+    if added_is_legacy(&paths.home) {
+        msgs.push(
+            "dot uninstall can't tell which apps you had before the dotfiles. Run: dot check"
+                .into(),
+        );
+    }
+    // Only once they've piled up: a few backups (your .orig from before) are expected.
+    let backups = dotfiles_backups(paths);
+    if backups.len() >= BACKUPS_PILED_UP {
+        msgs.push(format!(
+            "{} backups of files the dotfiles replaced (.orig, .prev). See them: dot check",
+            backups.len()
+        ));
+    }
+    let _ = fetch.join();
+    for d in &repos {
+        let name = paths.tilde(d);
+        let state = repo_state(d);
+        if !state.is_empty() {
+            msgs.push(format!("{name} has {state} changes."));
+        }
+        let n = repo::behind(d);
+        if n > 0 {
+            let s = if n > 1 { "s" } else { "" };
+            msgs.push(format!(
+                "GitHub has {n} new commit{s} for {name}. Run: dot pull"
+            ));
+        }
+    }
+    if msgs.is_empty() {
+        ui.event(Event::Text("Snapshots up to date, nothing unsaved.".into()));
+        return 0;
+    }
+    let body = format!(
+        "{}\nNothing was committed. Details: dot check",
+        msgs.join("\n")
+    );
+    if have("notify-send") {
+        let _ = Command::new("notify-send")
+            .args([
+                "-i",
+                "emblem-synchronizing",
+                "Dotfiles: things to do",
+                &body,
+            ])
+            .stdin(Stdio::null())
+            .status();
+    }
+    ui.event(Event::Text(body));
+    1
+}
+
+/// Runs dot check. The exit code: 0 all good (or all fixed), 1 something needs attention.
+pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
+    if o.mode == Mode::Notify {
+        return notify(paths, ui);
+    }
+    let choices = Choices::load(&paths.choices_file());
+    let repos = repos(paths);
+    // GitHub is the slow part: both repos fetched, and the GitHub CLI's sign-in asked, in
+    // the background now, so they're done by the time the end of the check needs them.
+    let fetch = {
+        let repos = repos.clone();
+        std::thread::spawn(move || repo::fetch(&repos, 10))
+    };
+    let gh = std::thread::spawn(gh_state);
+    let (title, what) = if o.mode == Mode::Fix {
+        (
+            "Health check and fix",
+            "Checks this computer against ~/code/github/dotfiles, then offers to fix what's wrong.",
+        )
+    } else {
+        (
+            "Health check",
+            "Is this computer still set up the way ~/code/github/dotfiles says? Asks before fixing anything.",
+        )
+    };
+    ui.event(Event::Header {
+        title: title.into(),
+        lines: vec![what.into()],
+    });
+    let mut f = Found {
+        paths,
+        ui,
+        problems: 0,
+        why: BTreeMap::new(),
+        missing_tools: Vec::new(),
+        unsaved: Vec::new(),
+        unsaved_other: Vec::new(),
+        brave_missing: Vec::new(),
+        app_tag: String::new(),
+        nvidia: (String::new(), false),
+    };
+    check_app(&mut f);
+    check_links(&mut f, &choices);
+    check_tools(&mut f, &choices);
+    check_apps(&mut f, &choices);
+    check_flatpaks(&mut f, &choices);
+    let gh = gh.join().ok().flatten();
+    check_safety(&mut f, &choices, gh);
+    let _ = fetch.join();
+    check_saved(&mut f, &choices, &repos);
+
+    let s = if ui.captures_output() {
+        Style::choose(false, true, "", "")
+    } else {
+        Style::for_stdout()
+    };
+    if f.problems == 0 {
+        ui.event(Event::Text(format!("\n{}{}✔ All good.{}", s.ok, s.b, s.n)));
+        return 0;
+    }
+    let things = if f.problems == 1 {
+        "thing needs"
+    } else {
+        "things need"
+    };
+    ui.event(Event::Text(format!(
+        "\n{}{}✘ {} {things} attention.{}",
+        s.err, s.b, f.problems, s.n
+    )));
+    // The fixes ask before each one: with no one to ask (no terminal, or "yes to
+    // everything" from a script that ran this one), none runs.
+    if !o.can_ask {
+        let how = if o.mode == Mode::Fix {
+            "Fix them in a terminal: dot check --fix"
+        } else {
+            "Fix them later: dot check"
+        };
+        ui.event(Event::Text(format!("  {}{how}{}", s.dim, s.n)));
+        return 1;
+    }
+    if o.mode != Mode::Fix
+        && ui.ask(Question::YesNo {
+            text: "Fix them one by one (asks before each)?".into(),
+            default: true,
+        }) != Answer::Yes
+    {
+        ui.event(Event::Text(format!(
+            "  {}Fix them later: dot check{}",
+            s.dim, s.n
+        )));
+        return 1;
+    }
+    fix(&f, root, &s);
+    ui.event(Event::Text(format!(
+        "\n  {}Check again: dot check{}",
+        s.dim, s.n
+    )));
+    1
+}
+
+// --- The fixes -------------------------------------------------------------------------
+
+/// `dot <args>` (this app), in the dotfiles folder.
+fn dot(paths: &Paths, args: &[&str]) -> Command {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
+    let mut c = Command::new(exe);
+    c.args(args).env("DOTFILES", &paths.dotfiles);
+    c
+}
+
+struct Fixes<'a> {
+    f: &'a Found<'a>,
+    s: &'a Style,
+    results: Vec<(String, Outcome, u64)>,
+}
+
+impl Fixes<'_> {
+    fn text(&self, t: impl Into<String>) {
+        self.f.ui.event(Event::Text(t.into()));
+    }
+
+    /// The ✘ lines a fix fixes.
+    fn why(&self, fix: Fix) {
+        let Some(lines) = self.f.why.get(&fix) else {
+            return;
+        };
+        let s = self.s;
+        let mut out = vec![format!("    {}This fixes:{}", s.dim, s.n)];
+        out.extend(lines.iter().map(|l| format!("      {}✘{} {l}", s.err, s.n)));
+        self.text(out.join("\n"));
+    }
+
+    /// One fix as its own step: shows what it would change, then asks (`default`: what
+    /// Enter means); no skips it.
+    fn step(
+        &mut self,
+        title: &str,
+        question: &str,
+        default: bool,
+        preview: impl FnOnce(&Self),
+        run: impl FnOnce(&Self) -> Result<(), String>,
+    ) -> bool {
+        let ui = self.f.ui;
+        ui.event(Event::Begin {
+            id: title.into(),
+            label: title.into(),
+        });
+        let start = Instant::now();
+        preview(self);
+        let yes = ui.ask(Question::YesNo {
+            text: question.into(),
+            default,
+        }) == Answer::Yes;
+        let outcome = if !yes {
+            Outcome::Skipped("you chose not to".into())
+        } else {
+            match run(self) {
+                Ok(()) => Outcome::Done,
+                Err(why) => Outcome::Failed(why),
+            }
+        };
+        let done = outcome == Outcome::Done;
+        ui.event(Event::End {
+            id: title.into(),
+            outcome: outcome.clone(),
+        });
+        self.results
+            .push((title.into(), outcome, start.elapsed().as_secs()));
+        done
+    }
+
+    fn run_command(&self, c: Command) -> Result<(), String> {
+        match ui::run(self.f.ui, c) {
+            Ok(st) if st.success() => Ok(()),
+            Ok(st) => Err(format!("exit code {}", st.code().unwrap_or(1))),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn warn(&self, text: impl Into<String>) {
+        self.f.ui.event(Event::Warn(text.into()));
+    }
+}
+
+/// The commits waiting on GitHub for each repo (fetched during the check).
+fn preview_pull(paths: &Paths, s: &Style) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in repos(paths) {
+        let log =
+            git::output(&d, &["log", "--format=%h %s (%cr)", "HEAD..@{u}"]).unwrap_or_default();
+        let log: Vec<&str> = log.lines().collect();
+        if log.is_empty() {
+            continue;
+        }
+        let stat = git::output(&d, &["diff", "--shortstat", "HEAD...@{u}"]).unwrap_or_default();
+        let stat = stat.trim();
+        let stat = if stat.is_empty() {
+            String::new()
+        } else {
+            format!(" ({stat})")
+        };
+        out.push(format!("    {}{}{} gets:{stat}", s.b, paths.tilde(&d), s.n));
+        out.extend(log.iter().take(15).map(|l| format!("      {l}")));
+        if log.len() > 15 {
+            out.push(format!(
+                "      {}… and {} more{}",
+                s.dim,
+                log.len() - 15,
+                s.n
+            ));
+        }
+    }
+    out
+}
+
+fn fix(f: &Found, root: &Root, s: &Style) {
+    let ui = f.ui;
+    let paths = f.paths;
+    let mut x = Fixes {
+        f,
+        s,
+        results: Vec::new(),
+    };
+    // The steps' titles, so the terminal numbers them.
+    let mut titles = Vec::new();
+    let all = [
+        (Fix::Pull, "Changes from GitHub"),
+        (Fix::Tools, "Terminal tools"),
+        (Fix::App, "The dot app"),
+        (Fix::Apps, "Apps, firewall, scheduled jobs"),
+        (Fix::Install, "Links, extensions, settings, safety checks"),
+        (Fix::Ssh, "SSH key and signed commits"),
+        (Fix::AddApt, "Ubuntu apps not saved"),
+        (Fix::Record, "What the dotfiles added"),
+        (Fix::BraveExt, "Brave extensions"),
+        (Fix::Backups, "Automatic backups"),
+        (Fix::GhKeys, "GitHub CLI permissions"),
+        (Fix::Save, "Snapshots"),
+    ];
+    for (fix, title) in all {
+        if f.has(fix) {
+            titles.push(title.to_owned());
+        }
+    }
+    let unsaved_changes = |paths: &Paths| repos(paths).iter().any(|d| !repo_state(d).is_empty());
+    let may_push = unsaved_changes(paths) || f.has(Fix::Save);
+    if may_push {
+        titles.push("Save to GitHub".into());
+    }
+    ui.event(Event::Plan(titles));
+
+    if f.has(Fix::Pull) {
+        x.step(
+            "Changes from GitHub",
+            "Run dot pull?",
+            true,
+            |x| {
+                x.why(Fix::Pull);
+                let lines = preview_pull(paths, s);
+                if !lines.is_empty() {
+                    x.text(lines.join("\n"));
+                }
+            },
+            |x| x.run_command(dot(paths, &["pull"])),
+        );
+    }
+    if f.has(Fix::Tools) {
+        let tools = f.missing_tools.clone();
+        x.step(
+            "Terminal tools",
+            &format!("Install {}?", tools.join(" ")),
+            true,
+            |x| x.why(Fix::Tools),
+            |_| {
+                let op = Op::AptGet {
+                    action: AptAction::Install,
+                    packages: tools.clone(),
+                };
+                if root.run(ui, op) {
+                    Ok(())
+                } else {
+                    Err("apt-get install didn't work".into())
+                }
+            },
+        );
+    }
+    if f.has(Fix::App) {
+        let tag = if f.app_tag.is_empty() {
+            "none pinned"
+        } else {
+            &f.app_tag
+        };
+        x.step(
+            "The dot app",
+            &format!("Install the pinned dot app ({tag})?"),
+            true,
+            |x| x.why(Fix::App),
+            |x| {
+                let mut c = Command::new("bash");
+                c.arg(paths.dotfiles.join("scripts/install-app.sh"));
+                x.run_command(c)
+            },
+        );
+    }
+    if f.has(Fix::Apps) {
+        x.step(
+            "Apps, firewall, scheduled jobs",
+            "Run dot apps?",
+            true,
+            |x| x.why(Fix::Apps),
+            |x| x.run_command(dot(paths, &["apps"])),
+        );
+    }
+    if f.has(Fix::Install) {
+        x.step(
+            "Links, extensions, settings, safety checks",
+            "Run dot install?",
+            true,
+            |x| x.why(Fix::Install),
+            |x| x.run_command(dot(paths, &["install", "--yes"])),
+        );
+    }
+    if f.has(Fix::Ssh) {
+        x.step(
+            "SSH key and signed commits",
+            "Run dot ssh?",
+            true,
+            |x| x.why(Fix::Ssh),
+            |x| x.run_command(Command::new(paths.dotfiles.join("scripts/ssh-setup.sh"))),
+        );
+    }
+    if f.has(Fix::AddApt) {
+        let unsaved = f.unsaved.clone();
+        x.step(
+            "Ubuntu apps not saved",
+            &format!("Add {} to setup/apt-packages.txt?", unsaved.join(" ")),
+            true,
+            |x| x.why(Fix::AddApt),
+            |x| {
+                add_unsaved(paths, &unsaved).map_err(|e| e.to_string())?;
+                x.f.ui.event(Event::Line(format!(
+                    "• added: {} (edit setup/apt-packages.txt to add comments, or -name to keep one off new computers)",
+                    unsaved.join(" ")
+                )));
+                Ok(())
+            },
+        );
+    }
+    // Apps from other sources can't go in apt-packages.txt (a new computer lacks their
+    // source).
+    if f.has(Fix::AddOther) {
+        x.warn(format!(
+            "Not added: {} only come from their makers' own sources. Add each to dot apps with its source (docs/apps.md), or write -name in setup/apt-packages.txt.",
+            f.unsaved_other.join(" ")
+        ));
+    }
+    if f.has(Fix::Record) {
+        x.step(
+            "What the dotfiles added",
+            "Say which apps the dotfiles installed (so uninstall keeps yours)?",
+            true,
+            |x| x.why(Fix::Record),
+            |x| adopt_record(paths, x.f.ui),
+        );
+    }
+    if f.has(Fix::BraveExt) {
+        let missing = f.brave_missing.clone();
+        x.step(
+            "Brave extensions",
+            "Open their Chrome Web Store pages in Brave?",
+            true,
+            |x| x.why(Fix::BraveExt),
+            |x| {
+                let urls: Vec<String> = missing
+                    .iter()
+                    .map(|(id, _)| format!("https://chromewebstore.google.com/detail/{id}"))
+                    .collect();
+                open_detached("brave-origin-stable", &urls)?;
+                x.f.ui.event(Event::Line(format!(
+                    "• Brave is opening {} page(s): click Add to Brave on each, then run dot check again",
+                    urls.len()
+                )));
+                Ok(())
+            },
+        );
+    }
+    if f.has(Fix::Backups) {
+        x.step(
+            "Automatic backups",
+            "Open Backups to set them up?",
+            true,
+            |x| x.why(Fix::Backups),
+            |x| {
+                open_detached("deja-dup", &[])?;
+                x.f.ui.event(Event::Line(
+                    "• Backups is opening: connect Google Drive if asked, turn on Back Up Automatically, then run dot push".into(),
+                ));
+                Ok(())
+            },
+        );
+    }
+    if f.has(Fix::GhKeys) {
+        x.step(
+            "GitHub CLI permissions",
+            "Remove its permission to add SSH keys (approve in the browser)?",
+            true,
+            |x| x.why(Fix::GhKeys),
+            |x| {
+                let mut c = Command::new("gh");
+                c.args([
+                    "auth",
+                    "refresh",
+                    "-h",
+                    "github.com",
+                    "--remove-scopes",
+                    GH_KEY_SCOPES,
+                ]);
+                x.run_command(c)
+            },
+        );
+    }
+    if f.has(Fix::Restart) {
+        x.warn("The NVIDIA driver needs a restart (and with Secure Boot, the blue MOK screen).");
+    }
+    if f.has(Fix::NvidiaKernel) {
+        x.warn(format!("NVIDIA: {}", f.hint(Fix::NvidiaKernel)));
+    }
+    // Saving last, after anything above that changed files, in two steps, each asked on its
+    // own: the snapshots (only setup/ here changes), then GitHub (commit and push, your
+    // notes too). Pushing publishes, so for that one Enter means no.
+    let mut refreshed = None;
+    if f.has(Fix::Save) {
+        refreshed = Some(x.step(
+            "Snapshots",
+            "Refresh the snapshots in setup/ from this computer?",
+            true,
+            |x| preview_save(x, paths),
+            |x| {
+                snapshot::write(paths, &paths.setup())?;
+                x.f.ui
+                    .event(Event::Line("✔ setup/ now matches this computer".into()));
+                Ok(())
+            },
+        ));
+    }
+    let push_args = push_args(refreshed);
+    if unsaved_changes(paths) {
+        x.step(
+            "Save to GitHub",
+            "Commit and push this to GitHub (dot push)? Enter = no",
+            false,
+            |x| preview_push(x, paths, refreshed == Some(true)),
+            |x| x.run_command(dot(paths, &push_args)),
+        );
+    }
+    ui.event(Event::Summary(x.results));
+}
+
+/// dot push's options for the last fix: when you said no to refreshing the snapshots, saving
+/// mustn't refresh them either. (`refreshed`: whether they were, if that was asked.)
+pub fn push_args(refreshed: Option<bool>) -> Vec<&'static str> {
+    let mut args = vec!["push", "--yes"];
+    if refreshed == Some(false) {
+        args.push("--no-snapshot");
+    }
+    args
+}
+
+/// The snapshot settings that would change, line by line (written into a copy, as the check
+/// does, so looking doesn't change setup/).
+fn preview_save(x: &Fixes, paths: &Paths) {
+    let s = x.s;
+    x.why(Fix::Save);
+    if let Some(tmp) = fresh_snapshots(paths) {
+        let diff = Command::new("diff")
+            .args(["-ru", "-U0", "setup"])
+            .arg(tmp.path().join("setup"))
+            .current_dir(&paths.dotfiles)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+            .replace(
+                &tmp.path().join("setup").to_string_lossy().into_owned(),
+                "setup",
+            );
+        let lines = git::diff_lines(&diff, 30, "dot push --dry-run", s);
+        if !lines.is_empty() {
+            let mut out = vec![format!("    {}The snapshots would get:{}", s.dim, s.n)];
+            out.extend(lines.iter().map(|l| format!("  {l}")));
+            x.text(out.join("\n"));
+        }
+    }
+    x.text(format!(
+        "    {}(only setup/ on this computer changes: nothing is saved to GitHub yet){}",
+        s.dim, s.n
+    ));
+}
+
+/// What dot push would save, without changing anything yet.
+fn preview_push(x: &Fixes, paths: &Paths, refreshed: bool) {
+    let s = x.s;
+    x.why(Fix::Push);
+    if refreshed {
+        // the step before: now it's for saving them
+        if !x.f.has(Fix::Push) {
+            x.text(format!("    {}This saves:{}", s.dim, s.n));
+        }
+        x.text(format!(
+            "      {}✔{} the snapshots refreshed above",
+            s.ok, s.n
+        ));
+    }
+    for d in repos(paths) {
+        let files = git::output(&d, &["status", "--short"]).unwrap_or_default();
+        let unpushed = git::output(&d, &["log", "--format=%h %s", "@{u}.."]).unwrap_or_default();
+        if files.trim().is_empty() && unpushed.trim().is_empty() {
+            continue;
+        }
+        let mut out = vec![format!("    {}{}{} would get:", s.b, paths.tilde(&d), s.n)];
+        if !files.trim().is_empty() {
+            out.push(format!("    {}Changed files:{}", s.dim, s.n));
+            out.extend(files.lines().take(12).map(|l| format!("      {l}")));
+            if d == paths.dotfiles {
+                let diff = git::output(&d, &["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"])
+                    .unwrap_or_default();
+                let all = format!("git -C {} diff", paths.tilde(&d));
+                out.extend(
+                    git::diff_lines(&diff, 30, &all, s)
+                        .iter()
+                        .map(|l| format!("  {l}")),
+                );
+            }
+        }
+        if !unpushed.trim().is_empty() {
+            out.push(format!("    {}Commits not on GitHub yet:{}", s.dim, s.n));
+            out.extend(unpushed.lines().map(|l| format!("      {l}")));
+        }
+        x.text(out.join("\n"));
+    }
+    x.text(format!(
+        "    {}(dot push writes the message from what changed, then commits and pushes to GitHub){}",
+        s.dim, s.n
+    ));
+}
+
+/// Adds the apps to setup/apt-packages.txt, under a dated comment.
+pub fn add_unsaved(paths: &Paths, apps: &[String]) -> std::io::Result<()> {
+    use std::io::Write;
+    let date = output("date", &["+%F"]).unwrap_or_default();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.setup().join("apt-packages.txt"))?;
+    writeln!(f, "\n# Added by dot check on {}", date.trim())?;
+    for a in apps {
+        writeln!(f, "{a}")?;
+    }
+    Ok(())
+}
+
+/// You say which apps, packages, extensions and changes the dotfiles made, so dot uninstall
+/// --apps offers only those (the record replaces "legacy").
+fn adopt_record(paths: &Paths, ui: &dyn Ui) -> Result<(), String> {
+    adopt_record_from(added_candidates(paths), &paths.home, ui)
+}
+
+/// adopt_record, for these candidates ("item", "label").
+pub fn adopt_record_from(
+    items: Vec<(String, String)>,
+    home: &Path,
+    ui: &dyn Ui,
+) -> Result<(), String> {
+    if items.is_empty() {
+        added_write(home, &[]).map_err(|e| e.to_string())?;
+        ui.event(Event::Line(
+            "• nothing from the dotfiles found; recorded as none".into(),
+        ));
+        return Ok(());
+    }
+    let answer = ui.ask(Question::Checklist {
+        title: "Which of these did the dotfiles install or change? (dot uninstall --apps then offers only the ticked ones; untick what you had before them)".into(),
+        items: items.clone(),
+        done: vec![],
+    });
+    let Answer::Picked(keep) = answer else {
+        return Err("not answered".into());
+    };
+    added_write(home, &keep).map_err(|e| e.to_string())?;
+    ui.event(Event::Line(format!(
+        "• recorded {} of {}: dot uninstall --apps offers only those",
+        keep.len(),
+        items.len()
+    )));
+    Ok(())
+}
+
+/// Starts a program on its own (it keeps running after dot check ends).
+fn open_detached(program: &str, args: &[String]) -> Result<(), String> {
+    Command::new("setsid")
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("couldn't start {program}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_installed_by_hand_from_apts_history() {
+        let history = "\
+Start-Date: 2026-01-01
+Commandline: apt-get -o APT::Status-Fd=4 --force-unsafe-io install ubuntu-desktop
+Install: firefox:amd64 (1.0), gedit:amd64 (2.0)
+
+Commandline: apt install vlc htop
+Install: vlc:amd64 (3.0), libvlc5:amd64 (3.0, automatic), htop:amd64 (3.3)
+
+Commandline: /usr/bin/unattended-upgrade
+Install: linux-image-7.1:amd64 (7.1)
+
+Commandline: packagekit role='install-packages'
+Install: gnome-tweaks:amd64 (46)
+";
+        assert_eq!(installed_by_hand(history), ["gnome-tweaks", "htop", "vlc"]);
+    }
+
+    #[test]
+    fn ubuntus_own_sources_from_apt_cache_policy() {
+        let policy = "\
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://archive.ubuntu.com/ubuntu resolute/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 https://dl.google.com/linux/chrome/deb stable/main amd64 Packages
+     release v=1.0,o=Google LLC,a=stable,n=stable,l=Google,c=main,b=amd64
+";
+        assert_eq!(
+            ubuntu_sources(policy),
+            ["http://archive.ubuntu.com/ubuntu resolute/universe"]
+        );
+    }
+
+    #[test]
+    fn what_differs_between_two_setup_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join("apps")).unwrap();
+            std::fs::write(d.join("same.txt"), "x").unwrap();
+        }
+        std::fs::write(a.join("changed.dconf"), "1").unwrap();
+        std::fs::write(b.join("changed.dconf"), "2").unwrap();
+        std::fs::write(b.join("apps/new.json"), "{}").unwrap();
+        std::fs::write(a.join("gone.txt"), "").unwrap();
+        assert_eq!(
+            differences(&a, &b),
+            ["apps/new.json (new)", "changed.dconf", "gone.txt (gone)"]
+        );
+    }
+
+    #[test]
+    fn kernels_newest_first() {
+        let mut k = vec!["7.0.0-9-generic", "7.0.0-44-generic", "6.19.0-1-generic"];
+        k.sort_by(|a, b| version_cmp(b, a));
+        assert_eq!(
+            k,
+            ["7.0.0-44-generic", "7.0.0-9-generic", "6.19.0-1-generic"]
+        );
+    }
+
+    fn paths_in(home: &Path, dotfiles: &Path) -> Paths {
+        Paths {
+            home: home.into(),
+            dotfiles: dotfiles.into(),
+            vault: home.join("no-vault"),
+        }
+    }
+
+    fn repo_dir() -> PathBuf {
+        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it"))
+            .join("../..")
+    }
+
+    #[test]
+    fn backups_on_off_never_and_late() {
+        let date = |days: i64| {
+            output(
+                "date",
+                &["-d", &format!("-{days} days"), "--iso-8601=seconds"],
+            )
+            .unwrap()
+            .trim()
+            .to_owned()
+        };
+        let with = |periodic: &str, last: String, interval: &str| {
+            backups_from(|k| match k {
+                "periodic" => periodic.to_owned(),
+                "last-backup" => format!("'{last}'"),
+                "periodic-period" => interval.to_owned(),
+                _ => String::new(),
+            })
+        };
+        assert_eq!(with("false", String::new(), "7"), Some(Backups::Off));
+        // On, but none has run yet (a new computer): never, not on.
+        assert_eq!(with("true", String::new(), "7"), Some(Backups::Never));
+        assert_eq!(with("true", date(3), "7"), Some(Backups::On(3)));
+        // More than twice the interval ago is late; a month-long interval isn't, at 20 days.
+        assert_eq!(with("true", date(20), "7"), Some(Backups::Late(20)));
+        assert_eq!(with("true", date(20), "30"), Some(Backups::On(20)));
+    }
+
+    #[test]
+    fn your_answers_replace_a_legacy_record() {
+        let t = tempfile::tempdir().unwrap();
+        let record = added::file_in(t.path());
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, "legacy\n").unwrap();
+        assert!(added_is_legacy(t.path()));
+        // "You had VLC before": only Chrome ticked.
+        let ui = ui::Recorder::answering(vec![Answer::Picked(vec!["app:chrome".into()])]);
+        let items = vec![
+            ("app:chrome".to_owned(), "Google Chrome".to_owned()),
+            ("pkg:vlc".to_owned(), "vlc (Ubuntu app)".to_owned()),
+        ];
+        adopt_record_from(items, t.path(), &ui).unwrap();
+        let text = std::fs::read_to_string(&record).unwrap();
+        let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(kept, ["app:chrome"]);
+        assert!(!added_is_legacy(t.path()));
+    }
+
+    #[test]
+    fn the_backups_dot_install_made_are_listed() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        std::fs::create_dir_all(home.join(".config/qBittorrent")).unwrap();
+        for f in [
+            ".bashrc.orig",
+            ".bashrc.orig.20261122-101010",
+            ".config/qBittorrent/qBittorrent.conf.prev",
+            ".bashrc.mine",
+        ] {
+            std::fs::write(home.join(f), "").unwrap();
+        }
+        let paths = paths_in(home, &repo_dir());
+        let mut found: Vec<String> = dotfiles_backups(&paths)
+            .iter()
+            .map(|p| p.strip_prefix(home).unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ".bashrc.orig",
+                ".bashrc.orig.20261122-101010",
+                ".config/qBittorrent/qBittorrent.conf.prev"
+            ]
+        );
+    }
+
+    #[test]
+    fn saying_no_to_the_snapshots_keeps_the_push_from_refreshing_them() {
+        assert_eq!(push_args(None), ["push", "--yes"]);
+        assert_eq!(push_args(Some(true)), ["push", "--yes"]);
+        assert_eq!(push_args(Some(false)), ["push", "--yes", "--no-snapshot"]);
+    }
+
+    #[test]
+    fn the_commits_a_pull_would_bring() {
+        let t = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let remote = t.path().join("remote.git");
+        let (laptop, desktop) = (t.path().join("laptop"), t.path().join("desktop"));
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        git(t.path(), &["init", "-q", "--bare", &s(&remote)]);
+        git(t.path(), &["clone", "-q", &s(&remote), &s(&laptop)]);
+        std::fs::write(laptop.join("a"), "a\n").unwrap();
+        git(&laptop, &["add", "a"]);
+        git(&laptop, &["commit", "-qm", "first"]);
+        git(&laptop, &["push", "-q", "origin", "HEAD"]);
+        git(t.path(), &["clone", "-q", &s(&remote), &s(&desktop)]);
+        for m in ["Add Steam", "Update dock"] {
+            let mut text = std::fs::read_to_string(desktop.join("a")).unwrap();
+            text += m;
+            text += "\n";
+            std::fs::write(desktop.join("a"), text).unwrap();
+            git(&desktop, &["commit", "-qam", m]);
+        }
+        git(&desktop, &["push", "-q"]);
+        git(&laptop, &["fetch", "-q"]);
+        let plain = Style::choose(false, true, "", "");
+        let lines = preview_pull(&paths_in(t.path(), &laptop), &plain).join("\n");
+        assert!(
+            lines.contains("Add Steam") && lines.contains("Update dock"),
+            "{lines}"
+        );
+        assert!(lines.contains("1 file changed, 2 insertions"), "{lines}");
+        assert_eq!(repo::behind(&laptop), 2);
+    }
+
+    #[test]
+    fn an_entry_for_any_ubuntu_app_is_chosen_with_any_of_them() {
+        let c = Choices::from("terminal pkg:vlc", "", None);
+        assert!(chosen_entry(&c, "pkg:*"));
+        assert!(!chosen_entry(&c, "app:chrome"));
+        assert!(chosen_entry(&Choices::default(), "app:chrome")); // nothing chosen: everything
+    }
+
+    #[test]
+    fn fixes_are_offered_in_order() {
+        let mut fixes = vec![
+            Fix::Push,
+            Fix::Install,
+            Fix::Pull,
+            Fix::Save,
+            Fix::Tools,
+            Fix::Apps,
+        ];
+        fixes.sort();
+        assert_eq!(
+            fixes,
+            [
+                Fix::Pull,
+                Fix::Tools,
+                Fix::Apps,
+                Fix::Install,
+                Fix::Save,
+                Fix::Push
+            ]
+        );
+    }
+}

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Shared helpers and settings for every script here (install.sh, install-apps.sh,
-# uninstall.sh, fresh-install.sh, post-upgrade.sh, check.sh, dot, scripts/).
+# Shared helpers and settings for the bash scripts left here (the bash dot, uninstall.sh,
+# scripts/), until they move into the dot app too (crates/).
 # Source it after setting -uo pipefail:
 #   source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck disable=SC2034  # the settings below are used by the scripts that source this
 
-# Loaded once per script (install-apps.sh loads it too when check.sh or uninstall.sh
-# reads its app list). Not exported: scripts started from this one load it themselves.
+# Loaded once per script. Not exported: scripts started from this one load it themselves.
 [[ -n "${DOTFILES_LIB_LOADED:-}" ]] && return 0
 DOTFILES_LIB_LOADED=1
 
@@ -17,19 +16,19 @@ DEFAULT_DOTFILES="$HOME/code/github/dotfiles"
 SETUP="$DOTFILES/setup"
 STOW_DIR="$DOTFILES/home"   # the Stow packages: folders whose files are linked into your home folder
 FAILED=()
-# Terminal tools from apt (installed by fresh-install.sh, checked by check.sh). The last
+# Terminal tools from apt (dot fresh installs them; the Rust test parity_fresh keeps the
+# app's list the same; dot uninstall reads this one). The last
 # four check the dotfiles' own scripts (scripts/lint.sh, and so the checks before each push).
 TOOLS=(git gh gum curl stow starship eza bat fzf zoxide fastfetch ble.sh ghostty btop lazygit flatpak
        shellcheck pyflakes3 nodejs npm)
 # Stow packages: folders here whose files are linked into your home folder
 PACKAGES=(bash git starship ghostty btop lazygit bat eza fzf fastfetch terminal-default vscode claude systemd fontconfig)
 
-# Places outside the dotfiles folder that install.sh fills, and check.sh, dot and uninstall.sh look at
+# Places outside the dotfiles folder that dot install fills, and dot and uninstall.sh look at
 VAULT="$HOME/Documents/Obsidian Vault"   # your notes: the private GitHub repo obsidian-vault
 WALLPAPER="$HOME/Pictures/Wallpapers/current/catppuccin-tropic-island-night-16x9.jpg"
 NERD_FONT_DIR="$HOME/.local/share/fonts/RobotoMonoNerdFont"   # the terminal's font
 MONO_FONT_DIR="$HOME/.local/share/fonts/RobotoMono"           # the desktop's monospace font
-BRAVE_PREFS="$HOME/.config/BraveSoftware/Brave-Origin/Default/Preferences"   # Brave Origin's settings (scripts/brave-settings.py)
 BRAVE_LOCAL_STATE="$HOME/.config/BraveSoftware/Brave-Origin/Local State"     # and its content filtering (the same)
 # Only when the dotfiles are somewhere else (not DEFAULT_DOTFILES): points the weekly reminder there
 REMINDER_DROPIN="$HOME/.config/systemd/user/dotfiles-reminder.service.d/dotfiles-folder.conf"
@@ -809,40 +808,9 @@ clock_step() {
   ask "Continue anyway? Installs will probably fail." || { echo "Stopped. Nothing was installed."; exit 1; }
 }
 
-# --- Fonts ----------------------------------------------------------------------------
-# The two fonts install.sh downloads, each pinned to one version and its checksum (moving
-# to a newer one: docs/maintenance.md). dot check compares what's installed with these.
-NERD_FONT_VERSION="v3.5.1"
-NERD_FONT_URL="https://github.com/ryanoasis/nerd-fonts/releases/download/$NERD_FONT_VERSION/RobotoMono.tar.xz"
-NERD_FONT_SHA256="61f53438b240a00c87c92dc2c372db0bbb264473b36a8144ea62babf787f8383"
-NERD_FONT_PIN="$NERD_FONT_DIR/.pinned-sha256"   # written by install.sh: which archive it came from
-ROBOTO_MONO_URL="https://raw.githubusercontent.com/google/fonts/333480ba7b601a89b75e5e84352c6cdf48086593/ofl/robotomono"
-ROBOTO_MONO_FILES=(   # file|sha256
-  "RobotoMono[wght].ttf|66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b"
-  "RobotoMono-Italic[wght].ttf|49ac343bb7b070071e53f0a8a501d68d140ed98ebd0a43b6b8fb96cf22f09ff7")
-# Is the pinned version installed (and seen by fontconfig)?
-nerd_font_current() { [[ "$(cat "$NERD_FONT_PIN" 2>/dev/null)" == "$NERD_FONT_SHA256" ]] && has_nerd_font; }
-roboto_mono_current() {
-  local f file
-  for f in "${ROBOTO_MONO_FILES[@]}"; do
-    file="$MONO_FONT_DIR/${f%%|*}"
-    [[ -f "$file" && "$(sha256sum "$file" | cut -d' ' -f1)" == "${f#*|}" ]] || return 1
-  done
-  has_roboto_mono
-}
-
 # Does bat know its Catppuccin theme? (It reads themes from a cache that `batcat cache
 # --build` makes from ~/.config/bat/themes.)
 bat_theme_ok() { [[ "$(batcat --list-themes 2>/dev/null)" == *"Catppuccin Mocha"* ]]; }
-
-# Is a font family installed? (Not `fc-list | grep -q`: with pipefail that fails when
-# grep stops reading fc-list's long output early.)
-has_font() { [[ "$(fc-list : family 2>/dev/null)" == *"$1"* ]]; }
-# The terminal's font (Ghostty, Ptyxis, VS Code): Roboto Mono with Nerd Font icons.
-has_nerd_font() { has_font "RobotoMono Nerd Font"; }
-# Plain Roboto Mono: the desktop's monospace font (fontconfig and GNOME settings).
-# Ubuntu has no package for it; Roboto itself comes from fonts-roboto (apt-packages.txt).
-has_roboto_mono() { has_font "Roboto Mono"; }   # (the Nerd Font is "RobotoMono", no space)
 
 # --- What the dotfiles added (for dot uninstall) -------------------------------------------
 # One line per thing install.sh, install-apps.sh or fresh-install.sh installed or switched
@@ -888,5 +856,5 @@ was_added() {
 # fill_user <file>: print a system/ script with @USER@ replaced by this user's name.
 fill_user() { sed "s/@USER@/$(id -un)/g" "$1"; }
 # fill_home <file>: print a saved setup/ file with @HOME@ replaced by this home folder
-# (scripts/save-app-settings.sh and dump-desktop-settings.sh store it that way).
+# (dot push's snapshots store it that way).
 fill_home() { sed "s|@HOME@|$HOME|g" "$1"; }

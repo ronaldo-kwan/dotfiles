@@ -8,9 +8,14 @@ use crate::step::Ctx;
 use std::path::PathBuf;
 
 fn file(ctx: &Ctx) -> PathBuf {
+    file_in(&ctx.paths.home)
+}
+
+/// The record, for this home folder (ADDED_FILE elsewhere, for tests).
+pub fn file_in(home: &std::path::Path) -> PathBuf {
     std::env::var_os("ADDED_FILE")
         .map(PathBuf::from)
-        .unwrap_or_else(|| ctx.paths.home.join(".local/state/dotfiles/added"))
+        .unwrap_or_else(|| home.join(".local/state/dotfiles/added"))
 }
 
 /// Starts the record (at the start of a run, before anything is installed), unless there

@@ -77,6 +77,45 @@ macro_rules! entry {
     };
 }
 
+/// Each app from its maker, by its choice: the packages it installs (the same as the
+/// packages in APP_PARTS in bin/apps-list.sh: tests/parity_apps.rs checks). dot check counts
+/// them as saved, and asks about them when it rebuilds the record of what the dotfiles added.
+pub const APP_PACKAGES: &[(&str, &[&str])] = &[
+    ("app:chrome", &["google-chrome-stable"]),
+    ("app:brave-origin", &["brave-origin"]),
+    ("app:code", &["code"]),
+    ("app:claude", &["claude-desktop"]),
+    ("app:claude-code", &["claude-code"]),
+    ("app:chatgpt", &["chatgpt"]),
+    (
+        "app:protonvpn",
+        &[
+            "proton-vpn-gnome-desktop",
+            "protonvpn-stable-release",
+            "protonvpn-beta-release",
+        ],
+    ),
+    ("app:obs", &["obs-studio"]),
+    ("app:onlyoffice", &["onlyoffice-desktopeditors"]),
+    ("app:steam", &["steam-installer", "steam-launcher"]),
+];
+
+/// Every package dot apps installs itself (not from setup/apt-packages.txt), some as
+/// patterns: the apps', the NVIDIA driver's and the firewall's.
+pub fn own_packages() -> Vec<&'static str> {
+    let mut out: Vec<&str> = APP_PACKAGES
+        .iter()
+        .flat_map(|(_, p)| p.iter().copied())
+        .collect();
+    out.extend([
+        "nvidia-driver-*",
+        "libnvidia-gl-*",
+        "linux-modules-nvidia-*",
+        "ufw",
+    ]);
+    out
+}
+
 /// The entries, in order: the same as APPS in bin/apps-list.sh (tests/parity_apps.rs checks).
 // The closures aren't redundant: a method of `impl Apps<'a>` names one lifetime, and only a
 // closure becomes the `fn(&Apps<'_>)` (for any lifetime) these fields hold.

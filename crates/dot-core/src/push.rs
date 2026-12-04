@@ -13,7 +13,7 @@ use std::process::Command;
 pub struct Options {
     /// Only show what would be saved.
     pub dry_run: bool,
-    /// Refresh the snapshots in setup/ first (scripts/snapshot.sh).
+    /// Refresh the snapshots in setup/ first (crate::snapshot).
     pub snapshot: bool,
     /// Don't ask.
     pub yes: bool,

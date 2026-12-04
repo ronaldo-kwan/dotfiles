@@ -6,8 +6,8 @@
 //! parts are refreshed: a computer with just the terminal mustn't overwrite the saved desktop
 //! settings or apps.
 //!
-//! (scripts/snapshot.sh, dump-desktop-settings.sh and save-app-settings.sh did this before;
-//! tests/parity_snapshot.rs checks both write the same, until they go.)
+//! (scripts/snapshot.sh, dump-desktop-settings.sh and save-app-settings.sh did this before
+//! the dot app.)
 
 use crate::brave;
 use crate::choices::Choices;
