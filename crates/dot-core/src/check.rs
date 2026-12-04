@@ -19,8 +19,11 @@ use crate::choices::{Choices, list_of};
 use crate::fonts;
 use crate::fresh::TOOLS;
 use crate::git;
+use crate::install;
 use crate::links;
 use crate::paths::Paths;
+use crate::pull;
+use crate::push;
 use crate::repo;
 use crate::root::Root;
 use crate::snapshot;
@@ -1379,18 +1382,12 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
 
 // --- The fixes -------------------------------------------------------------------------
 
-/// `dot <args>` (this app), in the dotfiles folder.
-fn dot(paths: &Paths, args: &[&str]) -> Command {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
-    let mut c = Command::new(exe);
-    c.args(args).env("DOTFILES", &paths.dotfiles);
-    c
-}
-
 struct Fixes<'a> {
     f: &'a Found<'a>,
     s: &'a Style,
     results: Vec<(String, Outcome, u64)>,
+    /// The next step's place in the plan (its id: the window lights up that row).
+    next: usize,
 }
 
 impl Fixes<'_> {
@@ -1398,11 +1395,19 @@ impl Fixes<'_> {
         self.f.ui.event(Event::Text(t.into()));
     }
 
-    /// The ✘ lines a fix fixes.
+    fn next_id(&mut self) -> String {
+        self.next += 1;
+        (self.next - 1).to_string()
+    }
+
+    /// The ✘ lines a fix fixes. (Not in the window: its rows above say so already.)
     fn why(&self, fix: Fix) {
         let Some(lines) = self.f.why.get(&fix) else {
             return;
         };
+        if self.f.ui.captures_output() {
+            return;
+        }
         let s = self.s;
         let mut out = vec![format!("    {}This fixes:{}", s.dim, s.n)];
         out.extend(lines.iter().map(|l| format!("      {}✘{} {l}", s.err, s.n)));
@@ -1420,8 +1425,9 @@ impl Fixes<'_> {
         run: impl FnOnce(&Self) -> Result<(), String>,
     ) -> bool {
         let ui = self.f.ui;
+        let id = self.next_id();
         ui.event(Event::Begin {
-            id: title.into(),
+            id: id.clone(),
             label: title.into(),
         });
         let start = Instant::now();
@@ -1440,12 +1446,33 @@ impl Fixes<'_> {
         };
         let done = outcome == Outcome::Done;
         ui.event(Event::End {
-            id: title.into(),
+            id: id.clone(),
             outcome: outcome.clone(),
         });
         self.results
             .push((title.into(), outcome, start.elapsed().as_secs()));
         done
+    }
+
+    /// A fix that needs a terminal (a browser sign-in, or sudo's password), in the window:
+    /// skipped, saying where to do it instead. True if it was.
+    fn terminal_only(&mut self, title: &str, instead: &str) -> bool {
+        let ui = self.f.ui;
+        if !ui.captures_output() {
+            return false;
+        }
+        let id = self.next_id();
+        ui.event(Event::Begin {
+            id: id.clone(),
+            label: title.into(),
+        });
+        let outcome = Outcome::Skipped(format!("it needs a terminal: {instead}"));
+        ui.event(Event::End {
+            id: id.clone(),
+            outcome: outcome.clone(),
+        });
+        self.results.push((title.into(), outcome, 0));
+        true
     }
 
     fn run_command(&self, c: Command) -> Result<(), String> {
@@ -1499,6 +1526,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         f,
         s,
         results: Vec::new(),
+        next: 0,
     };
     // The steps' titles, so the terminal numbers them.
     let mut titles = Vec::new();
@@ -1540,7 +1568,33 @@ fn fix(f: &Found, root: &Root, s: &Style) {
                     x.text(lines.join("\n"));
                 }
             },
-            |x| x.run_command(dot(paths, &["pull"])),
+            |x| {
+                let ui = x.f.ui;
+                let pulled = pull::run(paths, &ui::Nested::new(ui));
+                if pulled.code != 0 {
+                    return Err("couldn't get the changes".into());
+                }
+                // Applied now, unless a fix below does it anyway.
+                let ask = |text: &str| {
+                    ui.ask(Question::YesNo {
+                        text: text.into(),
+                        default: true,
+                    }) == Answer::Yes
+                };
+                if !pulled.changed.is_empty()
+                    && !f.has(Fix::Install)
+                    && ask("Apply the changes to this computer now (dot install)?")
+                {
+                    install_here(paths, ui)?;
+                }
+                if pulled.apps_changed()
+                    && !f.has(Fix::Apps)
+                    && ask("The app list changed. Install the new apps too (dot apps)?")
+                {
+                    apps_here(paths, ui, root)?;
+                }
+                Ok(())
+            },
         );
     }
     if f.has(Fix::Tools) {
@@ -1563,7 +1617,15 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             },
         );
     }
-    if f.has(Fix::App) {
+    if f.has(Fix::App)
+        && !x.terminal_only(
+            "The dot app",
+            &format!(
+                "bash {}/scripts/install-app.sh",
+                paths.tilde(&paths.dotfiles)
+            ),
+        )
+    {
         let tag = if f.app_tag.is_empty() {
             "none pinned"
         } else {
@@ -1587,7 +1649,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             "Run dot apps?",
             true,
             |x| x.why(Fix::Apps),
-            |x| x.run_command(dot(paths, &["apps"])),
+            |x| apps_here(paths, x.f.ui, root),
         );
     }
     if f.has(Fix::Install) {
@@ -1596,10 +1658,15 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             "Run dot install?",
             true,
             |x| x.why(Fix::Install),
-            |x| x.run_command(dot(paths, &["install", "--yes"])),
+            |x| install_here(paths, x.f.ui),
         );
     }
-    if f.has(Fix::Ssh) {
+    if f.has(Fix::Ssh)
+        && !x.terminal_only(
+            "SSH key and signed commits",
+            "SSH and signing, on the main page",
+        )
+    {
         x.step(
             "SSH key and signed commits",
             "Run dot ssh?",
@@ -1678,7 +1745,12 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             },
         );
     }
-    if f.has(Fix::GhKeys) {
+    if f.has(Fix::GhKeys)
+        && !x.terminal_only(
+            "GitHub CLI permissions",
+            &format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
+        )
+    {
         x.step(
             "GitHub CLI permissions",
             "Remove its permission to add SSH keys (approve in the browser)?",
@@ -1722,27 +1794,51 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             },
         ));
     }
-    let push_args = push_args(refreshed);
+    let push = push_options(refreshed);
     if unsaved_changes(paths) {
         x.step(
             "Save to GitHub",
             "Commit and push this to GitHub (dot push)? Enter = no",
             false,
             |x| preview_push(x, paths, refreshed == Some(true)),
-            |x| x.run_command(dot(paths, &push_args)),
+            |x| match push::run(paths, &ui::Nested::new(x.f.ui), &push) {
+                0 => Ok(()),
+                _ => Err("couldn't save to GitHub".into()),
+            },
         );
     }
     ui.event(Event::Summary(x.results));
 }
 
-/// dot push's options for the last fix: when you said no to refreshing the snapshots, saving
-/// mustn't refresh them either. (`refreshed`: whether they were, if that was asked.)
-pub fn push_args(refreshed: Option<bool>) -> Vec<&'static str> {
-    let mut args = vec!["push", "--yes"];
-    if refreshed == Some(false) {
-        args.push("--no-snapshot");
+/// dot push's options for the last fix (no questions: the fix asked): when you said no to
+/// refreshing the snapshots, saving mustn't refresh them either. (`refreshed`: whether they
+/// were, if that was asked.)
+pub fn push_options(refreshed: Option<bool>) -> push::Options {
+    push::Options {
+        yes: true,
+        snapshot: refreshed != Some(false),
+        ..push::Options::default()
     }
-    args
+}
+
+/// dot install, inside a fix: its steps as lines under the fix's.
+fn install_here(paths: &Paths, ui: &dyn Ui) -> Result<(), String> {
+    let o = install::Options {
+        yes: true,
+        ..install::Options::default()
+    };
+    match install::run(paths, &ui::Nested::new(ui), &o) {
+        0 => Ok(()),
+        _ => Err("some of dot install didn't work".into()),
+    }
+}
+
+/// dot apps, inside a fix (its checklist asks what to set up).
+fn apps_here(paths: &Paths, ui: &dyn Ui, root: &Root) -> Result<(), String> {
+    match apps::run(paths, &ui::Nested::new(ui), root, &apps::Options::default()) {
+        0 => Ok(()),
+        _ => Err("some of dot apps didn't work".into()),
+    }
 }
 
 /// The snapshot settings that would change, line by line (written into a copy, as the check
@@ -2046,9 +2142,9 @@ Package files:
 
     #[test]
     fn saying_no_to_the_snapshots_keeps_the_push_from_refreshing_them() {
-        assert_eq!(push_args(None), ["push", "--yes"]);
-        assert_eq!(push_args(Some(true)), ["push", "--yes"]);
-        assert_eq!(push_args(Some(false)), ["push", "--yes", "--no-snapshot"]);
+        assert!(push_options(None).snapshot && push_options(None).yes);
+        assert!(push_options(Some(true)).snapshot);
+        assert!(!push_options(Some(false)).snapshot);
     }
 
     #[test]
@@ -2109,6 +2205,67 @@ Package files:
         assert!(chosen_entry(&c, "pkg:*"));
         assert!(!chosen_entry(&c, "app:chrome"));
         assert!(chosen_entry(&Choices::default(), "app:chrome")); // nothing chosen: everything
+    }
+
+    #[test]
+    fn each_fix_is_a_step_of_the_plan_asked_first() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = paths_in(t.path(), &t.path().join("dotfiles"));
+        // You say no to dot install; SSH, in the window (the Recorder catches output, as
+        // the window does), isn't even asked.
+        let ui = ui::Recorder::answering(vec![Answer::No]);
+        let mut why = BTreeMap::new();
+        why.insert(Fix::Install, vec!["fonts missing".to_owned()]);
+        why.insert(Fix::Ssh, vec!["commits aren't signed".to_owned()]);
+        let f = Found {
+            paths: &paths,
+            ui: &ui,
+            problems: 2,
+            why,
+            missing_tools: vec![],
+            unsaved: vec![],
+            unsaved_other: vec![],
+            brave_missing: vec![],
+            app_tag: String::new(),
+            nvidia: (String::new(), false),
+        };
+        fix(
+            &f,
+            &Root::scripted(&[]),
+            &Style::choose(false, true, "", ""),
+        );
+        let steps: Vec<(String, String)> = ui
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Begin { id, label } => Some((id, label)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (
+                    "0".to_owned(),
+                    "Links, extensions, settings, safety checks".to_owned()
+                ),
+                ("1".to_owned(), "SSH key and signed commits".to_owned())
+            ]
+        );
+        let ends: Vec<Outcome> = ui
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::End { outcome, .. } => Some(outcome),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends[0], Outcome::Skipped("you chose not to".into()));
+        assert!(
+            matches!(&ends[1], Outcome::Skipped(why) if why.starts_with("it needs a terminal")),
+            "{ends:?}"
+        );
+        assert_eq!(ui.asked.lock().unwrap().len(), 1); // only dot install was asked about
     }
 
     #[test]

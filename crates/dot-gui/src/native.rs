@@ -1,6 +1,7 @@
-//! The window's own pages for the commands that are Rust (push, pull): a list of steps with
-//! spinners and ticks, what a save would commit with its message to change, what happened,
-//! and the commands' own output under Details. The command runs on a thread of its own and
+//! The window's own pages for the commands that are Rust (push, pull, install, apps,
+//! upgrade, check): a list of steps with spinners and ticks, what a save would commit with
+//! its message to change, the check's findings by section, what happened, and the commands'
+//! own output under Details. The command runs on a thread of its own and
 //! sends its events here; a question waits there until a button answers it.
 
 use crate::Ui;
@@ -10,7 +11,7 @@ use dot_core::pull::{self, Pulled};
 use dot_core::root::Root;
 use dot_core::style::Style;
 use dot_core::ui::{self as core_ui, Answer, Event, Mark, Outcome, Preview, Question};
-use dot_core::{apps, install, push, upgrade};
+use dot_core::{apps, check, install, push, upgrade};
 use gtk::glib;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,6 +25,7 @@ pub enum Kind {
     Install,
     Apps,
     Upgrade,
+    Check,
 }
 
 enum Msg {
@@ -38,6 +40,7 @@ enum Finished {
     Install(u8),
     Apps(u8),
     Upgrade(u8),
+    Check(u8),
 }
 
 /// The command's side: sends each event to the window, and waits for answers.
@@ -63,6 +66,9 @@ impl core_ui::Ui for Sender {
 
 struct Page {
     ui: Rc<Ui>,
+    /// The check's findings: a group for each of its sections, the latest last.
+    sections: gtk::Box,
+    section: RefCell<Option<adw::PreferencesGroup>>,
     page: adw::NavigationPage,
     spinner: adw::Spinner,
     banner: adw::Banner,
@@ -117,6 +123,16 @@ impl Ui {
                     &Root::new(false),
                     &upgrade::Options::default(),
                 )),
+                // Asks whether to fix what it found, then before each fix (with buttons).
+                Kind::Check => Finished::Check(check::run(
+                    &paths,
+                    &ui,
+                    &Root::new(false),
+                    &check::Options {
+                        mode: check::Mode::Full,
+                        can_ask: true,
+                    },
+                )),
             };
             let _ = tx.send_blocking(Msg::Finished(finished));
         });
@@ -136,6 +152,7 @@ impl Page {
             Kind::Install => "Configs and desktop",
             Kind::Apps => "Apps and firewall",
             Kind::Upgrade => "After an Ubuntu upgrade",
+            Kind::Check => "Health check",
         };
         // Hidden until there are steps (dot install asks your name first, on a new computer).
         let steps = adw::PreferencesGroup::builder()
@@ -179,6 +196,8 @@ impl Page {
             .margin_start(12)
             .margin_end(12)
             .build();
+        let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        body.append(&sections);
         body.append(&steps);
         body.append(&slot);
         body.append(&messages);
@@ -204,6 +223,8 @@ impl Page {
             .build();
         let p = Rc::new(Page {
             ui: ui.clone(),
+            sections,
+            section: RefCell::default(),
             page,
             spinner,
             banner,
@@ -312,13 +333,43 @@ impl Page {
                     self.slot.append(&preview_group(p));
                 }
             }
-            // (No native page shows a check yet: dot check runs in a terminal page.)
-            Event::Section(title) => self.message("view-list-symbolic", "dim-label", &title),
-            Event::Check { mark, text, .. } => match mark {
-                Mark::Ok => self.message("object-select-symbolic", "success", &text),
-                Mark::Bad => self.message("dialog-error-symbolic", "error", &text),
-                Mark::Info => self.message("dialog-information-symbolic", "dim-label", &text),
-            },
+            // The check: a group for each section, a row for each thing it looked at (✘ ones
+            // say what fixes them).
+            Event::Section(title) => {
+                let group = adw::PreferencesGroup::builder()
+                    .title(glib::markup_escape_text(&title))
+                    .build();
+                self.sections.append(&group);
+                *self.section.borrow_mut() = Some(group);
+            }
+            Event::Check { mark, text, fix } => {
+                let (icon, class) = match mark {
+                    Mark::Ok => ("object-select-symbolic", "success"),
+                    Mark::Bad => ("dialog-error-symbolic", "error"),
+                    Mark::Info => ("dialog-information-symbolic", "dim-label"),
+                };
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&text))
+                    .title_lines(0)
+                    .build();
+                if let Some(fix) = fix {
+                    row.set_subtitle(&glib::markup_escape_text(&format!("Fix: {fix}")));
+                    row.set_subtitle_lines(0);
+                }
+                if mark == Mark::Info {
+                    row.add_css_class("dim-label");
+                }
+                let image = gtk::Image::from_icon_name(icon);
+                image.add_css_class(class);
+                row.add_prefix(&image);
+                let mut section = self.section.borrow_mut();
+                let group = section.get_or_insert_with(|| {
+                    let g = adw::PreferencesGroup::new();
+                    self.sections.append(&g);
+                    g
+                });
+                group.add(&row);
+            }
         }
     }
 
@@ -586,11 +637,14 @@ impl Page {
             Finished::Install(code) => (*code == 0, "install"),
             Finished::Apps(code) => (*code == 0, "apps"),
             Finished::Upgrade(code) => (*code == 0, "upgrade"),
+            Finished::Check(code) => (*code == 0, "check"),
         };
-        self.banner.set_title(&if ok {
-            "Done".to_owned()
-        } else {
-            format!("dot {name} didn't finish (see What happened)")
+        self.banner.set_title(&match (ok, name) {
+            (true, "check") => "All good".to_owned(),
+            // (1 after fixes too: what's left shows when it runs again.)
+            (false, "check") => "Done: run the Health check again to see what's left".to_owned(),
+            (true, _) => "Done".to_owned(),
+            (false, _) => format!("dot {name} didn't finish (see What happened)"),
         });
         self.banner.set_button_label(Some("Back"));
         self.banner.set_revealed(true);

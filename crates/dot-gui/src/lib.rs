@@ -242,6 +242,7 @@ impl Ui {
             "install" => self.start_native(native::Kind::Install),
             "apps" => self.start_native(native::Kind::Apps),
             "upgrade" => self.start_native(native::Kind::Upgrade),
+            "check" => self.start_native(native::Kind::Check),
             _ => self.start_terminal(name, Vec::new()),
         }
     }
