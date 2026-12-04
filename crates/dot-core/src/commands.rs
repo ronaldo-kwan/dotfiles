@@ -166,8 +166,8 @@ the firewall. Safe to run again.
         label: "",
         what: "Undo the dotfiles (--apps: remove the apps too)",
         help: "\
-Runs uninstall.sh: puts your own config files back and returns the desktop to Ubuntu's
-look. Asks first.
+Puts your own config files back and returns the desktop to Ubuntu's look. Asks
+first.
 
   dot uninstall
   dot uninstall --apps     the apps the dotfiles added too (you pick which)",

@@ -63,10 +63,7 @@ fn commands_go_to_the_bash_dot_with_their_arguments() {
     let (t, _) = home();
     let out = dot_in(t.path(), &["vm", "--no-cache", "two words"]);
     assert_eq!(stdout(&out), "bash dot: vm --no-cache two words\n");
-    assert_eq!(
-        stdout(&dot_in(t.path(), &["uninstall", "--apps"])),
-        "bash dot: uninstall --apps\n"
-    );
+    assert_eq!(stdout(&dot_in(t.path(), &["edit"])), "bash dot: edit\n");
 }
 
 #[test]

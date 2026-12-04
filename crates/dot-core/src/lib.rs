@@ -24,6 +24,7 @@ pub mod ssh;
 pub mod step;
 pub mod style;
 pub mod ui;
+pub mod uninstall;
 pub mod upgrade;
 
 /// The app's version, from the workspace's Cargo.toml.

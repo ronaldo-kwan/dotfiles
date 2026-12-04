@@ -1,0 +1,74 @@
+[
+  {
+    "choice": "app:chrome",
+    "name": "Google Chrome"
+  },
+  {
+    "choice": "app:brave-origin",
+    "name": "Brave Origin"
+  },
+  {
+    "choice": "app:code",
+    "name": "VS Code"
+  },
+  {
+    "choice": "app:claude",
+    "name": "Claude Desktop"
+  },
+  {
+    "choice": "app:claude-code",
+    "name": "Claude Code (the claude command)"
+  },
+  {
+    "choice": "app:chatgpt",
+    "name": "ChatGPT (with Codex)"
+  },
+  {
+    "choice": "app:protonvpn",
+    "name": "Proton VPN"
+  },
+  {
+    "choice": "app:obs",
+    "name": "OBS Studio"
+  },
+  {
+    "choice": "app:onlyoffice",
+    "name": "ONLYOFFICE"
+  },
+  {
+    "choice": "app:steam",
+    "name": "Steam"
+  },
+  {
+    "choice": "pkg:*",
+    "name": "Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more: setup/apt-packages.txt)"
+  },
+  {
+    "choice": "nvidia",
+    "name": "NVIDIA graphics driver"
+  },
+  {
+    "choice": "nvidia",
+    "name": "Steam on the NVIDIA card (32-bit library, shortcut)"
+  },
+  {
+    "choice": "updates",
+    "name": "weekly automatic updates (/etc/cron.weekly/system-update)"
+  },
+  {
+    "choice": "updates",
+    "name": "monthly clean-up of unused packages (/etc/cron.monthly/system-cleanup)"
+  },
+  {
+    "choice": "desktop",
+    "name": "the login screen: blurred wallpaper, dark theme, blue accent, Roboto"
+  },
+  {
+    "choice": "firewall",
+    "name": "the firewall (ufw), blocking connections from outside"
+  },
+  {
+    "choice": "nosnapfirefox",
+    "name": "Ubuntu's Snap Firefox (you use the Flatpak one)"
+  }
+]

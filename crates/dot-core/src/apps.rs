@@ -2,9 +2,8 @@
 //! Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam) and the Ubuntu
 //! apps in setup/apt-packages.txt, the NVIDIA driver, weekly updates and a monthly clean-up,
 //! the login screen's look, the firewall, and no Snap Firefox. Everything that needs root goes
-//! through the root helper ([`Root`]). The list of entries is also in bin/apps-list.sh, for
-//! dot check and dot uninstall until they move here too (tests/parity_apps.rs keeps them the
-//! same).
+//! through the root helper ([`Root`]). The website lists the entries from site/apps.json
+//! (dot commands --apps-json; tests/generated.rs keeps it up to date).
 //!
 //! Each app's step checks its maker's update source (the key's fingerprint, and that the
 //! source's package list is signed with it) and adds it, then queues its packages; after the
@@ -77,16 +76,63 @@ macro_rules! entry {
     };
 }
 
-/// Each app from its maker, by its choice: the packages it installs (the same as the
-/// packages in APP_PARTS in bin/apps-list.sh: tests/parity_apps.rs checks). dot check counts
-/// them as saved, and asks about them when it rebuilds the record of what the dotfiles added.
-pub const APP_PACKAGES: &[(&str, &[&str])] = &[
-    ("app:chrome", &["google-chrome-stable"]),
-    ("app:brave-origin", &["brave-origin"]),
-    ("app:code", &["code"]),
-    ("app:claude", &["claude-desktop"]),
-    ("app:claude-code", &["claude-code"]),
-    ("app:chatgpt", &["chatgpt"]),
+/// Each app from its maker, by its choice: the packages it installs, then the update source
+/// and key files it adds (a ppa: is OBS's PPA, whose file is named after the Ubuntu release).
+/// dot check counts the packages as saved, and asks about them when it rebuilds the record
+/// of what the dotfiles added; dot uninstall --apps removes all of it.
+pub const APP_PARTS: &[(&str, &[&str], &[&str])] = &[
+    (
+        "app:chrome",
+        &["google-chrome-stable"],
+        &[
+            "/etc/apt/sources.list.d/google-chrome.sources",
+            "/etc/apt/sources.list.d/google-chrome.list",
+            "/usr/share/keyrings/google-chrome.gpg",
+        ],
+    ),
+    (
+        "app:brave-origin",
+        &["brave-origin"],
+        &[
+            "/etc/apt/sources.list.d/brave-browser-release.sources",
+            "/usr/share/keyrings/brave-browser-archive-keyring.gpg",
+            BRAVE_POLICY,
+            BRAVE_RECOMMENDED,
+        ],
+    ),
+    (
+        "app:code",
+        &["code"],
+        &[
+            "/etc/apt/sources.list.d/vscode.sources",
+            "/etc/apt/sources.list.d/vscode.list",
+            "/usr/share/keyrings/microsoft.gpg",
+        ],
+    ),
+    (
+        "app:claude",
+        &["claude-desktop"],
+        &[
+            "/etc/apt/sources.list.d/claude-desktop.list",
+            "/usr/share/keyrings/claude-desktop-archive-keyring.asc",
+        ],
+    ),
+    (
+        "app:claude-code",
+        &["claude-code"],
+        &[
+            "/etc/apt/sources.list.d/claude-code.list",
+            "/usr/share/keyrings/claude-code.asc",
+        ],
+    ),
+    (
+        "app:chatgpt",
+        &["chatgpt"],
+        &[
+            "/etc/apt/sources.list.d/chatgpt.sources",
+            "/usr/share/keyrings/chatgpt-archive-keyring.gpg",
+        ],
+    ),
     (
         "app:protonvpn",
         &[
@@ -94,18 +140,30 @@ pub const APP_PACKAGES: &[(&str, &[&str])] = &[
             "protonvpn-stable-release",
             "protonvpn-beta-release",
         ],
+        &[],
     ),
-    ("app:obs", &["obs-studio"]),
-    ("app:onlyoffice", &["onlyoffice-desktopeditors"]),
-    ("app:steam", &["steam-installer", "steam-launcher"]),
+    ("app:obs", &["obs-studio"], &["ppa:obsproject/obs-studio"]),
+    (
+        "app:onlyoffice",
+        &["onlyoffice-desktopeditors"],
+        &[
+            "/etc/apt/sources.list.d/onlyoffice.list",
+            "/usr/share/keyrings/onlyoffice.gpg",
+        ],
+    ),
+    ("app:steam", &["steam-installer", "steam-launcher"], &[]),
 ];
+
+/// The login screen's files (system-wide, for GDM): its settings, the dconf profile that reads
+/// them (its first line marks it as the dotfiles'), and the blurred background.
+pub const LOGIN_FILES: (&str, &str, &str) = (GDM_SETTINGS, GDM_PROFILE, LOGIN_BG);
 
 /// Every package dot apps installs itself (not from setup/apt-packages.txt), some as
 /// patterns: the apps', the NVIDIA driver's and the firewall's.
 pub fn own_packages() -> Vec<&'static str> {
-    let mut out: Vec<&str> = APP_PACKAGES
+    let mut out: Vec<&str> = APP_PARTS
         .iter()
-        .flat_map(|(_, p)| p.iter().copied())
+        .flat_map(|(_, p, _)| p.iter().copied())
         .collect();
     out.extend([
         "nvidia-driver-*",
@@ -116,7 +174,7 @@ pub fn own_packages() -> Vec<&'static str> {
     out
 }
 
-/// The entries, in order: the same as APPS in bin/apps-list.sh (tests/parity_apps.rs checks).
+/// The entries, in order.
 // The closures aren't redundant: a method of `impl Apps<'a>` names one lifetime, and only a
 // closure becomes the `fn(&Apps<'_>)` (for any lifetime) these fields hold.
 #[allow(clippy::redundant_closure)]

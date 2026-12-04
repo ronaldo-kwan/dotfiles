@@ -39,6 +39,8 @@ pub enum Op {
     Ufw { rule: UfwRule },
     /// Removes Ubuntu's Snap Firefox (the Flatpak one is used instead).
     RemoveSnapFirefox {},
+    /// Puts Ubuntu's Snap Firefox back (dot uninstall --apps).
+    InstallSnapFirefox {},
     /// Ubuntu picks and installs the right NVIDIA driver.
     UbuntuDriversInstall {},
     /// 32-bit packages, which Steam needs.
@@ -70,6 +72,8 @@ pub enum AptAction {
     FullUpgrade,
     Install,
     Remove,
+    /// Removes the packages nothing needs any more (after dot uninstall --apps).
+    Autoremove,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +106,8 @@ pub enum UfwRule {
         port: u16,
     },
     Enable,
+    /// Switches it off (dot uninstall --apps).
+    Disable,
 }
 
 /// The files the helper may write or remove: these exact ones, and apt's update sources
@@ -170,11 +176,14 @@ impl Op {
     pub fn check(&self) -> Result<(), String> {
         match self {
             Op::AptGet { action, packages } => {
-                if matches!(action, AptAction::Update | AptAction::FullUpgrade) {
+                if matches!(
+                    action,
+                    AptAction::Update | AptAction::FullUpgrade | AptAction::Autoremove
+                ) {
                     return if packages.is_empty() {
                         Ok(())
                     } else {
-                        Err("apt-get update and full-upgrade take no packages".into())
+                        Err("apt-get update, full-upgrade and autoremove take no packages".into())
                     };
                 }
                 if packages.is_empty() || packages.len() > 300 {
@@ -237,6 +246,10 @@ impl Op {
                 action: AptAction::FullUpgrade,
                 ..
             } => format!("{apt} -y full-upgrade"),
+            Op::AptGet {
+                action: AptAction::Autoremove,
+                ..
+            } => format!("{apt} autoremove -y"),
             Op::AptGet { action, packages } => {
                 let verb = if *action == AptAction::Install {
                     "install"
@@ -252,6 +265,7 @@ impl Op {
             Op::DconfUpdate {} => "sudo dconf update".into(),
             Op::Ufw { rule } => format!("sudo ufw {}", ufw_args(*rule).join(" ")),
             Op::RemoveSnapFirefox {} => "sudo snap remove firefox".into(),
+            Op::InstallSnapFirefox {} => "sudo snap install firefox".into(),
             Op::UbuntuDriversInstall {} => "sudo ubuntu-drivers install".into(),
             Op::AddI386 {} => "sudo dpkg --add-architecture i386".into(),
             Op::AddObsPpa { refresh } => {
@@ -294,6 +308,7 @@ fn ufw_args(rule: UfwRule) -> Vec<String> {
             "qBittorrent".into(),
         ],
         UfwRule::Enable => s(&["--force", "enable"]),
+        UfwRule::Disable => s(&["disable"]),
     }
 }
 
@@ -369,10 +384,11 @@ pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, St
                     AptAction::FullUpgrade => "full-upgrade",
                     AptAction::Install => "install",
                     AptAction::Remove => "remove",
+                    AptAction::Autoremove => "autoremove",
                 }
                 .to_string(),
             ];
-            if *action == AptAction::FullUpgrade {
+            if matches!(action, AptAction::FullUpgrade | AptAction::Autoremove) {
                 args.push("-y".into());
             } else if *action != AptAction::Update {
                 args.push("-y".into());
@@ -417,6 +433,7 @@ pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, St
             input: None,
         }],
         Op::RemoveSnapFirefox {} => vec![run("snap", &["remove", "firefox"])],
+        Op::InstallSnapFirefox {} => vec![run("snap", &["install", "firefox"])],
         Op::UbuntuDriversInstall {} => {
             vec![Action::WaitForApt, run("ubuntu-drivers", &["install"])]
         }
@@ -606,7 +623,7 @@ mod tests {
         assert!(parse(r#"{"op":"debconf","answer":"vscode_repo"}"#).is_ok());
         assert!(parse(r#"{"op":"debconf","answer":"anything else"}"#).is_err());
         assert!(parse(r#"{"op":"ufw","rule":{"allow_port":{"port":6881}}}"#).is_ok());
-        assert!(parse(r#"{"op":"ufw","rule":"disable"}"#).is_err());
+        assert!(parse(r#"{"op":"ufw","rule":"reset"}"#).is_err());
         assert!(parse(r#"{"op":"apt_get","action":"purge","packages":["x1"]}"#).is_err());
         assert!(
             parse(r#"{"op":"apt_get","action":"install","packages":["x1"],"options":["-o"]}"#)
@@ -688,6 +705,45 @@ mod tests {
             packages: vec!["code".into()],
         };
         assert!(with.check().is_err());
+    }
+
+    #[test]
+    fn undoing_dot_apps() {
+        let auto = Op::AptGet {
+            action: AptAction::Autoremove,
+            packages: vec![],
+        };
+        assert_eq!(auto.shown(), "sudo apt-get autoremove -y");
+        let Action::Run { args, .. } = &plan(&auto, Path::new("/s"), false).unwrap()[1] else {
+            panic!()
+        };
+        assert_eq!(&args[args.len() - 2..], ["autoremove", "-y"]);
+        let named = Op::AptGet {
+            action: AptAction::Autoremove,
+            packages: vec!["code".into()],
+        };
+        assert!(named.check().is_err());
+        assert_eq!(
+            Op::Ufw {
+                rule: UfwRule::Disable
+            }
+            .shown(),
+            "sudo ufw disable"
+        );
+        assert_eq!(
+            Op::InstallSnapFirefox {}.shown(),
+            "sudo snap install firefox"
+        );
+        // Every file dot uninstall --apps removes from the system is one the helper may.
+        for f in [
+            "/etc/apt/sources.list.d/google-chrome.sources",
+            "/etc/apt/sources.list.d/obsproject-ubuntu-obs-studio-resolute.sources",
+            "/usr/share/keyrings/claude-desktop-archive-keyring.asc",
+            "/usr/share/backgrounds/dotfiles/login-blurred.jpg",
+            "/etc/dconf/profile/gdm",
+        ] {
+            assert!(Op::RemoveFile { path: f.into() }.check().is_ok(), "{f}");
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Files in the repo that come from dot's table, so they can't drift from it:
 //!   site/commands.json             dot commands --json (scripts/build-site.py reads it)
+//!   site/apps.json                 dot commands --apps-json (what dot apps sets up: the same)
 //!   packaging/dot.bash-completion  dot commands --bash-completion (the .deb installs it)
 //! When the table changes, write them again with: UPDATE_GENERATED=1 cargo test -p dot
 
@@ -33,6 +34,11 @@ fn check(file: &str, flag: &str) {
 #[test]
 fn site_commands_json() {
     check("site/commands.json", "--json");
+}
+
+#[test]
+fn site_apps_json() {
+    check("site/apps.json", "--apps-json");
 }
 
 #[test]

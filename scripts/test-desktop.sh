@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the desktop part for real: dot install loads the saved desktop settings (setup/*.dconf),
-# the dock and the wallpaper; then uninstall.sh puts everything back to Ubuntu's defaults.
+# the dock and the wallpaper; then dot uninstall puts everything back to Ubuntu's defaults.
 # Checks every saved setting both times. It CHANGES the desktop settings, so it only runs in
 # GitHub's checks (CI=true), in a container without a screen, started like this:
 #   dbus-run-session -- bash scripts/test-desktop.sh
@@ -18,7 +18,7 @@ fails=0
 bad() { printf '  ✘ %s\n' "$*"; fails=$((fails + 1)); }
 
 # saved_keys: every setting in the setup/*.dconf files, as "<dconf path><TAB><value>",
-# with @HOME@ filled in (read independently of dot install and uninstall.sh).
+# with @HOME@ filled in (read independently of dot install and dot uninstall).
 saved_keys() {
   local e
   for e in "${DCONF_FILES[@]}"; do
@@ -69,8 +69,8 @@ if [[ -n "$saved_palette" ]]; then
     || bad "dot install made Ptyxis another profile the second time"
 fi
 
-echo "== uninstall.sh"
-"$ROOT/bin/uninstall.sh" --yes || bad "uninstall.sh failed"
+echo "== dot uninstall"
+"$DOT_APP" uninstall --yes || bad "dot uninstall failed"
 n=0
 for kv in "${KEYS[@]}"; do
   key="${kv%%$'\t'*}"

@@ -180,6 +180,7 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
         "upgrade" => upgrade(rest, s),
         "fresh" => fresh(rest, s),
         "check" => check(rest, s),
+        "uninstall" => uninstall(rest, s),
         "ssh" => {
             if let Some(a) = rest.first() {
                 return usage_error(s, &format!("dot ssh: unknown option {a}"), Some("ssh"));
@@ -363,6 +364,43 @@ fn upgrade(rest: &[String], s: &Style) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// `dot uninstall [--apps] [--yes|-y] [--dry-run|-n]` (DRY_RUN=1 works too).
+fn uninstall(rest: &[String], s: &Style) -> ExitCode {
+    let mut o = dot_core::uninstall::Options {
+        dry_run: std::env::var("DRY_RUN").is_ok_and(|v| v == "1"),
+        ..dot_core::uninstall::Options::default()
+    };
+    for a in rest {
+        match a.as_str() {
+            "--apps" => o.apps = true,
+            "-y" | "--yes" | "--all" => o.yes = true,
+            "-n" | "--dry-run" => o.dry_run = true,
+            a => {
+                return usage_error(
+                    s,
+                    &format!("dot uninstall: unknown option {a}"),
+                    Some("uninstall"),
+                );
+            }
+        }
+    }
+    let Some(paths) = paths_or_say(s) else {
+        return ExitCode::FAILURE;
+    };
+    let ui = term::Terminal::new(o.yes);
+    o.yes = ui.yes_all;
+    // It asks before undoing anything: with no one to ask, only --yes says to go ahead.
+    if !o.yes && !term::Terminal::interactive() {
+        err(
+            s,
+            "dot uninstall asks first: run it in a terminal, or with --yes",
+        );
+        return ExitCode::FAILURE;
+    }
+    let root = dot_core::root::Root::new(o.dry_run);
+    ExitCode::from(dot_core::uninstall::run(&paths, &ui, &root, &o))
+}
+
 /// `dot check [--fix] [--notify]`: is this computer still set up as the dotfiles say?
 fn check(rest: &[String], s: &Style) -> ExitCode {
     use dot_core::check::{Mode, Options};
@@ -478,10 +516,18 @@ fn commands_out(rest: &[String]) -> ExitCode {
             }
         }
         Some("--bash-completion") => print!("{}", commands::bash_completion()),
+        // What dot apps sets up, for the website (site/apps.json).
+        Some("--apps-json") => {
+            let apps: Vec<serde_json::Value> = dot_core::apps::entries()
+                .iter()
+                .map(|e| serde_json::json!({ "choice": e.choice, "name": e.name }))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&apps).expect("JSON"));
+        }
         _ => {
             return usage_error(
                 &Style::for_stdout(),
-                "dot commands takes --json, --names or --bash-completion",
+                "dot commands takes --json, --names, --bash-completion or --apps-json",
                 None,
             );
         }

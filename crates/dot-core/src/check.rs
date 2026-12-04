@@ -509,7 +509,7 @@ fn added_write(home: &Path, items: &[String]) -> std::io::Result<()> {
 pub fn added_candidates(paths: &Paths) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for e in apps::entries() {
-        let Some((_, packages)) = apps::APP_PACKAGES.iter().find(|(c, _)| *c == e.choice) else {
+        let Some((_, packages, _)) = apps::APP_PARTS.iter().find(|(c, _, _)| *c == e.choice) else {
             continue;
         };
         if packages.iter().any(|p| apps::installed(p)) {
@@ -517,7 +517,7 @@ pub fn added_candidates(paths: &Paths) -> Vec<(String, String)> {
             out.push((e.choice.to_owned(), name.to_owned()));
         }
     }
-    // Not the ones Ubuntu's own desktop includes (like Backups), as in uninstall.sh
+    // Not the ones Ubuntu's own desktop includes (like Backups), as dot uninstall
     let desktop: Vec<String> = output(
         "apt-cache",
         &["depends", "ubuntu-desktop", "ubuntu-desktop-minimal"],

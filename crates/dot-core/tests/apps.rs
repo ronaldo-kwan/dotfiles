@@ -1,8 +1,7 @@
-//! dot apps: the same entries and packages as bin/apps-list.sh (which dot uninstall and the
-//! website still read: delete those two tests with it), the login screen's look, and update
-//! sources checked against the maker's key (local keys and file:// sources, so no network). The
+//! dot apps: every app from its maker with what it adds (for dot check and dot uninstall),
+//! the login screen's look, and update sources checked against the maker's key (local keys and file:// sources, so no network). The
 //! last test is a dry run on this computer, over the network, where no step may fail:
-//! cargo test -p dot-core --test parity_apps -- --ignored
+//! cargo test -p dot-core --test apps -- --ignored
 
 use dot_core::apps::{self, Apps};
 use dot_core::choices::Choices;
@@ -24,26 +23,6 @@ fn repo() -> PathBuf {
     .unwrap()
 }
 
-/// What apps-list.sh says (with lib.sh, as uninstall.sh loads it).
-fn bash(script: &str) -> String {
-    let out = Command::new("bash")
-        .args([
-            "-c",
-            &format!(r#"source "$1/bin/lib.sh"; source "$1/bin/apps-list.sh"; {script}"#),
-            "_",
-        ])
-        .arg(repo())
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
-}
-
 fn paths() -> Paths {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     Paths {
@@ -54,28 +33,25 @@ fn paths() -> Paths {
 }
 
 #[test]
-fn the_same_entries_in_the_same_order() {
-    let bash = bash(
-        r#"for e in "${APPS[@]}"; do IFS='|' read -r c n v <<< "$e"; echo "$c|$n|${v:-Install}"; done"#,
-    );
-    let rust: Vec<String> = apps::entries()
+fn every_app_from_its_maker_has_its_parts() {
+    // So dot check and dot uninstall --apps know what each one added.
+    let choices: Vec<&str> = apps::entries()
         .iter()
-        .map(|e| format!("{}|{}|{}", e.choice, e.name, e.verb))
+        .map(|e| e.choice)
+        .filter(|c| c.starts_with("app:"))
         .collect();
-    assert_eq!(rust, bash.lines().collect::<Vec<_>>());
+    let parts: Vec<&str> = apps::APP_PARTS.iter().map(|(c, _, _)| *c).collect();
+    assert_eq!(choices, parts);
+    for (choice, packages, _) in apps::APP_PARTS {
+        assert!(!packages.is_empty(), "{choice}");
+    }
 }
 
 #[test]
-fn the_same_packages_for_each_app() {
-    let parts = bash(r#"for c in "${!APP_PARTS[@]}"; do echo "$c|${APP_PARTS[$c]%%|*}"; done"#);
-    let mut rust: Vec<String> = apps::APP_PACKAGES
-        .iter()
-        .map(|(c, p)| format!("{c}|{}", p.join(" ")))
-        .collect();
-    rust.sort();
-    let mut bash_parts: Vec<&str> = parts.lines().collect();
-    bash_parts.sort();
-    assert_eq!(rust, bash_parts);
+fn every_desktop_settings_file_is_in_setup() {
+    for (file, _) in dot_core::install::DCONF_FILES {
+        assert!(repo().join("setup").join(file).is_file(), "{file}");
+    }
 }
 
 #[test]

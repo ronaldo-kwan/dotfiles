@@ -35,7 +35,7 @@ GROUPS = [
 ]
 GROUP_DEFAULT_OFF = {"claude-md"}
 
-# A description for each single app in bin/apps-list.sh (its APPS entries with an app:
+# A description for each single app dot apps sets up (site/apps.json: its entries with an app:
 # choice; the others belong to a group or the Ubuntu apps list).
 APP_DESCRIPTIONS = {
     "app:chrome": "Google's browser, from Google's own update source",
@@ -64,16 +64,16 @@ FLATPAK_NAMES = {
 
 
 def outside_apps():
-    text = (ROOT / "bin" / "apps-list.sh").read_text()
-    block = re.search(r"^APPS=\(\n(.*?)^\)", text, re.S | re.M).group(1)
+    # What dot apps sets up, as the dot app lists it (dot commands --apps-json writes the
+    # file; its tests check it's up to date).
+    entries = json.loads((ROOT / "site" / "apps.json").read_text())
     apps = []
-    for line in block.splitlines():
-        m = re.match(r'\s*"(app:[^|]*)\|([^|]*)\|', line)   # choice|name|...
-        if not m:
+    for e in entries:
+        token, name = e["choice"], e["name"]
+        if not token.startswith("app:"):
             continue
-        token, name = m.group(1), m.group(2)
         if token not in APP_DESCRIPTIONS:
-            sys.exit(f"build-site.py: apps-list.sh has a new app '{token}': add it to APP_DESCRIPTIONS")
+            sys.exit(f"build-site.py: dot apps has a new app '{token}': add it to APP_DESCRIPTIONS")
         apps.append({"token": token, "name": name, "desc": APP_DESCRIPTIONS[token]})
     return apps
 

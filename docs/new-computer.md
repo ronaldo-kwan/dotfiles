@@ -151,7 +151,7 @@ Each part can also run on its own, for example on a computer that's already set 
 | `dot apps` | Yes, once (GNOME asks; in a terminal without a desktop, sudo) | Apps and system parts; see [Apps](apps.md) |
 | `dot fresh` | Yes, once | All of the above, plus the system and firmware update. `dot fresh --yes --dry-run` only shows what it would do |
 | `dot check` | No | Shows what's missing, and offers to fix it, asking before each fix |
-| `dot uninstall` (`bin/uninstall.sh`) | No | Undoes `dot install`; see [Undoing it](#undoing-it) |
+| `dot uninstall` | No (`--apps`: yes, once) | Undoes `dot install`; see [Undoing it](#undoing-it) |
 
 ## Undoing it
 

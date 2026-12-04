@@ -19,9 +19,7 @@ dotfiles/
 ├── bootstrap.sh                      the one command for a new computer (stays here: its web address)
 ├── dot                               the bash dot command (computers without the app)
 ├── crates/                           the dot app (Rust): setting up, saving, the window
-├── bin/                              the bash scripts not in the app yet
-│   ├── uninstall.sh                  undoing it
-│   └── apps-list.sh  lib.sh          its app list, shared helpers
+├── bin/lib.sh                        the bash dot's helpers (until it goes too)
 ├── home/                             config files, linked into ~ by dot install
 │   └── bash/ git/ starship/ ghostty/ …
 ├── setup/                            snapshots: apps, extensions, desktop settings
@@ -74,8 +72,7 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 | `crates/dot-core/src/install.rs` | `dot install`: configs, fonts, Flatpak apps, extensions, settings, the secret check and the reminder (no sudo) |
 | `crates/dot-core/src/apps.rs` | `dot apps`: apps from their makers' sources (each source added and checked, then all their packages installed in one go), the NVIDIA driver, Steam on the NVIDIA card, weekly updates, monthly clean-up, Snap Firefox removal (as root, through the app's root helper) |
 | `crates/dot-core/src/upgrade.rs` | `dot upgrade`: after upgrading Ubuntu to a new release, switches app update sources back on and puts everything back |
-| `bin/uninstall.sh` | `dot uninstall`: undoes `dot install` for your user (links, desktop settings, extensions, fonts, reminder, secret check); `--apps` also removes the apps and system parts you pick |
-| `bin/apps-list.sh` | The list of apps `dot apps` sets up, and a check for each, for `dot check`, `dot uninstall` and the website (until they move into the app; a Rust test keeps it the same as the app's) |
+| `crates/dot-core/src/uninstall.rs` | `dot uninstall`: undoes `dot install` for your user (links, desktop settings, extensions, fonts, reminder, secret check); `--apps` also removes the apps and system parts you pick, through the root helper |
 | `scripts/install-app.sh` | Installs the pinned dot app on a computer set up before it (the bash `dot` and `dot check` offer it) |
 
 ### Everyday
@@ -86,7 +83,7 @@ The folders in `home/` are laid out for [GNU Stow](https://www.gnu.org/software/
 | `crates/dot-core/src/check.rs` | The health check (`dot check`), and its fixes; `--notify` is the weekly reminder |
 | `crates/dot-core/src/ssh.rs` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
 | `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
-| `scripts/test-helpers.sh` | Quick checks of the helpers in `lib.sh`, the bash `dot`, `bootstrap.sh` and the app table in `apps-list.sh`, in five groups at once (about 2 seconds); GitHub's checks and the checks before each push run it |
+| `scripts/test-helpers.sh` | Quick checks of the helpers in `lib.sh`, the bash `dot`, `bootstrap.sh` and the git hooks, in five groups at once (about 2 seconds); GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |
 | `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint; GitHub's checks run it, and so do the checks before a push that changes scripts |
@@ -134,4 +131,4 @@ Written by `dot push` and restored by `dot install`, except `apt-packages.txt`, 
 | `.github/workflows/pages.yml` | Builds and publishes the website |
 | `.github/dependabot.yml` | Opens a pull request each week when the workflows' actions have new releases |
 | `site/` | The [website](https://ronaldo-kwan.github.io/dotfiles/): pick options and get your own command (`index.html`, `index.css`, `app.js`). `docs/` is the [docs site](https://ronaldo-kwan.github.io/dotfiles/docs/) with these pages (`docs/index.html`, `docs/docs.js`, `docs/docs.css`). Both use `style.css`, `common.js` and `theme.js` (the saved light/dark choice, before the page is drawn). `options.json` and `docs/docs.json` are generated |
-| `scripts/build-site.py` | Writes `site/options.json` from `bin/apps-list.sh` and the lists in `setup/`, and `site/docs/docs.json` from `README.md`, `docs/` and `dot`'s own help, so the site matches the scripts |
+| `scripts/build-site.py` | Writes `site/options.json` from `site/apps.json` (what `dot apps` sets up, written by the app's tests) and the lists in `setup/`, and `site/docs/docs.json` from `README.md`, `docs/` and `dot`'s own help, so the site matches the scripts |

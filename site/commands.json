@@ -100,7 +100,7 @@
       "group": "setup",
       "label": "",
       "what": "Undo the dotfiles (--apps: remove the apps too)",
-      "help": "Runs uninstall.sh: puts your own config files back and returns the desktop to Ubuntu's\nlook. Asks first.\n\n  dot uninstall\n  dot uninstall --apps     the apps the dotfiles added too (you pick which)"
+      "help": "Puts your own config files back and returns the desktop to Ubuntu's look. Asks\nfirst.\n\n  dot uninstall\n  dot uninstall --apps     the apps the dotfiles added too (you pick which)"
     },
     {
       "name": "vm",

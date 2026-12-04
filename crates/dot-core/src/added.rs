@@ -62,3 +62,12 @@ pub fn mark(ctx: &Ctx, item: &str) {
         }
     }
 }
+
+/// Did the dotfiles add it? Yes for everything without a record, or with a legacy one
+/// (set up before the record was kept: nobody knows what was there before).
+pub fn was_added(home: &std::path::Path, item: &str) -> bool {
+    match std::fs::read_to_string(file_in(home)) {
+        Ok(text) => text.lines().any(|l| l == "legacy" || l == item),
+        Err(_) => true,
+    }
+}

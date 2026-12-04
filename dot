@@ -138,8 +138,8 @@ EOF
     upgrade) echo "After upgrading Ubuntu (26.04 -> 28.04): switches the apps' update sources back on and puts everything back." ;;
     fresh) echo "Sets up a freshly installed Ubuntu, from the clock to the apps. bootstrap.sh starts it on a new computer." ;;
     uninstall) cat <<'EOF'
-Runs uninstall.sh: puts your own config files back and returns the desktop to Ubuntu's
-look. Asks first.
+Puts your own config files back and returns the desktop to Ubuntu's look. Asks
+first.
 
   dot uninstall
   dot uninstall --apps     the apps the dotfiles added too (you pick which)
@@ -430,7 +430,7 @@ cmd_pull() {
   else
     hint "Apply them later: dot install"
   fi
-  if grep -qE '^(bin/apps-list\.sh|setup/apt-packages\.txt)$' <<<"$changed"; then
+  if grep -qE '^(site/apps\.json|setup/apt-packages\.txt)$' <<<"$changed"; then
     if ask "The app list changed. Install the new apps too (dot apps)?"; then
       app_cmd apps || return 1
     else
@@ -440,7 +440,7 @@ cmd_pull() {
 }
 
 # app_cmd <command> [options]: one of the dot app's own commands (install, apps, fresh,
-# upgrade, check, ssh: no bash script does them any more). This computer doesn't have the app yet (else
+# upgrade, check, ssh, uninstall: no bash script does them any more). This computer doesn't have the app yet (else
 # .bashrc's dot() would have run it), so it offers to install the pinned one first.
 app_cmd() {
   if ! have dotfiles; then
@@ -523,8 +523,7 @@ fi
 case "$cmd" in
   push)    cmd_push "$@" ;;
   pull)    cmd_pull "$@" ;;
-  install|apps|fresh|upgrade|check|ssh) app_cmd "$cmd" "$@" ;;
-  uninstall) exec "$DOTFILES/bin/uninstall.sh" "$@" ;;
+  install|apps|fresh|upgrade|check|ssh|uninstall) app_cmd "$cmd" "$@" ;;
   vm)      exec "$DOTFILES/scripts/test-vm.sh" "$@" ;;
   edit)
     if have code; then exec code "$DOTFILES"; fi

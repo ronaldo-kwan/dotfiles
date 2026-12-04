@@ -90,7 +90,7 @@ You're welcome to use or adapt this. The scripts install *my* apps and settings,
 1. **Fork** this repo, then in your fork edit:
    - `setup/git-identity`: your name and email, suggested for git commits (saved per computer, never committed)
    - `setup/apt-packages.txt`, `setup/flatpaks.txt`, `setup/vscode-extensions.txt`, `setup/gnome-extensions.txt`: your apps
-   - the apps in `crates/dot-core/src/apps.rs`: which outside apps to install, and the same list in `bin/apps-list.sh` (`APPS`, and `APP_PARTS`: what each one adds, so `dot check` and `dot uninstall --apps` know them; a Rust test keeps the two the same)
+   - the apps in `crates/dot-core/src/apps.rs`: which outside apps to install (`entries`), and what each one adds (`APP_PARTS`, so `dot check` and `dot uninstall --apps` know them). After changing them: `UPDATE_GENERATED=1 cargo test -p dot` writes the website's list (`site/apps.json`) again
    - the configs in `home/bash/`, `home/ghostty/`, `home/starship/` and so on, to taste. `home/claude/` holds my Claude Code instructions; delete it if you don't want them.
 2. Give your fork its own release of the dot app (a new computer installs it first): push a `v3.*` tag, which builds its .deb, then pin it and push the pin. See [Its releases](docs/maintenance.md#its-releases):
 

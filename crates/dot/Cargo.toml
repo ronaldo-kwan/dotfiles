@@ -19,6 +19,7 @@ dot-privileged.workspace = true
 dot-gui = { workspace = true, optional = true }
 dialoguer.workspace = true
 ctrlc.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

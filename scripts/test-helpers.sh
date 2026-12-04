@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Quick checks of the helpers every script shares (lib.sh), the bash dot, bootstrap.sh and
-# the app table in apps-list.sh. Changes nothing outside a temporary folder; needs no
+# the git hooks. Changes nothing outside a temporary folder; needs no
 # network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
 # Run by GitHub's checks (.github/workflows/check.yml), or by hand:
 #   bash scripts/test-helpers.sh
@@ -21,8 +21,6 @@ unset DOTFILES_CHOICES DOTFILES_SKIP DRY_RUN YES_ALL UI_DEPTH UI_PANEL_FILE FIX_
 mkdir -p "$HOME"
 # shellcheck source=bin/lib.sh
 source "$ROOT/bin/lib.sh"
-# shellcheck source=bin/apps-list.sh
-source "$ROOT/bin/apps-list.sh"   # APPS, APP_PARTS and the checks
 
 fails=0 n=0
 # t "what" command...: one check; passes when the command succeeds
@@ -47,8 +45,6 @@ group_start() {
   mkdir -p "$HOME" "$T/bin" "$T/state"   # home, stand-in commands, records
   # shellcheck source=bin/lib.sh
   source "$ROOT/bin/lib.sh"
-  # shellcheck source=bin/apps-list.sh
-  source "$ROOT/bin/apps-list.sh"
   fails=0 n=0
 }
 group_end() { printf '##counts %s %s\n' "$n" "$fails"; }
@@ -368,9 +364,7 @@ group_end; } > "$GROUPS_OUT/2" 2>&1 &
 echo "The dot command"
 mkdir -p "$T/dotcopy/bin"; cp "$ROOT/dot" "$T/dotcopy/"; cp "$ROOT/bin/lib.sh" "$T/dotcopy/bin/"
 mkdir -p "$T/dotcopy/scripts"
-for s in bin/uninstall.sh scripts/test-vm.sh; do
-  printf '#!/bin/sh\ntouch "%s/ran"\n' "$T/dotcopy" > "$T/dotcopy/$s"; chmod +x "$T/dotcopy/$s"
-done
+printf '#!/bin/sh\ntouch "%s/ran"\n' "$T/dotcopy" > "$T/dotcopy/scripts/test-vm.sh"; chmod +x "$T/dotcopy/scripts/test-vm.sh"
 dot_rc() { local rc=0; "$T/dotcopy/dot" "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
 for c in install apps fresh upgrade uninstall check vm; do
   t "dot $c --help explains it without starting the script" \
@@ -551,14 +545,6 @@ t "test-vm: apt's download folder goes on the cache disk (owned as apt needs)" b
 t "test-vm: --no-cache is an option, not an unknown command" same \
   "$(bash "$ROOT/scripts/test-vm.sh" --no-cache frobnicate 2>&1; echo "rc=$?")" $'Unknown: frobnicate (test, create, open or delete; and --no-cache)\nrc=2'
 
-echo "App table (apps-list.sh)"
-t "every app: entry has its APP_PARTS" bash -c '
-  for e in "${@:2}"; do c="${e%%|*}"; [[ "$c" != app:* ]] || [[ " $1 " == *" $c "* ]] || { echo "      missing APP_PARTS for $c"; exit 1; }; done' \
-  _ "${!APP_PARTS[*]}" "${APPS[@]}"
-t "every APP_PARTS entry is in APPS" bash -c '
-  for c in $1; do printf "%s\n" "${@:2}" | grep -q "^$c|" || { echo "      $c is in APP_PARTS but not APPS"; exit 1; }; done' \
-  _ "${!APP_PARTS[*]}" "${APPS[@]}"
-t "every DCONF_FILES file is in setup/" bash -c 'for e in "${@:2}"; do [[ -f "$1/${e%%|*}" ]] || exit 1; done' _ "$SETUP" "${DCONF_FILES[@]}"
 group_end; } > "$GROUPS_OUT/4" 2>&1 &
 
 wait

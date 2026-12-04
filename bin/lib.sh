@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers and settings for the bash scripts left here (the bash dot, uninstall.sh,
-# scripts/), until they move into the dot app too (crates/).
+# Shared helpers and settings for the bash scripts left here (the bash dot, scripts/), until they move into the dot app too (crates/).
 # Source it after setting -uo pipefail:
 #   source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck disable=SC2034  # the settings below are used by the scripts that source this
@@ -24,7 +23,7 @@ TOOLS=(git gh gum curl stow starship eza bat fzf zoxide fastfetch ble.sh ghostty
 # Stow packages: folders here whose files are linked into your home folder
 PACKAGES=(bash git starship ghostty btop lazygit bat eza fzf fastfetch terminal-default vscode claude systemd fontconfig)
 
-# Places outside the dotfiles folder that dot install fills, and dot and uninstall.sh look at
+# Places outside the dotfiles folder that dot install fills, and dot looks at
 VAULT="$HOME/Documents/Obsidian Vault"   # your notes: the private GitHub repo obsidian-vault
 WALLPAPER="$HOME/Pictures/Wallpapers/current/catppuccin-tropic-island-night-16x9.jpg"
 NERD_FONT_DIR="$HOME/.local/share/fonts/RobotoMonoNerdFont"   # the terminal's font
@@ -33,7 +32,7 @@ BRAVE_LOCAL_STATE="$HOME/.config/BraveSoftware/Brave-Origin/Local State"     # a
 # Only when the dotfiles are somewhere else (not DEFAULT_DOTFILES): points the weekly reminder there
 REMINDER_DROPIN="$HOME/.config/systemd/user/dotfiles-reminder.service.d/dotfiles-folder.conf"
 # The desktop settings in setup/ and where in dconf each goes: install.sh loads them,
-# uninstall.sh resets every key in them.
+# dot uninstall resets every key in them.
 DCONF_FILES=("gnome-desktop.dconf|/org/gnome/"
   "gnome-shortcuts.dconf|/org/gnome/settings-daemon/plugins/media-keys/"
   "gnome-extension-settings.dconf|/org/gnome/shell/extensions/"
