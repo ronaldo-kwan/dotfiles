@@ -239,13 +239,18 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
     // Config files are links, so they're live already; settings, extensions and new links
     // need dot install. New apps need dot apps.
     println!();
-    let asked = |text: &str| {
+    let asked = |text: &str, yes| {
         ui.ask(Question::YesNo {
             text: text.into(),
+            yes,
+            no: "Not Now",
             default: true,
         }) == Answer::Yes
     };
-    if asked("Apply the changes to this computer now (dot install)?") {
+    if asked(
+        "Apply the changes to this computer now (dot install)?",
+        "Apply",
+    ) {
         let o = install::Options {
             yes: true,
             ..install::Options::default()
@@ -257,7 +262,10 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
         hint(s, "Apply them later: dot install");
     }
     if pulled.apps_changed() {
-        if asked("The app list changed. Install the new apps too (dot apps)?") {
+        if asked(
+            "The app list changed. Install the new apps too (dot apps)?",
+            "Install",
+        ) {
             let root = dot_core::root::Root::new(false);
             if apps::run(&paths, &ui, &root, &apps::Options::default()) != 0 {
                 return ExitCode::FAILURE;

@@ -116,6 +116,8 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
     if !o.yes
         && ui.ask(Question::YesNo {
             text: "Continue?".into(),
+            yes: "Continue",
+            no: "Cancel",
             default: true,
         }) != Answer::Yes
     {

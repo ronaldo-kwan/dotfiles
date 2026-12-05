@@ -4,8 +4,8 @@
 //! the firewall…). Install goes through dot apps' own page (one app); the rest happens here,
 //! with a spinner in the row, and the list is read again after each.
 
-use crate::Ui;
 use crate::native::Kind;
+use crate::{Ui, words};
 use adw::prelude::*;
 use dot_core::applist::{self, Action, App, Lists, Source, State};
 use dot_core::apps::Status;
@@ -55,8 +55,8 @@ impl AppsPage {
         for (name, label) in [
             ("all", "All"),
             ("here", "Installed"),
-            ("missing", "Not installed"),
-            ("unsaved", "Not saved"),
+            ("missing", "Not Installed"),
+            ("unsaved", "Not Saved"),
         ] {
             filter.add(adw::Toggle::builder().name(name).label(label).build());
         }
@@ -67,7 +67,7 @@ impl AppsPage {
             .css_classes(["dim-label"])
             .build();
         let everything = gtk::Button::builder()
-            .label("Set up all…")
+            .label("Set Up All…")
             .tooltip_text("dot apps: every app and setup job still to do, as a checklist")
             .valign(gtk::Align::Center)
             .css_classes(["pill", "suggested-action"])
@@ -109,7 +109,7 @@ impl AppsPage {
         stack.add_named(&loading, Some("loading"));
         stack.add_named(&scroll, Some("list"));
         let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-        refresh.set_tooltip_text(Some("Look again"));
+        refresh.set_tooltip_text(Some("Look Again"));
         let header = adw::HeaderBar::new();
         header.pack_start(&refresh);
         let view = adw::ToolbarView::new();
@@ -242,7 +242,7 @@ impl AppsPage {
             }
             any = true;
             let group = adw::PreferencesGroup::builder()
-                .title(source.title())
+                .title(words::title(source.title()))
                 .description(source.about())
                 .build();
             for a in apps {
@@ -254,8 +254,8 @@ impl AppsPage {
         if filter == "all" && query.is_empty() && !shown.jobs.is_empty() {
             any = true;
             let group = adw::PreferencesGroup::builder()
-                .title("Drivers and system")
-                .description("Set up by dot apps")
+                .title("Drivers and System")
+                .description(words::commands("Set up by dot apps"))
                 .build();
             for (choice, name, verb, status) in &shown.jobs {
                 group.add(&self.job_row(choice, name, verb, *status));
@@ -266,7 +266,7 @@ impl AppsPage {
             self.groups.append(
                 &adw::StatusPage::builder()
                     .icon_name("edit-find-symbolic")
-                    .title("No apps here")
+                    .title("No Apps Here")
                     .description("Nothing matches the search and the filter.")
                     .build(),
             );
@@ -307,7 +307,7 @@ impl AppsPage {
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if let Some(main) = actions.first() {
             let b = gtk::Button::builder()
-                .label(main.label())
+                .label(words::title(main.label()))
                 .tooltip_text(main.about())
                 .valign(gtk::Align::Center)
                 .build();
@@ -337,7 +337,7 @@ impl AppsPage {
                 let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
                 text.append(
                     &gtk::Label::builder()
-                        .label(action.label())
+                        .label(words::title(action.label()))
                         .xalign(0.0)
                         .build(),
                 );

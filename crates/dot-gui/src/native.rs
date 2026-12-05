@@ -1,10 +1,11 @@
 //! The window's own pages for the commands that are Rust (push, pull, install, apps,
-//! upgrade, check): a list of steps with spinners and ticks, what a save would commit with
-//! its message to change, the check's findings by section, what happened, and the commands'
-//! own output under Details. The command runs on a thread of its own and
-//! sends its events here; a question waits there until a button answers it.
+//! upgrade, check): how it ended at the top once it has, the check's findings by section,
+//! a list of steps with spinners and ticks, what a save would commit with its message to
+//! change, the questions in the page (each with buttons that say what they do), what
+//! happened, and the commands' own output under Details. The command runs on a thread of
+//! its own and sends its events here; a question waits there until a button answers it.
 
-use crate::Ui;
+use crate::{Ui, words};
 use adw::prelude::*;
 use dot_core::git;
 use dot_core::pull::{self, Pulled};
@@ -13,7 +14,7 @@ use dot_core::style::Style;
 use dot_core::ui::{self as core_ui, Answer, Event, Mark, Outcome, Preview, Question};
 use dot_core::{apps, check, install, push, upgrade};
 use gtk::glib;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -28,6 +29,20 @@ pub enum Kind {
     Apps(Option<String>),
     Upgrade,
     Check,
+}
+
+impl Kind {
+    /// The command's name: "push", "check".
+    fn name(&self) -> &'static str {
+        match self {
+            Kind::Push => "push",
+            Kind::Pull => "pull",
+            Kind::Install => "install",
+            Kind::Apps(_) => "apps",
+            Kind::Upgrade => "upgrade",
+            Kind::Check => "check",
+        }
+    }
 }
 
 enum Msg {
@@ -68,12 +83,22 @@ impl core_ui::Ui for Sender {
 
 struct Page {
     ui: Rc<Ui>,
+    kind: Kind,
+    /// How it ended (hidden until it has), and what to do next (after a pull: apply it).
+    result: gtk::Box,
+    next: gtk::Box,
+    scroll: gtk::ScrolledWindow,
+    /// The check's findings that need attention.
+    problems: Cell<usize>,
+    /// Steps that ended, and how many of them were done (the check's fixes, say).
+    ended: Cell<(usize, usize)>,
+    /// A question's Cancel was pressed: the command stopped without changing anything.
+    cancelled: Cell<bool>,
     /// The check's findings: a group for each of its sections, the latest last.
     sections: gtk::Box,
     section: RefCell<Option<adw::PreferencesGroup>>,
     page: adw::NavigationPage,
     spinner: adw::Spinner,
-    banner: adw::Banner,
     steps: adw::PreferencesGroup,
     rows: RefCell<HashMap<String, (adw::ActionRow, adw::Spinner)>>,
     messages: adw::PreferencesGroup,
@@ -152,13 +177,9 @@ impl Ui {
 impl Page {
     fn new(ui: &Rc<Ui>, kind: &Kind) -> Rc<Page> {
         let title = match kind {
-            Kind::Push => "Save to GitHub",
-            Kind::Pull => "Get changes",
-            Kind::Install => "Configs and desktop",
-            Kind::Apps(None) => "Apps and firewall",
-            Kind::Apps(Some(_)) => "Installing",
-            Kind::Upgrade => "After an Ubuntu upgrade",
-            Kind::Check => "Health check",
+            Kind::Apps(Some(_)) => "Installing".to_owned(),
+            _ => dot_core::commands::find(kind.name())
+                .map_or_else(|| kind.name().to_owned(), |c| words::title(c.label)),
         };
         // Hidden until there are steps (dot install asks your name first, on a new computer).
         let steps = adw::PreferencesGroup::builder()
@@ -166,7 +187,7 @@ impl Page {
             .visible(false)
             .build();
         let messages = adw::PreferencesGroup::builder()
-            .title("What happened")
+            .title("What Happened")
             .visible(false)
             .build();
         let slot = gtk::Box::new(gtk::Orientation::Vertical, 18);
@@ -202,7 +223,16 @@ impl Page {
             .margin_start(12)
             .margin_end(12)
             .build();
+        let result = gtk::Box::builder()
+            .spacing(18)
+            .margin_start(12)
+            .margin_end(12)
+            .visible(false)
+            .build();
+        let next = gtk::Box::new(gtk::Orientation::Vertical, 18);
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        body.append(&result);
+        body.append(&next);
         body.append(&sections);
         body.append(&steps);
         body.append(&slot);
@@ -217,35 +247,34 @@ impl Page {
         let spinner = adw::Spinner::new();
         let header = adw::HeaderBar::new();
         header.pack_end(&spinner);
-        let banner = adw::Banner::builder().revealed(false).build();
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.add_top_bar(&banner);
         view.set_content(Some(&scroll));
         let page = adw::NavigationPage::builder()
-            .title(title)
+            .title(&title)
             .child(&view)
             .can_pop(false)
             .build();
-        let p = Rc::new(Page {
+        Rc::new(Page {
             ui: ui.clone(),
+            kind: kind.clone(),
+            result,
+            next,
+            scroll,
+            problems: Cell::new(0),
+            ended: Cell::new((0, 0)),
+            cancelled: Cell::new(false),
             sections,
             section: RefCell::default(),
             page,
             spinner,
-            banner,
             steps,
             rows: RefCell::default(),
             messages,
             log: log_view.buffer(),
             log_view,
             slot,
-        });
-        let nav = ui.nav.clone();
-        p.banner.connect_button_clicked(move |_| {
-            nav.pop();
-        });
-        p
+        })
     }
 
     fn handle(self: &Rc<Self>, msg: Msg) {
@@ -263,7 +292,7 @@ impl Page {
                 self.steps.set_visible(true);
                 for (i, label) in steps.iter().enumerate() {
                     let row = adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(label))
+                        .title(glib::markup_escape_text(&said(label)))
                         .css_classes(["dim-label"])
                         .build();
                     let spinner = adw::Spinner::builder().visible(false).build();
@@ -280,7 +309,7 @@ impl Page {
                     return;
                 }
                 let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&label))
+                    .title(glib::markup_escape_text(&said(&label)))
                     .build();
                 let spinner = adw::Spinner::new();
                 row.add_prefix(&spinner);
@@ -290,6 +319,9 @@ impl Page {
             // The terminal's box and table: the page has its own title and steps.
             Event::Header { .. } | Event::Summary(_) => {}
             Event::End { id, outcome } => {
+                let (ended, done) = self.ended.get();
+                let done = done + usize::from(outcome == Outcome::Done);
+                self.ended.set((ended + 1, done));
                 if let Some((row, spinner)) = self.rows.borrow().get(&id) {
                     let (icon, class, why) = match outcome {
                         Outcome::Done => ("object-select-symbolic", "success", None),
@@ -304,7 +336,7 @@ impl Page {
                     image.add_css_class(class);
                     row.add_prefix(&image);
                     if let Some(why) = why {
-                        row.set_subtitle(&why);
+                        row.set_subtitle(&glib::markup_escape_text(&said(&why)));
                     }
                 }
             }
@@ -313,12 +345,16 @@ impl Page {
             Event::Error(m) => self.message("dialog-error-symbolic", "error", &m),
             Event::Hint(m) => self.message("dialog-information-symbolic", "dim-label", &m),
             Event::Text(t) => {
+                let t = t.trim();
+                if t.is_empty() {
+                    return;
+                }
                 let label = gtk::Label::builder()
-                    .label(&t)
+                    .label(said(t))
                     .xalign(0.0)
                     .selectable(true)
                     .wrap(true)
-                    .css_classes(["monospace", "dim-label"])
+                    .css_classes(["dim-label"])
                     .margin_top(6)
                     .margin_bottom(6)
                     .margin_start(12)
@@ -339,11 +375,15 @@ impl Page {
                     self.slot.append(&preview_group(p));
                 }
             }
-            // The check: a group for each section, a row for each thing it looked at (✘ ones
-            // say what fixes them).
+            // The check: a group for each section, a row for each thing it looked at (the
+            // ones that need attention say what fixes them; a long list goes under its title).
             Event::Section(title) => {
+                let title = match title.rsplit_once(" (dot ") {
+                    Some((what, _)) if title.ends_with(')') => what,
+                    _ => &title,
+                };
                 let group = adw::PreferencesGroup::builder()
-                    .title(glib::markup_escape_text(&title))
+                    .title(glib::markup_escape_text(&words::title(title)))
                     .build();
                 self.sections.append(&group);
                 *self.section.borrow_mut() = Some(group);
@@ -351,17 +391,21 @@ impl Page {
             Event::Check { mark, text, fix } => {
                 let (icon, class) = match mark {
                     Mark::Ok => ("object-select-symbolic", "success"),
-                    Mark::Bad => ("dialog-error-symbolic", "error"),
+                    Mark::Bad => ("dialog-warning-symbolic", "warning"),
                     Mark::Info => ("dialog-information-symbolic", "dim-label"),
                 };
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&text))
-                    .title_lines(0)
-                    .build();
-                if let Some(fix) = fix {
-                    row.set_subtitle(&glib::markup_escape_text(&format!("Fix: {fix}")));
-                    row.set_subtitle_lines(0);
+                if mark == Mark::Bad {
+                    self.problems.set(self.problems.get() + 1);
                 }
+                let (title, list) = words::split(&text);
+                let fix = fix.map(|f| format!("Fix: {}", words::commands(&f)));
+                let subtitle: Vec<String> = list.into_iter().chain(fix).collect();
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&title))
+                    .title_lines(0)
+                    .subtitle(glib::markup_escape_text(&subtitle.join("\n")))
+                    .subtitle_lines(0)
+                    .build();
                 if mark == Mark::Info {
                     row.add_css_class("dim-label");
                 }
@@ -381,7 +425,7 @@ impl Page {
 
     fn message(&self, icon: &str, class: &str, text: &str) {
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(text))
+            .title(glib::markup_escape_text(&said(text)))
             .title_lines(0)
             .build();
         let image = gtk::Image::from_icon_name(icon);
@@ -391,11 +435,21 @@ impl Page {
         self.messages.set_visible(true);
     }
 
-    /// Asks with buttons, and answers the command's thread when one is pressed.
+    /// Asks with buttons, and answers the command's thread when one is pressed. The spinner
+    /// stops while it waits for you.
     fn ask(self: &Rc<Self>, q: Question, reply: mpsc::Sender<Answer>) {
         let reply = Rc::new(RefCell::new(Some(reply)));
+        self.spinner.set_visible(false);
+        let before = self.slot.last_child();
+        let page = Rc::downgrade(self);
         let send = move |a: Answer| {
             if let Some(r) = reply.borrow_mut().take() {
+                if let Some(page) = page.upgrade() {
+                    page.spinner.set_visible(true);
+                    if a == Answer::Cancel {
+                        page.cancelled.set(true);
+                    }
+                }
                 let _ = r.send(a);
             }
         };
@@ -428,19 +482,15 @@ impl Page {
                 buttons.append(&save);
                 self.slot.append(&group);
                 self.slot.append(&buttons);
-                self.spinner.set_visible(false);
                 let send = Rc::new(send);
                 let done = glib::clone!(
                     #[weak]
                     group,
                     #[weak]
                     buttons,
-                    #[weak(rename_to = spinner)]
-                    self.spinner,
                     move || {
                         group.set_sensitive(false);
                         buttons.set_visible(false);
-                        spinner.set_visible(true);
                     }
                 );
                 let done = Rc::new(done);
@@ -467,25 +517,97 @@ impl Page {
                 });
                 save.grab_focus();
             }
-            Question::YesNo { text, default } => self.ask_yes_no(&text, default, send),
+            Question::YesNo {
+                text,
+                yes,
+                no,
+                default,
+            } => self.ask_yes_no(&text, yes, no, default, send),
             Question::Checklist { title, items, done } => {
                 self.ask_checklist(&title, &items, &done, send)
             }
             Question::Identity { name, email } => self.ask_identity(&name, &email, send),
         }
+        // The question can be far down the page (under the check's findings): show it.
+        let first = match before {
+            Some(w) => w.next_sibling(),
+            None => self.slot.first_child(),
+        };
+        if let Some(question) = first {
+            self.bring_into_view(question);
+        }
     }
 
-    /// A yes-or-no question, in a dialog over the window.
-    fn ask_yes_no(&self, text: &str, default: bool, send: impl Fn(Answer) + 'static) {
-        let dialog = adw::AlertDialog::new(Some(text), None);
-        dialog.add_responses(&[("no", "No"), ("yes", "Yes")]);
-        dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some(if default { "yes" } else { "no" }));
-        dialog.set_close_response(if default { "yes" } else { "no" });
-        dialog.connect_response(None, move |_, r| {
-            send(if r == "yes" { Answer::Yes } else { Answer::No });
+    /// Scrolls the page to `widget`, once it has its place (after the next layout).
+    fn bring_into_view(&self, widget: gtk::Widget) {
+        let Some(viewport) = self.scroll.child().and_downcast::<gtk::Viewport>() else {
+            return;
+        };
+        glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+            viewport.scroll_to(&widget, None);
         });
-        dialog.present(Some(&self.ui.window));
+    }
+
+    /// A yes-or-no question in the page, under what it's about (a dialog would hide that),
+    /// with buttons that say what each does; the default one has the focus, so Enter
+    /// answers it. Once answered it goes: the step it was about says what you chose.
+    fn ask_yes_no(
+        &self,
+        text: &str,
+        yes: &str,
+        no: &str,
+        default: bool,
+        send: impl Fn(Answer) + 'static,
+    ) {
+        let group = adw::PreferencesGroup::builder()
+            .title(glib::markup_escape_text(&said(text)))
+            .build();
+        let no_button = gtk::Button::builder()
+            .label(no)
+            .css_classes(["pill"])
+            .build();
+        let yes_button = gtk::Button::builder()
+            .label(yes)
+            .css_classes(["pill", "suggested-action"])
+            .build();
+        let buttons = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .build();
+        buttons.append(&no_button);
+        buttons.append(&yes_button);
+        let question = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        question.append(&group);
+        question.append(&buttons);
+        self.slot.append(&question);
+        // "Cancel" stops the command: nothing changed, and the page says so at the end.
+        let stops = no == "Cancel";
+        let send = Rc::new(move |yes: bool| {
+            send(match (yes, stops) {
+                (true, _) => Answer::Yes,
+                (false, true) => Answer::Cancel,
+                (false, false) => Answer::No,
+            })
+        });
+        for (button, answer) in [(&yes_button, true), (&no_button, false)] {
+            button.connect_clicked(glib::clone!(
+                #[strong]
+                send,
+                #[weak]
+                question,
+                #[weak(rename_to = slot)]
+                self.slot,
+                move |_| {
+                    slot.remove(&question);
+                    send(answer);
+                }
+            ));
+        }
+        if default {
+            yes_button.grab_focus();
+        } else {
+            no_button.grab_focus();
+        }
     }
 
     /// What to set up: a row with a tick box for each, all ticked; Start sends the ticked ones.
@@ -505,7 +627,7 @@ impl Page {
             )
         };
         let group = adw::PreferencesGroup::builder()
-            .title(glib::markup_escape_text(title))
+            .title(glib::markup_escape_text(&words::title(title)))
             .description(glib::markup_escape_text(&description))
             .build();
         let mut boxes = Vec::new();
@@ -575,7 +697,7 @@ impl Page {
     /// Your name and email for git commits: asked once on a computer.
     fn ask_identity(&self, name: &str, email: &str, send: impl Fn(Answer) + 'static) {
         let group = adw::PreferencesGroup::builder()
-            .title("Your name and email for git commits")
+            .title("Your Name and Email for Git Commits")
             .description("Asked once on this computer; kept in ~/.config/git/user.gitconfig.")
             .build();
         let name_row = adw::EntryRow::builder().title("Name").text(name).build();
@@ -587,7 +709,7 @@ impl Page {
             .css_classes(["pill"])
             .build();
         let save = gtk::Button::builder()
-            .label("Use these")
+            .label("Use These")
             .css_classes(["pill", "suggested-action"])
             .build();
         let buttons = gtk::Box::builder()
@@ -637,26 +759,125 @@ impl Page {
         self.ui.running.set(false);
         self.page.set_can_pop(true);
         self.spinner.set_visible(false);
-        let (ok, name) = match &f {
-            Finished::Push(code) => (*code == 0, "push"),
-            Finished::Pull(p) => (p.code == 0, "pull"),
-            Finished::Install(code) => (*code == 0, "install"),
-            Finished::Apps(code) => (*code == 0, "apps"),
-            Finished::Upgrade(code) => (*code == 0, "upgrade"),
-            Finished::Check(code) => (*code == 0, "check"),
+        let ok = match &f {
+            Finished::Push(code)
+            | Finished::Install(code)
+            | Finished::Apps(code)
+            | Finished::Upgrade(code)
+            | Finished::Check(code) => *code == 0,
+            Finished::Pull(p) => p.code == 0,
         };
-        self.banner.set_title(&match (ok, name) {
-            (true, "check") => "All good".to_owned(),
-            // (1 after fixes too: what's left shows when it runs again.)
-            (false, "check") => "Done: run the Health check again to see what's left".to_owned(),
-            (true, _) => "Done".to_owned(),
-            (false, _) => format!("dot {name} didn't finish (see What happened)"),
-        });
-        self.banner.set_button_label(Some("Back"));
-        self.banner.set_revealed(true);
+        self.show_result(ok);
         if let Finished::Pull(pulled) = f {
             self.offer_to_apply(&pulled);
         }
+        // How it ended is at the top: go there.
+        self.scroll.vadjustment().set_value(0.0);
+    }
+
+    /// How it ended, at the top of the page: an icon, a title, what it means, and for the
+    /// check, a button to check again after fixes.
+    fn show_result(self: &Rc<Self>, ok: bool) {
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let problems = self.problems.get();
+        let (ended, done) = self.ended.get();
+        let check = matches!(self.kind, Kind::Check);
+        let (icon, class, title, about): (_, _, String, Option<String>) = if self.cancelled.get() {
+            (
+                "action-unavailable-symbolic",
+                "dim-label",
+                "Cancelled".into(),
+                None,
+            )
+        } else if check && ok {
+            (
+                "object-select-symbolic",
+                "success",
+                "All Good".into(),
+                Some("Nothing on this computer needs attention.".into()),
+            )
+        } else if check && ended > 0 {
+            (
+                "dialog-warning-symbolic",
+                "warning",
+                format!(
+                    "{done} of {ended} Fix{} Done",
+                    if ended == 1 { "" } else { "es" }
+                ),
+                Some("Check again to see what's left.".into()),
+            )
+        } else if check {
+            let needs = if problems == 1 { "Needs" } else { "Need" };
+            (
+                "dialog-warning-symbolic",
+                "warning",
+                format!("{problems} Thing{} {needs} Attention", s(problems)),
+                Some("Each one below says what fixes it.".into()),
+            )
+        } else if ok {
+            ("object-select-symbolic", "success", "Done".into(), None)
+        } else {
+            (
+                "dialog-error-symbolic",
+                "error",
+                "Didn't Finish".into(),
+                Some(
+                    "What went wrong is under What Happened, and everything it printed under \
+                     Details."
+                        .into(),
+                ),
+            )
+        };
+        let image = gtk::Image::builder()
+            .icon_name(icon)
+            .pixel_size(48)
+            .valign(gtk::Align::Center)
+            .css_classes([class])
+            .build();
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        text.append(
+            &gtk::Label::builder()
+                .label(&title)
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["title-2"])
+                .build(),
+        );
+        if let Some(about) = about {
+            text.append(
+                &gtk::Label::builder()
+                    .label(&about)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+        self.result.append(&image);
+        self.result.append(&text);
+        if check && !ok && !self.cancelled.get() {
+            let again = gtk::Button::builder()
+                .label("Check Again")
+                .valign(gtk::Align::Center)
+                .css_classes(["pill", "suggested-action"])
+                .build();
+            again.connect_clicked(glib::clone!(
+                #[weak(rename_to = ui)]
+                self.ui,
+                move |_| {
+                    ui.nav.pop();
+                    ui.start("check");
+                }
+            ));
+            self.result.append(&again);
+            again.grab_focus();
+        }
+        self.result.set_visible(true);
     }
 
     /// After a pull that brought changes: buttons for dot install (and dot apps when the app
@@ -666,21 +887,21 @@ impl Page {
             return;
         }
         let group = adw::PreferencesGroup::builder()
-            .title("Apply them to this computer")
+            .title("Apply Them to This Computer")
             .description(
                 "Config files are links, so they're live already. Settings, extensions and \
-                 new links need dot install.",
+                 new links need applying.",
             )
             .build();
         let mut offers = vec![(
             "Apply the changes",
-            "dot install: settings, extensions, new links",
+            "Settings, extensions and new links (Configs and Desktop)",
             "install",
         )];
         if pulled.apps_changed() {
             offers.push((
                 "Install the new apps",
-                "dot apps: the app list changed",
+                "The app list changed (Apps and Firewall)",
                 "apps",
             ));
         }
@@ -705,7 +926,7 @@ impl Page {
             ));
             group.add(&row);
         }
-        self.slot.append(&group);
+        self.next.append(&group);
     }
 }
 
@@ -728,7 +949,7 @@ fn preview_group(p: &Preview) -> adw::PreferencesGroup {
         let lines = git::diff_lines(diff, 40, all, &Style::PLAIN);
         if !lines.is_empty() {
             let expander = gtk::Expander::builder()
-                .label("What changed")
+                .label("What Changed")
                 .child(&mono(&lines.join("\n")))
                 .margin_top(6)
                 .build();
@@ -736,6 +957,12 @@ fn preview_group(p: &Preview) -> adw::PreferencesGroup {
         }
     }
     group
+}
+
+/// A line from dot as the window says it: a capital to start, and the commands by their
+/// names here.
+fn said(text: &str) -> String {
+    words::sentence(&words::commands(text))
 }
 
 fn mono(text: &str) -> gtk::Label {

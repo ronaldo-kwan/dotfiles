@@ -1,5 +1,5 @@
-//! The dot app's window: where the dotfiles and the notes stand against GitHub, the step
-//! that needs doing most, and dot's commands as buttons. Push, pull, install, apps and
+//! The dot app's window: where the dotfiles and the notes stand against GitHub (with a
+//! button on the one that needs saving or updating), and dot's commands as rows. Push, pull, install, apps and
 //! upgrade have pages of their own; the others (check, ssh, vm) run in a terminal
 //! inside the window, with their own questions and progress, until they get one too.
 
@@ -15,9 +15,13 @@ use vte4::prelude::*;
 
 mod apps_page;
 mod native;
+mod words;
 
 /// The app's ID: the .desktop file, the icon and GNOME's window grouping use it.
 pub const APP_ID: &str = "io.github.ronaldo_kwan.Dotfiles";
+
+/// One of the window's actions: its name (win.<name>), its keys, and what it does.
+type WindowAction = (&'static str, &'static [&'static str], fn(&Rc<Ui>));
 
 /// How long to wait for GitHub when the window opens, in seconds.
 const FETCH_TIMEOUT: u32 = 5;
@@ -57,8 +61,6 @@ struct Ui {
     status: adw::PreferencesGroup,
     status_rows: RefCell<Vec<adw::ActionRow>>,
     checking: adw::Spinner,
-    next: gtk::Button,
-    next_name: RefCell<&'static str>,
     /// A command is running in the terminal page.
     running: Cell<bool>,
     /// The Apps page's state, while it's open (its buttons only hold weak references).
@@ -78,17 +80,11 @@ impl Ui {
             .content(&toasts)
             .build();
         let status = adw::PreferencesGroup::builder()
-            .title("This computer")
-            .description("Saved on GitHub, or not yet")
+            .title("This Computer")
             .build();
         let checking = adw::Spinner::new();
         checking.set_tooltip_text(Some("Asking GitHub what's new…"));
         status.set_header_suffix(Some(&checking));
-        let next = gtk::Button::builder()
-            .halign(gtk::Align::Center)
-            .css_classes(["pill", "suggested-action"])
-            .visible(false)
-            .build();
         let ui = Rc::new(Ui {
             window,
             nav,
@@ -97,20 +93,11 @@ impl Ui {
             status,
             status_rows: RefCell::default(),
             checking,
-            next,
-            next_name: RefCell::new("check"),
             running: Cell::new(false),
             apps_page: RefCell::default(),
         });
         ui.nav.add(&ui.home_page());
-        ui.next.connect_clicked(glib::clone!(
-            #[weak(rename_to = ui)]
-            ui,
-            move |_| {
-                let name = *ui.next_name.borrow();
-                ui.start(name);
-            }
-        ));
+        ui.add_actions(app);
         // Back from a command: what it changed (a push, say) shows at once.
         ui.nav.connect_popped(glib::clone!(
             #[weak(rename_to = ui)]
@@ -128,13 +115,67 @@ impl Ui {
         ui
     }
 
-    /// The first page: where things stand, the next step, and the commands by group.
+    /// The window's actions, and their keys: refresh (Ctrl+R), the keyboard shortcuts
+    /// (Ctrl+?), about, close (Ctrl+W) and quit (Ctrl+Q; both ask first while a command
+    /// runs).
+    fn add_actions(self: &Rc<Self>, app: &adw::Application) {
+        let actions: [WindowAction; 4] = [
+            ("refresh", &["<Control>r", "F5"], |ui| {
+                // (Only the home page shows where things stand.)
+                if ui.nav.visible_page_tag().as_deref() == Some("home") {
+                    ui.refresh(true);
+                }
+            }),
+            ("shortcuts", &["<Control>question"], |ui| ui.shortcuts()),
+            ("about", &[], |ui| ui.about()),
+            ("close", &["<Control>w", "<Control>q"], |ui| {
+                ui.window.close();
+            }),
+        ];
+        for (name, keys, run) in actions {
+            let a = gio::SimpleAction::new(name, None);
+            a.connect_activate(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |_, _| run(&ui)
+            ));
+            self.window.add_action(&a);
+            app.set_accels_for_action(&format!("win.{name}"), keys);
+        }
+    }
+
+    fn shortcuts(&self) {
+        let section = adw::ShortcutsSection::new(None);
+        for (title, keys) in [
+            ("Ask GitHub Again", "<Control>r"),
+            ("Back", "<Alt>Left"),
+            ("Keyboard Shortcuts", "<Control>question"),
+            ("Close the Window", "<Control>w"),
+        ] {
+            section.add(adw::ShortcutsItem::new(title, keys));
+        }
+        let dialog = adw::ShortcutsDialog::new();
+        dialog.add(section);
+        dialog.present(Some(&self.window));
+    }
+
+    fn about(&self) {
+        adw::AboutDialog::builder()
+            .application_name("Dotfiles")
+            .application_icon(APP_ID)
+            .version(dot_core::VERSION)
+            .website("https://github.com/ronaldo-kwan/dotfiles")
+            .issue_url("https://github.com/ronaldo-kwan/dotfiles/issues")
+            .license_type(gtk::License::MitX11)
+            .comments("Keeps this computer's settings, apps and notes saved on GitHub, and sets up a new one the same way.")
+            .build()
+            .present(Some(&self.window));
+    }
+
+    /// The first page: where things stand, and the commands by group.
     fn home_page(self: &Rc<Self>) -> adw::NavigationPage {
         let page = adw::PreferencesPage::new();
         page.add(&self.status);
-        let next_group = adw::PreferencesGroup::new();
-        next_group.add(&self.next);
-        page.add(&next_group);
         for (id, title) in commands::GROUPS {
             let in_window: Vec<_> = commands::in_group(id)
                 .filter(|c| !c.label.is_empty())
@@ -142,10 +183,12 @@ impl Ui {
             if in_window.is_empty() {
                 continue;
             }
-            let group = adw::PreferencesGroup::builder().title(*title).build();
+            let group = adw::PreferencesGroup::builder()
+                .title(words::title(title))
+                .build();
             for c in in_window {
                 let row = adw::ActionRow::builder()
-                    .title(c.label)
+                    .title(words::title(c.label))
                     .subtitle(c.what)
                     .activatable(true)
                     .build();
@@ -165,15 +208,23 @@ impl Ui {
             }
             page.add(&group);
         }
-        let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-        refresh.set_tooltip_text(Some("Ask GitHub again"));
-        refresh.connect_clicked(glib::clone!(
-            #[weak(rename_to = ui)]
-            self,
-            move |_| ui.refresh(true)
-        ));
+        let refresh = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Ask GitHub Again")
+            .action_name("win.refresh")
+            .build();
+        let menu = gio::Menu::new();
+        menu.append(Some("_Keyboard Shortcuts"), Some("win.shortcuts"));
+        menu.append(Some("_About Dotfiles"), Some("win.about"));
+        let menu = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main Menu")
+            .menu_model(&menu)
+            .primary(true)
+            .build();
         let header = adw::HeaderBar::new();
         header.pack_start(&refresh);
+        header.pack_end(&menu);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&page));
@@ -206,14 +257,23 @@ impl Ui {
         ));
     }
 
-    fn show_statuses(&self, statuses: &[Status]) {
+    /// A row for each repo: what it is, where it stands, and on the one that needs it most
+    /// (getting changes comes before saving), the button that does it.
+    fn show_statuses(self: &Rc<Self>, statuses: &[Status]) {
         for row in self.status_rows.borrow_mut().drain(..) {
             self.status.remove(&row);
         }
+        let next = repo::next_step(statuses);
         for s in statuses {
+            let name = if s.dir == self.paths.vault {
+                "Notes"
+            } else {
+                "Dotfiles"
+            };
             let row = adw::ActionRow::builder()
-                .title(&s.name)
-                .subtitle(s.text())
+                .title(name)
+                .subtitle(words::sentence(&s.summary()))
+                .tooltip_text(self.paths.tilde(&s.dir))
                 .build();
             let (icon, class) = if s.is_saved() {
                 ("object-select-symbolic", "success")
@@ -223,14 +283,23 @@ impl Ui {
             let image = gtk::Image::from_icon_name(icon);
             image.add_css_class(class);
             row.add_prefix(&image);
+            if let Some(step) = s.next_step().filter(|&step| step == next) {
+                let label = commands::find(step).map_or(step, |c| c.label);
+                let button = gtk::Button::builder()
+                    .label(words::title(label))
+                    .valign(gtk::Align::Center)
+                    .css_classes(["suggested-action"])
+                    .build();
+                button.connect_clicked(glib::clone!(
+                    #[weak(rename_to = ui)]
+                    self,
+                    move |_| ui.start(step)
+                ));
+                row.add_suffix(&button);
+            }
             self.status.add(&row);
             self.status_rows.borrow_mut().push(row);
         }
-        let name = repo::next_step(statuses);
-        *self.next_name.borrow_mut() = name;
-        let label = commands::find(name).map_or(name, |c| c.label);
-        self.next.set_label(label);
-        self.next.set_visible(true);
     }
 
     /// Runs one of dot's commands: VS Code for edit, the window's own page for push and
@@ -278,7 +347,7 @@ impl Ui {
         let title = commands::find(name)
             .map(|c| c.label)
             .filter(|l| !l.is_empty())
-            .map_or_else(|| format!("dot {name}"), str::to_owned);
+            .map_or_else(|| format!("dot {name}"), words::title);
         let terminal = vte4::Terminal::builder()
             .vexpand(true)
             .scrollback_lines(10_000)
@@ -313,20 +382,13 @@ impl Ui {
                 ui.running.set(false);
                 page.set_can_pop(true);
                 spinner.set_visible(false);
+                // (The header's back button goes back: no second one here.)
                 let text = match outcome {
                     Ok(()) => "Done".to_owned(),
-                    Err(why) => format!("dot {name} didn't finish ({why})"),
+                    Err(why) => format!("Didn't finish: {why}"),
                 };
                 banner.set_title(&text);
-                banner.set_button_label(Some("Back"));
                 banner.set_revealed(true);
-            }
-        ));
-        banner.connect_button_clicked(glib::clone!(
-            #[weak(rename_to = ui)]
-            self,
-            move |_| {
-                ui.nav.pop();
             }
         ));
         terminal.connect_child_exited(glib::clone!(

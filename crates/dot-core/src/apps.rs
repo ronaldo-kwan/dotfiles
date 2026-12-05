@@ -889,6 +889,8 @@ impl<'a> Apps<'a> {
             let accept = self.licence.get().unwrap_or_else(|| {
                 self.ctx.ui.ask(Question::YesNo {
                     text: "Accept the Microsoft fonts licence (needed for the codecs)?".into(),
+                    yes: "Accept",
+                    no: "Decline",
                     default: true,
                 }) == Answer::Yes
             });
@@ -2119,13 +2121,15 @@ pub fn clock_ok(ctx: &Ctx, root: &Root) -> bool {
         ctx.line("would offer to fix it with the time service (and if that doesn't work, set it from the internet time)");
         return true;
     }
-    let ask = |text: &str| {
+    let ask = |text: &str, yes, no| {
         ctx.ui.ask(Question::YesNo {
             text: text.into(),
+            yes,
+            no,
             default: true,
         }) == Answer::Yes
     };
-    if ask("Fix the clock now?") {
+    if ask("Fix the clock now?", "Fix Clock", "Not Now") {
         root.run(ctx.ui, Op::ClockSync {});
         for _ in 0..10 {
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -2142,7 +2146,11 @@ pub fn clock_ok(ctx: &Ctx, root: &Root) -> bool {
         }
         ctx.line(format!("The clock is still {off}. Check: timedatectl"));
     }
-    if ask("Continue anyway? Installs will probably fail.") {
+    if ask(
+        "Continue anyway? Installs will probably fail.",
+        "Continue",
+        "Stop",
+    ) {
         true
     } else {
         ctx.ui

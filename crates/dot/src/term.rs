@@ -237,7 +237,7 @@ impl Ui for Terminal {
     fn ask(&self, question: Question) -> Answer {
         let theme = dialoguer::theme::ColorfulTheme::default();
         match question {
-            Question::YesNo { text, default } => {
+            Question::YesNo { text, default, .. } => {
                 if self.yes_all {
                     self.said(&text, true);
                     return Answer::Yes;

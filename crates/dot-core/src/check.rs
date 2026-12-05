@@ -1289,8 +1289,14 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     } else {
         Style::for_stdout()
     };
+    // How it ended, for the terminal: the window says it in its own words, at the top.
+    let say = |text: String| {
+        if !ui.captures_output() {
+            ui.event(Event::Text(text));
+        }
+    };
     if f.problems == 0 {
-        ui.event(Event::Text(format!("\n{}{}✔ All good.{}", s.ok, s.b, s.n)));
+        say(format!("\n{}{}✔ All good.{}", s.ok, s.b, s.n));
         return 0;
     }
     let things = if f.problems == 1 {
@@ -1298,10 +1304,10 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     } else {
         "things need"
     };
-    ui.event(Event::Text(format!(
+    say(format!(
         "\n{}{}✘ {} {things} attention.{}",
         s.err, s.b, f.problems, s.n
-    )));
+    ));
     // The fixes ask before each one: with no one to ask (no terminal, or "yes to
     // everything" from a script that ran this one), none runs.
     if !o.can_ask {
@@ -1310,26 +1316,22 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         } else {
             "Fix them later: dot check"
         };
-        ui.event(Event::Text(format!("  {}{how}{}", s.dim, s.n)));
+        say(format!("  {}{how}{}", s.dim, s.n));
         return 1;
     }
     if o.mode != Mode::Fix
         && ui.ask(Question::YesNo {
             text: "Fix them one by one (asks before each)?".into(),
+            yes: "Fix One by One",
+            no: "Not Now",
             default: true,
         }) != Answer::Yes
     {
-        ui.event(Event::Text(format!(
-            "  {}Fix them later: dot check{}",
-            s.dim, s.n
-        )));
+        say(format!("  {}Fix them later: dot check{}", s.dim, s.n));
         return 1;
     }
     fix(&f, root, &s);
-    ui.event(Event::Text(format!(
-        "\n  {}Check again: dot check{}",
-        s.dim, s.n
-    )));
+    say(format!("\n  {}Check again: dot check{}", s.dim, s.n));
     1
 }
 
@@ -1373,6 +1375,7 @@ impl Fixes<'_> {
         &mut self,
         title: &str,
         question: &str,
+        yes: &'static str,
         default: bool,
         preview: impl FnOnce(&Self),
         run: impl FnOnce(&Self) -> Result<(), String>,
@@ -1387,6 +1390,8 @@ impl Fixes<'_> {
         preview(self);
         let yes = ui.ask(Question::YesNo {
             text: question.into(),
+            yes,
+            no: "Skip",
             default,
         }) == Answer::Yes;
         let outcome = if !yes {
@@ -1512,6 +1517,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Changes from GitHub",
             "Run dot pull?",
+            "Get Changes",
             true,
             |x| {
                 x.why(Fix::Pull);
@@ -1527,21 +1533,29 @@ fn fix(f: &Found, root: &Root, s: &Style) {
                     return Err("couldn't get the changes".into());
                 }
                 // Applied now, unless a fix below does it anyway.
-                let ask = |text: &str| {
+                let ask = |text: &str, yes| {
                     ui.ask(Question::YesNo {
                         text: text.into(),
+                        yes,
+                        no: "Not Now",
                         default: true,
                     }) == Answer::Yes
                 };
                 if !pulled.changed.is_empty()
                     && !f.has(Fix::Install)
-                    && ask("Apply the changes to this computer now (dot install)?")
+                    && ask(
+                        "Apply the changes to this computer now (dot install)?",
+                        "Apply",
+                    )
                 {
                     install_here(paths, ui)?;
                 }
                 if pulled.apps_changed()
                     && !f.has(Fix::Apps)
-                    && ask("The app list changed. Install the new apps too (dot apps)?")
+                    && ask(
+                        "The app list changed. Install the new apps too (dot apps)?",
+                        "Install",
+                    )
                 {
                     apps_here(paths, ui, root)?;
                 }
@@ -1554,6 +1568,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Terminal tools",
             &format!("Install {}?", tools.join(" ")),
+            "Install",
             true,
             |x| x.why(Fix::Tools),
             |_| {
@@ -1586,6 +1601,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "The dot app",
             &format!("Install the pinned dot app ({tag})?"),
+            "Install",
             true,
             |x| x.why(Fix::App),
             |x| {
@@ -1599,6 +1615,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Apps, firewall, scheduled jobs",
             "Run dot apps?",
+            "Run",
             true,
             |x| x.why(Fix::Apps),
             |x| apps_here(paths, x.f.ui, root),
@@ -1608,6 +1625,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Links, extensions, settings, safety checks",
             "Run dot install?",
+            "Run",
             true,
             |x| x.why(Fix::Install),
             |x| install_here(paths, x.f.ui),
@@ -1622,6 +1640,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "SSH key and signed commits",
             "Run dot ssh?",
+            "Run",
             true,
             |x| x.why(Fix::Ssh),
             |x| match crate::ssh::run(paths, &ui::Nested::new(x.f.ui)) {
@@ -1635,6 +1654,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Ubuntu apps not saved",
             &format!("Add {} to setup/apt-packages.txt?", unsaved.join(" ")),
+            "Add",
             true,
             |x| x.why(Fix::AddApt),
             |x| {
@@ -1668,6 +1688,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Brave extensions",
             "Open their Chrome Web Store pages in Brave?",
+            "Open Pages",
             true,
             |x| x.why(Fix::BraveExt),
             |x| {
@@ -1688,6 +1709,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Automatic backups",
             "Open Backups to set them up?",
+            "Open Backups",
             true,
             |x| x.why(Fix::Backups),
             |x| {
@@ -1708,6 +1730,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "GitHub CLI permissions",
             "Remove its permission to add SSH keys (approve in the browser)?",
+            "Remove",
             true,
             |x| x.why(Fix::GhKeys),
             |x| {
@@ -1738,6 +1761,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         refreshed = Some(x.step(
             "Snapshots",
             "Refresh the snapshots in setup/ from this computer?",
+            "Refresh",
             true,
             |x| preview_save(x, paths),
             |x| {
@@ -1752,7 +1776,8 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     if unsaved_changes(paths) {
         x.step(
             "Save to GitHub",
-            "Commit and push this to GitHub (dot push)? Enter = no",
+            "Commit and push this to GitHub (dot push)?",
+            "Save",
             false,
             |x| preview_push(x, paths, refreshed == Some(true)),
             |x| match push::run(paths, &ui::Nested::new(x.f.ui), &push) {

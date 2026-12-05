@@ -127,6 +127,8 @@ pub fn check_system(ui: &dyn Ui, os_release: &Path, yes: bool) -> Result<(), u8>
     }
     let go_on = ui.ask(Question::YesNo {
         text: "Carry on anyway?".into(),
+        yes: "Carry On",
+        no: "Cancel",
         default: false,
     }) == Answer::Yes;
     if go_on {
@@ -167,10 +169,12 @@ struct Fresh<'a> {
 }
 
 impl Fresh<'_> {
-    fn ask(&self, text: &str) -> bool {
+    fn ask(&self, text: &str, yes: &'static str, no: &'static str) -> bool {
         self.yes
             || self.ctx.ui.ask(Question::YesNo {
                 text: text.into(),
+                yes,
+                no,
                 default: true,
             }) == Answer::Yes
     }
@@ -206,6 +210,8 @@ impl Fresh<'_> {
         }
         if !self.ask(
             "Check for and install firmware updates (BIOS, SSD, devices)? Keep the charger in.",
+            "Update Firmware",
+            "Skip",
         ) {
             return Outcome::Skipped("you chose not to".into());
         }
@@ -402,6 +408,8 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     if !o.yes
         && ui.ask(Question::YesNo {
             text: "Start?".into(),
+            yes: "Start",
+            no: "Cancel",
             default: true,
         }) != Answer::Yes
     {
@@ -473,7 +481,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     ] {
         ctx.note(n);
     }
-    if fresh.ask("Restart now?") {
+    if fresh.ask("Restart now?", "Restart", "Later") {
         if o.yes {
             // Unattended: a countdown, so whoever is there can still stay (Ctrl+C).
             COUNTING_DOWN.store(true, Ordering::Relaxed);

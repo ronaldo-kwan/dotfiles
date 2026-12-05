@@ -56,6 +56,8 @@ fn make_key(ctx: &Ctx) -> Outcome {
     }
     let yes = ctx.ui.ask(Question::YesNo {
         text: "Create an SSH key for this computer?".into(),
+        yes: "Create Key",
+        no: "Not Now",
         default: true,
     }) == Answer::Yes;
     if !yes {

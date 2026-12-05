@@ -38,15 +38,32 @@ impl Status {
 
     /// What the status line says after the name.
     pub fn text(&self) -> String {
+        match self.next_step() {
+            Some(next) => format!("{} → dot {next}", self.summary()),
+            None => self.summary(),
+        }
+    }
+
+    /// Where it stands, without what to type: "3 unsaved changes".
+    pub fn summary(&self) -> String {
         let s = |n: u32| if n == 1 { "" } else { "s" };
         match &self.state {
             State::Saved { last_push: None } => "saved".into(),
             State::Saved {
                 last_push: Some(when),
             } => format!("saved · last push {when}"),
-            State::Behind(n) => format!("{n} new commit{} on GitHub → dot pull", s(*n)),
-            State::Unsaved(n) => format!("{n} unsaved change{} → dot push", s(*n)),
-            State::Ahead(n) => format!("{n} commit{} not on GitHub yet → dot push", s(*n)),
+            State::Behind(n) => format!("{n} new commit{} on GitHub", s(*n)),
+            State::Unsaved(n) => format!("{n} unsaved change{}", s(*n)),
+            State::Ahead(n) => format!("{n} commit{} not on GitHub yet", s(*n)),
+        }
+    }
+
+    /// The command that brings it level with GitHub: "pull", "push"; none when it's saved.
+    pub fn next_step(&self) -> Option<&'static str> {
+        match self.state {
+            State::Saved { .. } => None,
+            State::Behind(_) => Some("pull"),
+            State::Unsaved(_) | State::Ahead(_) => Some("push"),
         }
     }
 

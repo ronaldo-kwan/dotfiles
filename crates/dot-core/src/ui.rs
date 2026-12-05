@@ -83,8 +83,15 @@ pub struct Preview {
 pub enum Question {
     /// Save to GitHub, with this message (which you can change)?
     Save { message: String },
-    /// Yes or no; Enter (or no one to ask) gives `default`.
-    YesNo { text: String, default: bool },
+    /// Yes or no; Enter (or no one to ask) gives `default`. `yes` and `no` are what the
+    /// window's buttons say: what each does, in header capitals ("Fix One by One",
+    /// "Not Now"); the terminal asks y/n.
+    YesNo {
+        text: String,
+        yes: &'static str,
+        no: &'static str,
+        default: bool,
+    },
     /// Your name and email for git commits (asked once on a computer), with suggestions.
     Identity { name: String, email: String },
     /// Which of these to do: (id, label), all ticked to start with; `done` names what's
