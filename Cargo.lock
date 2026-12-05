@@ -212,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "dot"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "ctrlc",
  "dialoguer",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "dot-core"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "dot-privileged",
  "proptest",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "dot-gui"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "async-channel",
  "dot-core",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "dot-helper"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "dot-core",
  "dot-privileged",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "dot-privileged"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "proptest",
  "serde",
