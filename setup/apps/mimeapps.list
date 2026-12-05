@@ -78,6 +78,7 @@ x-scheme-handler/codex=chatgpt.desktop
 application/json=com.microsoft.VSCode.desktop
 text/csv=onlyoffice-desktopeditors.desktop
 application/vnd.openxmlformats-officedocument.wordprocessingml.document=onlyoffice-desktopeditors.desktop
+application/vnd.debian.binary-package=gnome-software-local-file-packagekit.desktop
 
 [Added Associations]
 x-scheme-handler/http=com.brave.Origin.desktop;brave-origin.desktop;com.google.Chrome.desktop;google-chrome.desktop;
@@ -156,3 +157,4 @@ message/rfc822=org.mozilla.thunderbird_esr.desktop;
 application/json=com.microsoft.VSCode.desktop;
 text/csv=onlyoffice-desktopeditors.desktop;
 application/vnd.openxmlformats-officedocument.wordprocessingml.document=onlyoffice-desktopeditors.desktop;
+application/vnd.debian.binary-package=gnome-software-local-file-packagekit.desktop;
