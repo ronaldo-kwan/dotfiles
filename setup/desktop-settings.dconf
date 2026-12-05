@@ -55,7 +55,7 @@ sort-order='ascending'
 type-format='category'
 
 [org/gtk/gtk4/settings/file-chooser]
-show-hidden=false
+show-hidden=true
 sort-directories-first=true
 
 [org/gnome/desktop/search-providers]
