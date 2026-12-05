@@ -4,6 +4,8 @@
 //! (parity_snapshot.rs compared it with scripts/snapshot.sh, byte for byte, before the script
 //! went.)
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,7 +50,7 @@ fn snapshot(t: &Path, dconf: &str) -> (bool, PathBuf) {
     assert!(ok);
     let home = t.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let out = common::dot()
         .arg("snapshot")
         .arg(&setup)
         .env("DOTFILES", repo())

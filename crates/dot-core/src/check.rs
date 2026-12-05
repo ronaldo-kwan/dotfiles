@@ -742,6 +742,20 @@ fn check_links(f: &mut Found, choices: &Choices) {
         Fix::Install,
         &broken,
     );
+    if choices.chosen("claude-md") {
+        let file = crate::claude::settings_file(home);
+        if crate::claude::credit_off(&file) {
+            f.ok("Claude Code: no AI credit in commits");
+        } else {
+            f.bad(
+                format!(
+                    "Claude Code credits itself in commits ({})",
+                    f.paths.tilde(&file)
+                ),
+                Some(Fix::Install),
+            );
+        }
+    }
     let backups = dotfiles_backups(f.paths);
     if !backups.is_empty() {
         f.info(format!(
@@ -981,16 +995,16 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     } else {
         f.bad("Obsidian vault not cloned", Some(Fix::Install));
     }
-    // The hooks: the secret check in both repos; the checks before pushing only run in the
-    // dotfiles.
+    // The hooks: the secret check and the check on commit messages in both repos; the checks
+    // before pushing only run in the dotfiles.
     for d in [&paths.dotfiles, &paths.vault] {
         if !d.join(".git").is_dir() || !choices.chosen("safety") {
             continue;
         }
         let hooks_path = git::output(d, &["config", "core.hooksPath"]).unwrap_or_default();
         let hooks_path = hooks_path.trim();
-        let mut hooks = vec!["pre-commit"];
-        let mut what = "secret check before commits".to_owned();
+        let mut hooks = vec!["pre-commit", "commit-msg"];
+        let mut what = "secret check before commits, check on commit messages".to_owned();
         if d == &paths.dotfiles {
             hooks.push("pre-push");
             what += ", checks before pushing";

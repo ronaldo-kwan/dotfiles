@@ -53,7 +53,7 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `fastfetch` | `~/.config/fastfetch/config.jsonc` | System info with Nerd Font icons in Catppuccin colours |
 | `terminal-default` | `~/.config/xdg-terminals.list`, `~/.local/share/applications/org.gnome.Ptyxis.desktop` | Makes Ghostty the default terminal, and hides Ubuntu's built-in Terminal (Ptyxis) from the app grid and search so typing "ter" finds Ghostty first |
 | `vscode` | `~/.config/Code/User/settings.json` | Theme, fonts, ligatures |
-| `claude` | `~/.claude/CLAUDE.md` | Personal instructions for Claude Code |
+| `claude` | `~/.claude/CLAUDE.md` | Personal instructions for Claude Code. With them, `dot install` also turns off Claude Code's credit lines in commits and pull requests (`"attribution"` in `~/.claude/settings.json`, which isn't linked: Claude Code writes that file itself) |
 | `systemd` | `~/.config/systemd/user/dotfiles-reminder.*` | The [weekly reminder](maintenance.md#weekly-reminder) |
 | `fontconfig` | `~/.config/fontconfig/fonts.conf` | Makes Roboto the sans-serif, serif and system-ui font and Roboto Mono the monospace font in every app |
 
@@ -121,6 +121,7 @@ Written by `dot push` and restored by `dot install`, except `apt-packages.txt`, 
 |---|---|
 | `system/etc/` | The weekly update and monthly clean-up jobs (`@USER@` is replaced by your username when installed), and Brave Origin's settings (`brave/policies/managed/dotfiles.json`) |
 | `.githooks/pre-commit` | The [secret check](maintenance.md#secret-check-before-commits) |
+| `.githooks/commit-msg` | The [check on commit messages](maintenance.md#no-ai-credit-in-commit-messages): no AI credit lines |
 | `.githooks/pre-push` | The [checks before pushing](maintenance.md#checks-before-pushing): `test-scripts.sh`, and `lint.sh` when a push changes scripts |
 | `.shellcheckrc` | `shellcheck`'s settings for every script (and why each one is there) |
 | `package.json`, `package-lock.json`, `eslint.config.mjs` | ESLint for the website's scripts (`scripts/lint.sh` runs it; `node_modules/` isn't saved). Nothing here goes on the computers |

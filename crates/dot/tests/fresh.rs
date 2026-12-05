@@ -2,6 +2,8 @@
 //! there), on made-up /etc/os-release files and desktops; and with `-- --ignored`, a dry run
 //! on this computer, over the network, where no step may fail.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -66,7 +68,7 @@ fn the_same_system_check() {
                 ])
                 .arg(repo());
                 let (bash_said, bash_code) = check(&mut bash, &file, desktop, any);
-                let mut rust = Command::new(env!("CARGO_BIN_EXE_dot"));
+                let mut rust = common::dot();
                 rust.args(["check-system"]).arg(&file);
                 let (rust_said, rust_code) = check(&mut rust, &file, desktop, any);
                 // bootstrap.sh's says "checked" when it carries on (the script goes on after it).
@@ -104,7 +106,7 @@ fn table(text: &str) -> Vec<(String, &'static str)> {
 #[test]
 #[ignore]
 fn a_dry_run_fails_no_step() {
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let out = common::dot()
         .args(["fresh", "--yes"])
         .env("DOTFILES", repo())
         .env("DRY_RUN", "1")

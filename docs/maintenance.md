@@ -65,10 +65,11 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 <details>
 <summary>Everything it checks</summary>
 
+- With the Claude Code instructions chosen, that Claude Code's credit lines are off in commits (`~/.claude/settings.json`)
 - Config links, terminal tools, and the two fonts: installed, and the pinned version (an older copy shows ✘; `dot install` replaces it)
 - Every app and system job from `dot apps`, and the NVIDIA driver. If it isn't running because Ubuntu installed a new kernel before the NVIDIA module for it (this happens; the module follows within days), it says so, names an older kernel to start from the boot menu (**Advanced options for Ubuntu**) meanwhile, and tells you once Ubuntu has published the module (`sudo apt update && sudo apt full-upgrade`, then restart)
 - Flatpaks, GNOME extensions and VS Code extensions
-- The firewall, the Obsidian vault (without a GitHub sign-in, it says to run `gh auth login` first), the secret check and the checks before pushing, signed commits and the reminder
+- The firewall, the Obsidian vault (without a GitHub sign-in, it says to run `gh auth login` first), the secret check, the check on commit messages and the checks before pushing, signed commits and the reminder
 - Automatic backups: switched on, and actually running (✘ if none has run yet, or the last one is more than twice their interval ago)
 - Whether the snapshots are out of date
 - Ubuntu apps you installed that aren't in `setup/apt-packages.txt`
@@ -161,6 +162,13 @@ bash ~/code/github/dotfiles/.githooks/pre-commit --history
 ```
 
 It names the file, line and commit. A secret it finds there has been on GitHub: revoke it with whoever issued it, since deleting it in a new commit doesn't take it out of the history.
+
+## No AI credit in commit messages
+
+[`.githooks/commit-msg`](../.githooks/commit-msg) runs on every commit message in the same two repos. It stops a commit whose message credits an AI tool: a `Co-Authored-By:` line naming Claude, Anthropic, Copilot, ChatGPT, OpenAI or Gemini, or a "Generated with …" line. A person's `Co-Authored-By:` line is fine. Claude Code's own setting for this keeps it from writing those lines in the first place, in every repo: with the Claude Code instructions chosen (`claude-md`), `dot install` sets `"attribution"` in `~/.claude/settings.json` (leaving your other settings as they are), `dot check` says if it's missing, and `dot uninstall` takes it out again. The hook catches any tool that still writes them.
+
+> [!TIP]
+> If you really mean it, commit with `git commit --no-verify`.
 
 ## Checks before pushing
 

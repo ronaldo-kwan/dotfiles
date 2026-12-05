@@ -145,6 +145,36 @@ fn unlink_configs(ctx: &Ctx) -> Outcome {
     Outcome::Done
 }
 
+/// Takes out the setting dot install put in ~/.claude/settings.json (only that, and only if
+/// the record says the dotfiles added it), so Claude Code credits itself again.
+fn claude_credit_back(ctx: &Ctx) -> Outcome {
+    let file = crate::claude::settings_file(&ctx.paths.home);
+    if !added::was_added(&ctx.paths.home, crate::claude::ADDED) || !crate::claude::credit_off(&file)
+    {
+        return Outcome::Skipped("not set by the dotfiles".into());
+    }
+    if ctx.dry_run {
+        ctx.line(format!(
+            "would take the credit setting out of {}",
+            ctx.tilde(&file)
+        ));
+        return Outcome::Done;
+    }
+    match crate::claude::remove_credit_setting(&file) {
+        Ok(_) => {
+            ctx.did(format!(
+                "Claude's credit setting taken out of {}",
+                ctx.tilde(&file)
+            ));
+            Outcome::Done
+        }
+        Err(e) => {
+            ctx.warn(e);
+            Outcome::Failed("couldn't change Claude Code's settings".into())
+        }
+    }
+}
+
 /// 3. ~/.gitconfig was a link that included your name and email from
 ///    ~/.config/git/user.gitconfig. They're kept, so your commits still have a name.
 fn keep_git_identity(ctx: &Ctx) -> Outcome {
@@ -786,6 +816,10 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
             Box::new(unlink_configs),
         ),
         ("Git name and email kept", Box::new(keep_git_identity)),
+        (
+            "Claude Code's credit setting back",
+            Box::new(claude_credit_back),
+        ),
         (
             "Desktop look, shortcuts and settings back to Ubuntu's",
             Box::new(reset_desktop),

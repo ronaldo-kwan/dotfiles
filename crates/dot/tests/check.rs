@@ -4,9 +4,10 @@
 //! the record is answered, nor for a few backups. (scripts/test-helpers.sh checked
 //! check.sh --notify the same way.)
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
 /// cargo reuses for another copy of the repo would look in that copy, maybe gone by then.)
@@ -28,17 +29,13 @@ fn remind(t: &Path, home: &Path, record: &str) -> String {
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let out = common::dot()
         .args(["check", "--notify"])
         .env("DOTFILES", repo())
         .env("HOME", home)
         .env("ADDED_FILE", &added)
         .env("PATH", path)
         .env("NO_COLOR", "1")
-        // Settings in a store of their own, and no session bus: it can't change this
-        // computer's desktop settings.
-        .env("GSETTINGS_BACKEND", "memory")
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -90,13 +87,11 @@ fn no_fixes_without_someone_to_ask() {
     let dotfiles = t.path().join("code/github/dotfiles");
     std::fs::create_dir_all(&dotfiles).unwrap();
     std::fs::write(dotfiles.join("dot"), "#!/bin/sh\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let out = common::dot()
         .args(["check", "--fix"])
         .env("DOTFILES", &dotfiles)
         .env("HOME", t.path())
         .env("NO_COLOR", "1")
-        .env("GSETTINGS_BACKEND", "memory")
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -108,4 +103,40 @@ fn no_fixes_without_someone_to_ask() {
         "{said}"
     );
     assert!(!said.contains("[1/"), "a fix started: {said}");
+}
+
+/// With claude-md chosen, dot check says when Claude Code would credit itself in commits
+/// (no "attribution" setting in ~/.claude/settings.json), and not once it's set.
+#[test]
+fn claude_code_credit_in_commits() {
+    let t = tempfile::tempdir().unwrap();
+    let check = |home: &Path| {
+        let out = common::dot()
+            .arg("check")
+            .env("DOTFILES", repo())
+            .env("DOTFILES_CHOICES", "claude-md")
+            .env("HOME", home)
+            .env("NO_COLOR", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let said = check(t.path());
+    assert!(
+        said.contains("✘ Claude Code credits itself in commits"),
+        "{said}"
+    );
+    std::fs::create_dir_all(t.path().join(".claude")).unwrap();
+    std::fs::write(
+        t.path().join(".claude/settings.json"),
+        r#"{"theme": "auto", "attribution": {"commit": "", "pr": ""}}"#,
+    )
+    .unwrap();
+    let said = check(t.path());
+    assert!(
+        said.contains("✔ Claude Code: no AI credit in commits"),
+        "{said}"
+    );
+    assert!(!said.contains("credits itself"), "{said}");
 }

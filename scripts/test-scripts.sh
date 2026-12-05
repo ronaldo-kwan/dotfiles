@@ -122,6 +122,24 @@ for f in rclone.conf sub/credentials.json .npmrc .pypirc .pgpass work.ovpn; do
 done
 t "lets an ordinary file through" hook_file notes/rclone.md
 
+echo "No AI credit in commit messages (.githooks/commit-msg)"
+# msg_ok "message": does the hook let a commit with this message through?
+msg_ok() { printf '%b\n' "$1" > "$T/msg.txt"; bash "$ROOT/.githooks/commit-msg" "$T/msg.txt" >/dev/null 2>&1; }
+t "commit-msg: stops a Claude Co-Authored-By line" not msg_ok "Fix x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+t "commit-msg: stops it in any case" not msg_ok "Fix x\n\nco-authored-by: claude <x@y>"
+t "commit-msg: stops a Copilot one" not msg_ok "Fix x\n\nCo-authored-by: Copilot <c@github.com>"
+t "commit-msg: stops a Generated with Claude Code line" not msg_ok "Fix x\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+t "commit-msg: lets a person's Co-Authored-By through" msg_ok "Fix x\n\nCo-Authored-By: Sam Lee <sam@example.com>"
+t "commit-msg: lets a message about Claude's settings through" msg_ok "Claude Code: attribution off in settings.json"
+t "commit-msg: ignores git's comment lines" msg_ok "Fix x\n# Co-Authored-By: Claude <x@y>"
+# A new hook that dot check doesn't look for, or the docs don't mention, would go unnoticed.
+for h in "$ROOT"/.githooks/*; do
+  h="${h##*/}"
+  t "dot check looks for .githooks/$h" grep -q "\"$h\"" "$ROOT/crates/dot-core/src/check.rs"
+  t "docs/maintenance.md and docs/files.md describe .githooks/$h" \
+    bash -c 'grep -q ".githooks/$1" "$2/docs/maintenance.md" && grep -q ".githooks/$1" "$2/docs/files.md"' _ "$h" "$ROOT"
+done
+
 echo "Checks before pushing (.githooks/pre-push)"
 # lint.sh only when the push changes something it checks; the tests every time.
 lints() { bash -c 'source "$1/.githooks/pre-push"; needs_lint "${@:2}"' _ "$ROOT" "$@"; }

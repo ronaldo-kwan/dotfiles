@@ -4,8 +4,9 @@
 //!   packaging/dot.bash-completion  dot commands --bash-completion (the .deb installs it)
 //! When the table changes, write them again with: UPDATE_GENERATED=1 cargo test -p dot
 
+mod common;
+
 use std::path::PathBuf;
-use std::process::Command;
 
 /// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
 /// cargo reuses for another copy of the repo, like the checks before a push make, would look
@@ -15,10 +16,7 @@ fn repo() -> PathBuf {
 }
 
 fn check(file: &str, flag: &str) {
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
-        .args(["commands", flag])
-        .output()
-        .unwrap();
+    let out = common::dot().args(["commands", flag]).output().unwrap();
     assert!(out.status.success());
     let path = repo().join(file);
     if std::env::var_os("UPDATE_GENERATED").is_some() {

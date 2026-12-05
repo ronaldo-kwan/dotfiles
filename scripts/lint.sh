@@ -21,7 +21,7 @@ if (( ${#missing[@]} )); then
   exit 1
 fi
 
-bash_files=(bootstrap.sh dot scripts/*.sh .githooks/pre-commit .githooks/pre-push home/bash/.bashrc
+bash_files=(bootstrap.sh dot scripts/*.sh .githooks/pre-commit .githooks/pre-push .githooks/commit-msg home/bash/.bashrc
             packaging/dot.bash-completion)
 sh_files=(system/etc/cron.*/*)
 rc=0

@@ -2,9 +2,10 @@
 //! upgrade left them (SOURCES_DIR, so no root): the apps' sources on again, the rest as they
 //! were. (Checked against post-upgrade.sh, which did the same, until it went.)
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The repo this test runs in, for DOTFILES (dot looks for it in ~/code/github/dotfiles
 /// otherwise, which GitHub's container doesn't have). CARGO_MANIFEST_DIR as the test runs,
@@ -63,7 +64,7 @@ fn switches_the_apps_sources_back_on() {
     let t = tempfile::tempdir().unwrap();
     upgraded_sources(t.path());
     let before = files(t.path());
-    let rust = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let rust = common::dot()
         .args(["upgrade", "--sources-only"])
         .env("DOTFILES", repo())
         .env("SOURCES_DIR", t.path())
@@ -101,7 +102,7 @@ fn a_dry_run_changes_no_sources() {
     let t = tempfile::tempdir().unwrap();
     upgraded_sources(t.path());
     let before = files(t.path());
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let out = common::dot()
         .args(["upgrade", "--sources-only", "--dry-run"])
         .env("DOTFILES", repo())
         .env("SOURCES_DIR", t.path())

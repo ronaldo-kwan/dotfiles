@@ -48,6 +48,7 @@ fn set(flag: &std::sync::atomic::AtomicBool, env: &str) -> bool {
 /// The steps, in order: (title, step).
 pub const STEPS: &[(&str, Step)] = &[
     ("Linking config files", links::link_configs),
+    ("Claude Code: no AI credit in commits", claude_settings),
     (
         "Fonts (Roboto Mono and RobotoMono Nerd Font)",
         fonts::install_fonts,
@@ -1145,6 +1146,37 @@ pub fn add_vault(list: &Path, vault: &str) -> Result<bool, String> {
     std::fs::create_dir_all(list.parent().expect("a folder")).map_err(|e| e.to_string())?;
     std::fs::write(list, data.to_string()).map_err(|e| e.to_string())?;
     Ok(known)
+}
+
+/// Claude Code's setting that keeps its credit lines out of commits and pull requests, in
+/// ~/.claude/settings.json (claude.rs says why it's set, not linked).
+fn claude_settings(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("claude-md") {
+        return not_chosen();
+    }
+    let file = crate::claude::settings_file(&ctx.paths.home);
+    if crate::claude::credit_off(&file) {
+        ctx.line(format!("already off in {}", ctx.tilde(&file)));
+        return Outcome::Done;
+    }
+    if ctx.dry_run {
+        ctx.line(format!(
+            "would turn off Claude's credit lines in {}",
+            ctx.tilde(&file)
+        ));
+        return Outcome::Done;
+    }
+    match crate::claude::turn_credit_off(&file) {
+        Ok(_) => {
+            crate::added::mark(ctx, crate::claude::ADDED);
+            ctx.did(format!("Claude's credit lines off in {}", ctx.tilde(&file)));
+            Outcome::Done
+        }
+        Err(e) => {
+            ctx.warn(e);
+            Outcome::Failed("couldn't change Claude Code's settings".into())
+        }
+    }
 }
 
 // --- 10. Safety checks ----------------------------------------------------------------------

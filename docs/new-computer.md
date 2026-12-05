@@ -164,7 +164,7 @@ dot uninstall --apps   # the apps and system parts too (a checklist; needs your 
 
 On its own, it changes only your user's files and settings, no sudo:
 
-- **Config links are removed.** Files you had before (kept as `<name>.orig`) come back; without one, `~/.bashrc` becomes Ubuntu's default. Your git name and email move into a plain `~/.gitconfig`, so commits keep working.
+- **Config links are removed.** Files you had before (kept as `<name>.orig`) come back; without one, `~/.bashrc` becomes Ubuntu's default. Your git name and email move into a plain `~/.gitconfig`, so commits keep working. The setting it added to `~/.claude/settings.json` (no Claude credit lines in commits) comes out; the rest of that file stays.
 - **The desktop goes back to Ubuntu's defaults:** theme, fonts, shortcuts, dock, wallpaper, Files and other settings `dot install` loaded. Backups' settings stay, so automatic backups keep running.
 - **What it added is removed:** the GNOME extensions it downloaded (not ones you had before), the Roboto Mono fonts, the wallpaper, and its copies of font settings in Flatpak apps and of login apps.
 - **The weekly reminder and the secret check are switched off,** and the website's saved choices are deleted.

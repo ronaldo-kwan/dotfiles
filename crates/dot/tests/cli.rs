@@ -1,8 +1,10 @@
 //! The built dot command, run the way a terminal runs it, against a stand-in dotfiles folder
 //! whose scripts only say what they were asked to run.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn script(path: &Path, text: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -25,17 +27,10 @@ fn home() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn dot_in(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dot"))
+    common::dot()
         .args(args)
         .env("HOME", home)
         .env_remove("DOTFILES")
-        // Settings in a store of their own, and no session bus: whatever a command does, it
-        // can't change this computer's desktop settings.
-        .env("GSETTINGS_BACKEND", "memory")
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        // No screen, so dot with no arguments doesn't open a window.
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
         .env("NO_COLOR", "1")
         .output()
         .unwrap()
@@ -87,13 +82,11 @@ fn edit_opens_the_dotfiles_in_vs_code() {
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_dot"))
+    let out = common::dot()
         .arg("edit")
         .env("HOME", t.path())
         .env("PATH", path)
         .env_remove("DOTFILES")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
         .output()
         .unwrap();
     assert_eq!(stdout(&out), format!("code: {}\n", dotfiles.display()));

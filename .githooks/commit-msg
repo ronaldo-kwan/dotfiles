@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Stops a commit whose message credits an AI tool: a Co-Authored-By line naming Claude,
+# Anthropic, Copilot, ChatGPT/OpenAI or Gemini, or a "Generated with ..." line. Commits here
+# are the owner's own work, whatever helped write them. Used by the dotfiles and the Obsidian
+# vault (dot install points both at this folder with core.hooksPath).
+# If you really mean it: git commit --no-verify
+
+set -uo pipefail
+[[ -f "${1:-}" ]] || exit 0
+# Comment lines (what git shows in the editor) don't end up in the message.
+found="$(grep -v '^#' "$1" | grep -inE \
+  '^[[:space:]]*co-authored-by:.*(claude|anthropic|copilot|chatgpt|openai|gemini)|generated (with|by) .*(claude|copilot|chatgpt|gemini|ai)\b' || true)"
+[[ -z "$found" ]] && exit 0
+printf '  \033[31m✘\033[0m the commit message credits an AI tool:\n'
+printf '      %s\n' "$found"
+echo
+echo "Commit stopped: take that line out of the message."
+echo "If you really mean it: git commit --no-verify"
+exit 1

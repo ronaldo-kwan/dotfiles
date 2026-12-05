@@ -7,6 +7,7 @@ pub mod apps;
 pub mod brave;
 pub mod check;
 pub mod choices;
+pub mod claude;
 pub mod commands;
 pub mod fonts;
 pub mod fresh;

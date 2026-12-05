@@ -631,6 +631,94 @@ mod tests {
         );
     }
 
+    /// One of each op. The match makes a new variant a compile error here until it has an
+    /// arm, and the arm's number must then be in `every_op` (checked below).
+    fn every_op() -> Vec<Op> {
+        vec![
+            Op::Ping {},
+            install(&["x1"]),
+            Op::InstallDeb {
+                name: "x".into(),
+                hex: "00".into(),
+            },
+            Op::InstallFile {
+                path: ALLOWED_FILES[0].into(),
+                mode: 0o644,
+                hex: "00".into(),
+            },
+            Op::RemoveFile {
+                path: ALLOWED_FILES[0].into(),
+            },
+            Op::Debconf {
+                answer: DebconfAnswer::VscodeRepo,
+            },
+            Op::DconfUpdate {},
+            Op::Ufw {
+                rule: UfwRule::Enable,
+            },
+            Op::RemoveSnapFirefox {},
+            Op::InstallSnapFirefox {},
+            Op::UbuntuDriversInstall {},
+            Op::AddI386 {},
+            Op::AddObsPpa { refresh: false },
+            Op::ClockSync {},
+            Op::ClockSet { unix: 0 },
+            Op::FirmwareRefresh {},
+            Op::FirmwareUpdate {},
+            Op::AddFlathub {},
+            Op::Reboot {},
+        ]
+    }
+    fn variant_number(op: &Op) -> usize {
+        match op {
+            Op::Ping {} => 0,
+            Op::AptGet { .. } => 1,
+            Op::InstallDeb { .. } => 2,
+            Op::InstallFile { .. } => 3,
+            Op::RemoveFile { .. } => 4,
+            Op::Debconf { .. } => 5,
+            Op::DconfUpdate {} => 6,
+            Op::Ufw { .. } => 7,
+            Op::RemoveSnapFirefox {} => 8,
+            Op::InstallSnapFirefox {} => 9,
+            Op::UbuntuDriversInstall {} => 10,
+            Op::AddI386 {} => 11,
+            Op::AddObsPpa { .. } => 12,
+            Op::ClockSync {} => 13,
+            Op::ClockSet { .. } => 14,
+            Op::FirmwareRefresh {} => 15,
+            Op::FirmwareUpdate {} => 16,
+            Op::AddFlathub {} => 17,
+            Op::Reboot {} => 18,
+        }
+    }
+
+    /// Why every variant is a struct (`Ping {}`, never `Ping`): serde ignores unknown fields
+    /// on a unit variant, deny_unknown_fields or not. A unit variant fails here.
+    #[test]
+    fn every_op_refuses_a_field_it_does_not_know() {
+        let ops = every_op();
+        let mut numbers: Vec<usize> = ops.iter().map(variant_number).collect();
+        numbers.sort_unstable();
+        let last = numbers.last().copied().unwrap_or_default();
+        assert_eq!(
+            numbers,
+            (0..=last).collect::<Vec<_>>(),
+            "every_op lacks a variant"
+        );
+        for op in ops {
+            let mut wire = serde_json::to_value(&op).unwrap();
+            assert_eq!(serde_json::from_value::<Op>(wire.clone()).unwrap(), op);
+            wire.as_object_mut()
+                .expect("an op is a JSON object")
+                .insert("unknown_field".into(), true.into());
+            assert!(
+                serde_json::from_value::<Op>(wire.clone()).is_err(),
+                "accepted an unknown field: {wire}"
+            );
+        }
+    }
+
     #[test]
     fn apt_waits_for_other_updates_never_asks_and_ends_options() {
         let actions = plan(&install(&["code"]), Path::new("/s"), false).unwrap();
