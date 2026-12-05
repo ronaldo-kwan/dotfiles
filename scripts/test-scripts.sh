@@ -2,8 +2,8 @@
 # Quick checks of the scripts that stay scripts: the dot that stands in for the app,
 # bootstrap.sh and scripts/install-app.sh (and the app's pinned release), the git hooks (the
 # secret check, the checks before pushing), the website's build, the test in a virtual
-# machine, and a few files the app reads. Changes nothing outside a temporary folder; needs
-# no network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
+# machine, see-window.sh (without a screen) and a few files the app reads. Changes nothing
+# outside a temporary folder; needs no network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
 # Run by GitHub's checks (.github/workflows/check.yml) and before each push, or by hand:
 #   bash scripts/test-scripts.sh
 # shellcheck disable=SC2016  # many tests pass a literal $NAME on purpose, for the code under test to expand
@@ -307,6 +307,24 @@ t "test-vm: apt's download folder goes on the cache disk (owned as apt needs)" b
   'grep -q "mount --bind /mnt/dotfiles-cache/apt /var/cache/apt/archives" <<< "$1" && grep -q "install -d -o _apt -g root -m 700" <<< "$1"' _ "$mount_script"
 t "test-vm: --no-cache is an option, not an unknown command" same \
   "$(bash "$ROOT/scripts/test-vm.sh" --no-cache frobnicate 2>&1; echo "rc=$?")" $'Unknown: frobnicate (test, create, open or delete; and --no-cache)\nrc=2'
+
+echo "The window in a browser (scripts/see-window.sh)"
+# Only what needs no screen: what it would run, and what it says without gtk4-broadwayd.
+see="$(bash "$ROOT/scripts/see-window.sh" --dry-run 2>&1)"
+t "see-window: starts Broadway on port 8085, display :5" grep -qx 'XDG_RUNTIME_DIR=/.*/run gtk4-broadwayd --port 8085 :5 &' <<< "$see"
+t "see-window: the scratch DOTFILES is a clone of this repo" grep -qx "git clone --quiet $ROOT /.*/dotfiles" <<< "$see"
+t "see-window: the window runs on Broadway, its own D-Bus, a scratch HOME and DOTFILES" bash -c '
+  line="$(grep "dbus-run-session --config-file=/.*/bus.conf -- .*/debug/dot --gui$" <<< "$1")" || exit 1
+  grep -q "<busconfig>" <<< "$1" && ! grep -q servicedir <<< "$1" || { echo "      the bus may start services"; exit 1; }
+  for w in GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 GSETTINGS_BACKEND=memory "-u DISPLAY " "-u WAYLAND_DISPLAY " \
+           "-u DBUS_SESSION_BUS_ADDRESS " "HOME=/" "DOTFILES=/" "XDG_RUNTIME_DIR=/"; do [[ "$line" == *"$w"* ]] || { echo "      no $w"; exit 1; }; done
+  [[ "$line" != *"HOME=$HOME "* ]]' _ "$see"
+t "see-window: prints the address" grep -q 'http://127.0.0.1:8085' <<< "$see"
+mkdir -p "$T/nobroadway"
+for p in bash dirname; do ln -s "$(command -v "$p")" "$T/nobroadway/$p"; done
+t "see-window: without gtk4-broadwayd, says to install libgtk-4-bin and stops" same \
+  "$(PATH="$T/nobroadway" bash "$ROOT/scripts/see-window.sh" 2>&1; echo "rc=$?")" \
+  $'gtk4-broadwayd isn\'t installed. Install it with: sudo apt install libgtk-4-bin\nrc=1'
 group_end; } > "$GROUPS_OUT/4" 2>&1 &
 
 wait
