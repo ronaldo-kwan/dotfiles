@@ -4,7 +4,7 @@
 # edit it here. The .deb installs it as /usr/share/dotfiles/dot.bash-completion, and .bashrc
 # loads it.
 _dot() {
-  local cur="${COMP_WORDS[COMP_CWORD]}" words="" cmds="push pull check edit cd install apps ssh upgrade fresh uninstall vm help"
+  local cur="${COMP_WORDS[COMP_CWORD]}" words="" cmds="push pull check edit cd install apps ssh upgrade fresh vm help"
   if [ "$COMP_CWORD" = 1 ]; then words="$cmds"
   else
     case "${COMP_WORDS[1]}" in
@@ -14,7 +14,6 @@ _dot() {
       check) words="--fix --help" ;;
       install) words="--yes --help" ;;
       apps) words="--yes --help" ;;
-      uninstall) words="--apps --help" ;;
       vm) words="open create delete --no-cache --help" ;;
       *) words="--help" ;;
     esac

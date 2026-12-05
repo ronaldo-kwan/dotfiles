@@ -69,7 +69,7 @@ If a maker changes its download link, update the script; the table shows the man
 
 `brave://policy` lists `AutofillCreditCardEnabled` as deprecated: Chromium is moving it into a newer `AutofillSettings` policy. It still applies (cards aren't saved). Once `AutofillSettings`' format is documented, switch to it; if a future Brave drops the old one, `brave://policy` shows it as unknown.
 
-To change one, edit the file and run `dot apps`; `dot check` shows ✘ until the computer has the saved version. `dot uninstall --apps` removes the file with Brave.
+To change one, edit the file and run `dot apps`; `dot check` shows ✘ until the computer has the saved version.
 
 ### Your search engines and what opens on start
 
@@ -108,7 +108,7 @@ Brave rewrites its settings file while it's open and when it closes, so `dot ins
 | **Codecs** | `ubuntu-restricted-extras` (in the Ubuntu apps list) includes Microsoft's fonts, whose licence normally stops the install with a full-screen prompt. The script asks about it as a normal question instead (Yes to everything accepts it) |
 | **Firewall** | Turns on Ubuntu's firewall (`ufw`) so other devices can't connect in. Everything you start yourself (browsing, Steam, updates) works as before, and qBittorrent's listening port stays open |
 | **Snap Firefox removal** | Removes the Snap Firefox and Ubuntu's `firefox` package (which would bring the Snap back), because this setup uses the Flathub Firefox. Only if the Flathub Firefox is installed |
-| **Login screen** | The same look as the desktop: a blurred, darkened copy of the wallpaper ([`setup/wallpaper/login-blurred.jpg`](../setup/wallpaper/login-blurred.jpg), copied to `/usr/share/backgrounds/dotfiles/`, since the login screen can't read your home folder), the dark theme, blue accent and Roboto (taken from `setup/gnome-desktop.dconf`). GNOME's usual way, using Ubuntu's own login-screen settings: `/etc/dconf/db/gdm.d/90-dotfiles`, and `/etc/dconf/profile/gdm` (Ubuntu's profile plus `system-db:gdm`). Shows from the next login screen. `dot uninstall --apps` puts Ubuntu's back |
+| **Login screen** | The same look as the desktop: a blurred, darkened copy of the wallpaper ([`setup/wallpaper/login-blurred.jpg`](../setup/wallpaper/login-blurred.jpg), copied to `/usr/share/backgrounds/dotfiles/`, since the login screen can't read your home folder), the dark theme, blue accent and Roboto (taken from `setup/gnome-desktop.dconf`). GNOME's usual way, using Ubuntu's own login-screen settings: `/etc/dconf/db/gdm.d/90-dotfiles`, and `/etc/dconf/profile/gdm` (Ubuntu's profile plus `system-db:gdm`). Shows from the next login screen. |
 | **Weekly updates and monthly clean-up** | See [Keeping things up to date](maintenance.md#weekly-updates-and-monthly-clean-up) |
 
 Handy commands:

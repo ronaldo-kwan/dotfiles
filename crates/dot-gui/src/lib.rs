@@ -1,6 +1,6 @@
 //! The dot app's window: where the dotfiles and the notes stand against GitHub, the step
 //! that needs doing most, and dot's commands as buttons. Push, pull, install, apps and
-//! upgrade have pages of their own; the others (check, ssh, uninstall, vm) run in a terminal
+//! upgrade have pages of their own; the others (check, ssh, vm) run in a terminal
 //! inside the window, with their own questions and progress, until they get one too.
 
 use adw::prelude::*;

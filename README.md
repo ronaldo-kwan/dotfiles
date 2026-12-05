@@ -60,7 +60,6 @@ Everything goes through one command, `dot`. On its own, **`dot` opens a window**
 | `dot check` | Health check: links, tools, apps, extensions, firewall, signing, backups, unsaved changes. If something's wrong, offers to fix each problem in order, showing what each fix would change before it asks (<kbd>Enter</kbd> = yes, except for saving to GitHub) |
 | `dot cd` · `dot edit` | Go to `~/code/github/dotfiles` · open it in VS Code |
 | `dot install` · `dot apps` · `dot fresh` | Run the setup scripts again (each is safe to rerun) |
-| `dot uninstall` | Undo it: your own config files back, Ubuntu's desktop look, extensions and fonts removed. `--apps` also removes the apps you pick ([details](docs/new-computer.md#undoing-it)) |
 | `dot vm` | Test the whole setup like a new laptop, in a GNOME Boxes virtual machine: a fresh Ubuntu, the website's command, the restart, then `dot check` (what's on GitHub: push first). About 7 minutes, reusing earlier tests' downloads (`--no-cache` for fresh ones) ([details](docs/maintenance.md#a-test-in-a-virtual-machine)) |
 | `update` | Update Ubuntu packages now (it also happens weekly by itself) |
 
@@ -90,7 +89,7 @@ You're welcome to use or adapt this. The scripts install *my* apps and settings,
 1. **Fork** this repo, then in your fork edit:
    - `setup/git-identity`: your name and email, suggested for git commits (saved per computer, never committed)
    - `setup/apt-packages.txt`, `setup/flatpaks.txt`, `setup/vscode-extensions.txt`, `setup/gnome-extensions.txt`: your apps
-   - the apps in `crates/dot-core/src/apps.rs`: which outside apps to install (`entries`), and what each one adds (`APP_PARTS`, so `dot check` and `dot uninstall --apps` know them). After changing them: `UPDATE_GENERATED=1 cargo test -p dot` writes the website's list (`site/apps.json`) again
+   - the apps in `crates/dot-core/src/apps.rs`: which outside apps to install (`entries`), and what each one adds (`APP_PARTS`, so `dot check` knows their packages). After changing them: `UPDATE_GENERATED=1 cargo test -p dot` writes the website's list (`site/apps.json`) again
    - the configs in `home/bash/`, `home/ghostty/`, `home/starship/` and so on, to taste. `home/claude/` holds my Claude Code instructions; delete it if you don't want them.
 2. Give your fork its own release of the dot app (a new computer installs it first): push a `v3.*` tag, which builds its .deb, then pin it and push the pin. See [Its releases](docs/maintenance.md#its-releases):
 
@@ -109,8 +108,6 @@ You're welcome to use or adapt this. The scripts install *my* apps and settings,
 4. On your current computer, run `dot push` to save your own desktop settings into `setup/`.
 
 Notes aren't part of it: `dot install` looks for a private repo of yours called `obsidian-vault` and skips it if there's none.
-
-Changed your mind? `dot uninstall` puts your own config files back and returns the desktop to Ubuntu's look; `dot uninstall --apps` removes the apps too. See [Undoing it](docs/new-computer.md#undoing-it).
 
 ## Documentation
 

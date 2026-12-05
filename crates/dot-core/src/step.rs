@@ -190,7 +190,7 @@ pub fn fill_home(text: &str, home: &Path) -> String {
 }
 
 /// [`fill_home`] for a file that may not be text.
-pub fn fill_home_bytes(bytes: &[u8], home: &Path) -> Vec<u8> {
+fn fill_home_bytes(bytes: &[u8], home: &Path) -> Vec<u8> {
     let (from, to) = (b"@HOME@", home.as_os_str().as_encoded_bytes());
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;

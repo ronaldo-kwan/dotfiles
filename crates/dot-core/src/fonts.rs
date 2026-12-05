@@ -45,7 +45,7 @@ pub fn nerd_font_dir(home: &Path) -> PathBuf {
     fonts_dir(home).join("RobotoMonoNerdFont")
 }
 
-pub fn mono_font_dir(home: &Path) -> PathBuf {
+fn mono_font_dir(home: &Path) -> PathBuf {
     fonts_dir(home).join("RobotoMono")
 }
 

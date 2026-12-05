@@ -1,4 +1,4 @@
-//! dot apps: every app from its maker with what it adds (for dot check and dot uninstall),
+//! dot apps: every app from its maker with its packages (for dot check),
 //! the login screen's look, and update sources checked against the maker's key (local keys and file:// sources, so no network). The
 //! last test is a dry run on this computer, over the network, where no step may fail:
 //! cargo test -p dot-core --test apps -- --ignored
@@ -26,15 +26,15 @@ fn paths() -> Paths {
 
 #[test]
 fn every_app_from_its_maker_has_its_parts() {
-    // So dot check and dot uninstall --apps know what each one added.
+    // So dot check knows each one's packages.
     let choices: Vec<&str> = apps::entries()
         .iter()
         .map(|e| e.choice)
         .filter(|c| c.starts_with("app:"))
         .collect();
-    let parts: Vec<&str> = apps::APP_PARTS.iter().map(|(c, _, _)| *c).collect();
+    let parts: Vec<&str> = apps::APP_PARTS.iter().map(|(c, _)| *c).collect();
     assert_eq!(choices, parts);
-    for (choice, packages, _) in apps::APP_PARTS {
+    for (choice, packages) in apps::APP_PARTS {
         assert!(!packages.is_empty(), "{choice}");
     }
 }

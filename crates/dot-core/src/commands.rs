@@ -159,20 +159,6 @@ the firewall. Safe to run again.
         completes: &[],
     },
     Command {
-        name: "uninstall",
-        args: "[--apps]",
-        group: "setup",
-        label: "",
-        what: "Undo the dotfiles (--apps: remove the apps too)",
-        help: "\
-Puts your own config files back and returns the desktop to Ubuntu's look. Asks
-first.
-
-  dot uninstall
-  dot uninstall --apps     the apps the dotfiles added too (you pick which)",
-        completes: &["--apps"],
-    },
-    Command {
         name: "vm",
         args: "[action]",
         group: "other",

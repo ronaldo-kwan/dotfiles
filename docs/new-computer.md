@@ -13,7 +13,6 @@ From a blank laptop to the full setup: prepare the laptop, install Ubuntu, run o
 - [One password at start-up](#one-password-at-start-up)
 - [Using the RTX 5060](#using-the-rtx-5060)
 - [Running the parts separately](#running-the-parts-separately)
-- [Undoing it](#undoing-it)
 - [Manual setup](#manual-setup)
 
 ## First: check the dotfiles still work
@@ -151,42 +150,6 @@ Each part can also run on its own, for example on a computer that's already set 
 | `dot apps` | Yes, once (GNOME asks; in a terminal without a desktop, sudo) | Apps and system parts; see [Apps](apps.md) |
 | `dot fresh` | Yes, once | All of the above, plus the system and firmware update. `dot fresh --yes --dry-run` only shows what it would do |
 | `dot check` | No | Shows what's missing, and offers to fix it, asking before each fix |
-| `dot uninstall` | No (`--apps`: yes, once) | Undoes `dot install`; see [Undoing it](#undoing-it) |
-
-## Undoing it
-
-To go back to Ubuntu's own setup, for example after trying these dotfiles:
-
-```bash
-dot uninstall          # your settings only; asks first (--yes doesn't)
-dot uninstall --apps   # the apps and system parts too (a checklist; needs your password)
-```
-
-On its own, it changes only your user's files and settings, no sudo:
-
-- **Config links are removed.** Files you had before (kept as `<name>.orig`) come back; without one, `~/.bashrc` becomes Ubuntu's default. Your git name and email move into a plain `~/.gitconfig`, so commits keep working. The setting it added to `~/.claude/settings.json` (no Claude credit lines in commits) comes out; the rest of that file stays.
-- **The desktop goes back to Ubuntu's defaults:** theme, fonts, shortcuts, dock, wallpaper, Files and other settings `dot install` loaded. Backups' settings stay, so automatic backups keep running.
-- **What it added is removed:** the GNOME extensions it downloaded (not ones you had before), the Roboto Mono fonts, the wallpaper, and its copies of font settings in Flatpak apps and of login apps.
-- **The weekly reminder and the secret check are switched off,** and the website's saved choices are deleted.
-
-Then log out and back in.
-
-### Removing the apps too (`--apps`)
-
-Apps stay unless you ask, because removing them needs sudo. With `--apps` it shows a checklist of what it found, all ticked: <kbd>Space</kbd> unticks what you want to keep, <kbd>Enter</kbd> removes the rest after one password.
-
-Only what the dotfiles added is on the list. The install scripts write down each app, package, Flatpak and GNOME extension they install that wasn't there before, and whether they switched the firewall on or removed the Snap Firefox. The list is kept in `~/.local/state/dotfiles/added`. Anything you had before the dotfiles isn't on it and stays. A computer set up before this list existed is marked `legacy`: nobody knows what was there before, so everything that matches is offered, as it used to be. After `--apps`, the list is emptied: whatever you kept is now yours.
-
-| On the list | What removing it does |
-|---|---|
-| Apps from their makers (Chrome, Brave Origin, VS Code, Claude, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam) | Removes the app and its update source and key |
-| Ubuntu apps from `setup/apt-packages.txt`, terminal tools | Removes them, except ones Ubuntu's own desktop includes (like Backups) and general tools (git, curl, gh) |
-| Flatpak apps from `setup/flatpaks.txt` | Removes each, then runtimes nothing uses |
-| Weekly updates and monthly clean-up, the firewall | Deletes the jobs; switches the firewall off |
-| The login screen's look | Removes its settings, background and profile, so the login screen is Ubuntu's again |
-| Ubuntu's Snap Firefox | Puts it back |
-
-Apps' own settings and data (your Steam games, browser profiles) stay in your home folder, so reinstalling one brings it back as it was. The NVIDIA driver always stays: removing it can leave you without a screen. To see everything it would do without changing anything: `DRY_RUN=1 dot uninstall --apps --yes`. `~/code/github/dotfiles` itself stays; delete it with `rm -rf ~/code/github/dotfiles`.
 
 ## Manual setup
 

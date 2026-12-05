@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests the desktop part for real: dot install loads the saved desktop settings (setup/*.dconf),
-# the dock and the wallpaper; then dot uninstall puts everything back to Ubuntu's defaults.
-# Checks every saved setting both times. It CHANGES the desktop settings, so it only runs in
+# the dock and the wallpaper, and a second run changes nothing. Checks every saved setting.
+# It CHANGES the desktop settings, so it only runs in
 # GitHub's checks (CI=true), in a container without a screen, started like this:
 #   dbus-run-session -- bash scripts/test-desktop.sh
 # DOT_APP: the dot app to run (default: dotfiles, as its .deb installs it).
@@ -26,7 +26,7 @@ fails=0
 bad() { printf '  ✘ %s\n' "$*"; fails=$((fails + 1)); }
 
 # saved_keys: every setting in the setup/*.dconf files, as "<dconf path><TAB><value>",
-# with @HOME@ filled in (read independently of dot install and dot uninstall).
+# with @HOME@ filled in (read independently of dot install).
 saved_keys() {
   local e
   for e in "${DCONF_FILES[@]}"; do
@@ -77,21 +77,6 @@ if [[ -n "$saved_palette" ]]; then
     || bad "dot install made Ptyxis another profile the second time"
 fi
 
-echo "== dot uninstall"
-"$DOT_APP" uninstall --yes || bad "dot uninstall failed"
-n=0
-for kv in "${KEYS[@]}"; do
-  key="${kv%%$'\t'*}"
-  [[ "$key" == *deja-dup* ]] && continue    # Backups' settings stay on purpose
-  [[ -z "$(dconf read "$key")" ]] || bad "$key wasn't reset: $(dconf read "$key")"
-  n=$((n + 1))
-done
-echo "  checked $n settings are back to Ubuntu's defaults"
-[[ -z "$(dconf read /org/gnome/shell/favorite-apps)" ]] || bad "the dock wasn't reset"
-[[ -z "$(dconf read /org/gnome/desktop/background/picture-uri)" ]] || bad "the wallpaper setting wasn't reset"
-[[ ! -e "$WALLPAPER" ]] || bad "the wallpaper file is still there"
-[[ ! -e "$HOME/.config/fontconfig/fonts.conf" ]] || bad "fontconfig link still there"
-
 echo
 if (( fails )); then echo "✘ $fails problem(s)"; exit 1; fi
-echo "✔ the desktop settings go on and come off as saved"
+echo "✔ the desktop settings go on as saved"

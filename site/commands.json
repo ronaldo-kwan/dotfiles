@@ -95,14 +95,6 @@
       "help": "Sets up a freshly installed Ubuntu, from the clock to the apps. bootstrap.sh starts it on a new computer."
     },
     {
-      "name": "uninstall",
-      "args": "[--apps]",
-      "group": "setup",
-      "label": "",
-      "what": "Undo the dotfiles (--apps: remove the apps too)",
-      "help": "Puts your own config files back and returns the desktop to Ubuntu's look. Asks\nfirst.\n\n  dot uninstall\n  dot uninstall --apps     the apps the dotfiles added too (you pick which)"
-    },
-    {
       "name": "vm",
       "args": "[action]",
       "group": "other",

@@ -1,7 +1,6 @@
 //! The dot app's logic, without GTK, so the terminal commands, the window and the tests all
 //! share it.
 
-pub mod added;
 pub mod apps;
 pub mod brave;
 pub mod check;
@@ -24,7 +23,6 @@ pub mod ssh;
 pub mod step;
 pub mod style;
 pub mod ui;
-pub mod uninstall;
 pub mod upgrade;
 
 /// The app's version, from the workspace's Cargo.toml.

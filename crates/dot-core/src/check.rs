@@ -12,7 +12,6 @@
 //! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app;
 //! the lines are worded the same, so what you knew from it still fits.)
 
-use crate::added;
 use crate::apps::{self, Apps, Status};
 use crate::brave;
 use crate::choices::{Choices, list_of};
@@ -66,7 +65,6 @@ pub enum Fix {
     Ssh,
     AddApt,
     AddOther,
-    Record,
     BraveExt,
     Backups,
     GhKeys,
@@ -302,7 +300,7 @@ fn stale_snapshots(paths: &Paths) -> Vec<String> {
 
 /// Backups dot install made when it replaced a file: <name>.orig (yours from before the
 /// dotfiles), <name>.orig.<date> and <name>.prev (replaced later). Not a problem, just
-/// listed so they don't pile up unseen. dot uninstall puts the .orig ones back.
+/// listed so they don't pile up unseen.
 pub fn dotfiles_backups(paths: &Paths) -> Vec<PathBuf> {
     let home = &paths.home;
     let mut out = Vec::new();
@@ -460,110 +458,6 @@ pub fn gh_can_add_keys() -> Option<bool> {
     Some(scopes.contains("admin:public_key") || scopes.contains("admin:ssh_signing_key"))
 }
 
-/// Was this computer set up before the record of what the dotfiles added was kept?
-pub fn added_is_legacy(home: &Path) -> bool {
-    std::fs::read_to_string(added::file_in(home)).is_ok_and(|t| t.lines().any(|l| l == "legacy"))
-}
-
-/// Replaces the record with exactly these (after you said which ones the dotfiles added):
-/// no longer legacy.
-fn added_write(home: &Path, items: &[String]) -> std::io::Result<()> {
-    let f = added::file_in(home);
-    std::fs::create_dir_all(f.parent().expect("a folder"))?;
-    let date = output("date", &["+%F"]).unwrap_or_default();
-    let mut text = format!(
-        "# What the dotfiles added to this computer (dot uninstall removes only these).\n# Written by dot check on {}, from your answers.\n",
-        date.trim()
-    );
-    for i in items {
-        text += i;
-        text += "\n";
-    }
-    std::fs::write(f, text)
-}
-
-/// "item|label" for each thing on this computer the dotfiles may have added (what dot
-/// uninstall --apps can offer), the item as the record writes it. For a computer set up
-/// before the record was kept: the fixes ask which of these the dotfiles added.
-pub fn added_candidates(paths: &Paths) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for e in apps::entries() {
-        let Some((_, packages, _)) = apps::APP_PARTS.iter().find(|(c, _, _)| *c == e.choice) else {
-            continue;
-        };
-        if packages.iter().any(|p| apps::installed(p)) {
-            let name = e.name.split(" (").next().unwrap_or(e.name);
-            out.push((e.choice.to_owned(), name.to_owned()));
-        }
-    }
-    // Not the ones Ubuntu's own desktop includes (like Backups), as dot uninstall
-    let desktop: Vec<String> = output(
-        "apt-cache",
-        &["depends", "ubuntu-desktop", "ubuntu-desktop-minimal"],
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter_map(|l| {
-        let l = l.trim_start();
-        (l.starts_with("Depends:") || l.starts_with("Recommends:"))
-            .then(|| l.split_whitespace().nth(1).map(str::to_owned))
-            .flatten()
-    })
-    .collect();
-    let list = |name: &str| {
-        list_of(&std::fs::read_to_string(paths.setup().join(name)).unwrap_or_default())
-    };
-    for p in list("apt-packages.txt") {
-        if apps::installed(&p) && !desktop.contains(&p) {
-            out.push((format!("pkg:{p}"), format!("{p} (Ubuntu app)")));
-        }
-    }
-    for p in TOOLS {
-        // general tools stay anyway
-        if !["git", "curl", "gh", "flatpak"].contains(p) && apps::installed(p) {
-            out.push((format!("pkg:{p}"), format!("{p} (terminal tool)")));
-        }
-    }
-    if have("flatpak") {
-        let saved = list("flatpaks.txt");
-        for line in output("flatpak", &["list", "--app", "--columns=application,name"])
-            .unwrap_or_default()
-            .lines()
-        {
-            if let Some((id, name)) = line.split_once('\t')
-                && saved.iter().any(|s| s == id)
-            {
-                out.push((format!("flatpak:{id}"), format!("{name} (Flatpak)")));
-            }
-        }
-    }
-    for uuid in list("gnome-extensions.txt") {
-        if paths
-            .home
-            .join(".local/share/gnome-shell/extensions")
-            .join(&uuid)
-            .is_dir()
-        {
-            out.push((
-                format!("extension:{uuid}"),
-                format!("{uuid} (GNOME extension)"),
-            ));
-        }
-    }
-    if std::fs::read_to_string("/etc/ufw/ufw.conf")
-        .is_ok_and(|t| t.lines().any(|l| l == "ENABLED=yes"))
-    {
-        out.push(("firewall".into(), "the firewall (switched on)".into()));
-    }
-    if have("snap") && !works("snap", &["list", "firefox"]) {
-        out.push((
-            "snapfirefox".into(),
-            "Ubuntu's Snap Firefox (removed)".into(),
-        ));
-    }
-    out
-}
-
 // --- The check ---------------------------------------------------------------------------
 
 /// What a full check found, for the fixes after it.
@@ -652,7 +546,6 @@ impl Found<'_> {
                 }
             }
             Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
-            Fix::Record => "the fixes ask which ones the dotfiles installed".into(),
             Fix::BraveExt => "the fixes open their Chrome Web Store pages in Brave, to add them".into(),
         }
     }
@@ -1078,14 +971,6 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
             f.bad("weekly reminder not switched on", Some(Fix::Install));
         }
     }
-    // Set up before the dotfiles kept a record of what they added: dot uninstall --apps
-    // can't tell your own apps from the dotfiles' ones, so it would offer to remove them all.
-    if added_is_legacy(home) {
-        f.bad(
-            "dot uninstall can't tell which apps you had before the dotfiles (set up before it kept track)",
-            Some(Fix::Record),
-        );
-    }
 }
 
 fn check_saved(
@@ -1229,13 +1114,6 @@ fn notify(paths: &Paths, ui: &dyn Ui) -> u8 {
             ago(days)
         )),
         _ => {}
-    }
-    // Once, until answered: dot uninstall --apps can't tell your apps from the dotfiles' ones.
-    if added_is_legacy(&paths.home) {
-        msgs.push(
-            "dot uninstall can't tell which apps you had before the dotfiles. Run: dot check"
-                .into(),
-        );
     }
     // Only once they've piled up: a few backups (your .orig from before) are expected.
     let backups = dotfiles_backups(paths);
@@ -1557,7 +1435,6 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         (Fix::Install, "Links, extensions, settings, safety checks"),
         (Fix::Ssh, "SSH key and signed commits"),
         (Fix::AddApt, "Ubuntu apps not saved"),
-        (Fix::Record, "What the dotfiles added"),
         (Fix::BraveExt, "Brave extensions"),
         (Fix::Backups, "Automatic backups"),
         (Fix::GhKeys, "GitHub CLI permissions"),
@@ -1721,15 +1598,6 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             "Not added: {} only come from their makers' own sources. Add each to dot apps with its source (docs/apps.md), or write -name in setup/apt-packages.txt.",
             f.unsaved_other.join(" ")
         ));
-    }
-    if f.has(Fix::Record) {
-        x.step(
-            "What the dotfiles added",
-            "Say which apps the dotfiles installed (so uninstall keeps yours)?",
-            true,
-            |x| x.why(Fix::Record),
-            |x| adopt_record(paths, x.f.ui),
-        );
     }
     if f.has(Fix::BraveExt) {
         let missing = f.brave_missing.clone();
@@ -1954,42 +1822,6 @@ pub fn add_unsaved(paths: &Paths, apps: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// You say which apps, packages, extensions and changes the dotfiles made, so dot uninstall
-/// --apps offers only those (the record replaces "legacy").
-fn adopt_record(paths: &Paths, ui: &dyn Ui) -> Result<(), String> {
-    adopt_record_from(added_candidates(paths), &paths.home, ui)
-}
-
-/// adopt_record, for these candidates ("item", "label").
-pub fn adopt_record_from(
-    items: Vec<(String, String)>,
-    home: &Path,
-    ui: &dyn Ui,
-) -> Result<(), String> {
-    if items.is_empty() {
-        added_write(home, &[]).map_err(|e| e.to_string())?;
-        ui.event(Event::Line(
-            "• nothing from the dotfiles found; recorded as none".into(),
-        ));
-        return Ok(());
-    }
-    let answer = ui.ask(Question::Checklist {
-        title: "Which of these did the dotfiles install or change? (dot uninstall --apps then offers only the ticked ones; untick what you had before them)".into(),
-        items: items.clone(),
-        done: vec![],
-    });
-    let Answer::Picked(keep) = answer else {
-        return Err("not answered".into());
-    };
-    added_write(home, &keep).map_err(|e| e.to_string())?;
-    ui.event(Event::Line(format!(
-        "• recorded {} of {}: dot uninstall --apps offers only those",
-        keep.len(),
-        items.len()
-    )));
-    Ok(())
-}
-
 /// Starts a program on its own (it keeps running after dot check ends).
 fn open_detached(program: &str, args: &[String]) -> Result<(), String> {
     Command::new("setsid")
@@ -2111,26 +1943,6 @@ Package files:
         // More than twice the interval ago is late; a month-long interval isn't, at 20 days.
         assert_eq!(with("true", date(20), "7"), Some(Backups::Late(20)));
         assert_eq!(with("true", date(20), "30"), Some(Backups::On(20)));
-    }
-
-    #[test]
-    fn your_answers_replace_a_legacy_record() {
-        let t = tempfile::tempdir().unwrap();
-        let record = added::file_in(t.path());
-        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        std::fs::write(&record, "legacy\n").unwrap();
-        assert!(added_is_legacy(t.path()));
-        // "You had VLC before": only Chrome ticked.
-        let ui = ui::Recorder::answering(vec![Answer::Picked(vec!["app:chrome".into()])]);
-        let items = vec![
-            ("app:chrome".to_owned(), "Google Chrome".to_owned()),
-            ("pkg:vlc".to_owned(), "vlc (Ubuntu app)".to_owned()),
-        ];
-        adopt_record_from(items, t.path(), &ui).unwrap();
-        let text = std::fs::read_to_string(&record).unwrap();
-        let kept: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
-        assert_eq!(kept, ["app:chrome"]);
-        assert!(!added_is_legacy(t.path()));
     }
 
     #[test]

@@ -71,7 +71,6 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `crates/dot-core/src/install.rs` | `dot install`: configs, fonts, Flatpak apps, extensions, settings, the secret check and the reminder (no sudo) |
 | `crates/dot-core/src/apps.rs` | `dot apps`: apps from their makers' sources (each source added and checked, then all their packages installed in one go), the NVIDIA driver, Steam on the NVIDIA card, weekly updates, monthly clean-up, Snap Firefox removal (as root, through the app's root helper) |
 | `crates/dot-core/src/upgrade.rs` | `dot upgrade`: after upgrading Ubuntu to a new release, switches app update sources back on and puts everything back |
-| `crates/dot-core/src/uninstall.rs` | `dot uninstall`: undoes `dot install` for your user (links, desktop settings, extensions, fonts, reminder, secret check); `--apps` also removes the apps and system parts you pick, through the root helper |
 | `scripts/install-app.sh` | Installs the pinned dot app on a computer set up before it (`dot` offers it there, and `dot check` when the app is older than the pin) |
 
 ### Everyday
@@ -87,7 +86,7 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint; GitHub's checks run it, and so do the checks before a push that changes scripts |
 | `scripts/see-window.sh` | Shows the dot app's window in a web browser (GTK's Broadway backend, at `http://127.0.0.1:8085`), with a scratch home and a scratch clone of the dotfiles, so this desktop is left alone; `--dry-run` prints what it would run ([how](maintenance.md#the-rust-app)) |
-| `scripts/test-desktop.sh` | Loads the saved desktop settings and resets them again, checking each one; only runs in GitHub's checks (it changes desktop settings) |
+| `scripts/test-desktop.sh` | Loads the saved desktop settings and checks each one; only runs in GitHub's checks (it changes desktop settings) |
 | `scripts/test-vm.sh` | `dot vm`: tests the whole setup like a new computer, in a GNOME Boxes virtual machine: a fresh Ubuntu, the website's command, the restart, then `dot check`. Keeps apt's downloads on a cache disk between tests, so later ones take about 7 minutes ([how](maintenance.md#a-test-in-a-virtual-machine)) |
 
 ### Shared

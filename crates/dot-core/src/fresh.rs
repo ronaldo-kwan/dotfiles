@@ -11,7 +11,6 @@
 //! then the desktop's look, all at once, and a restart. bootstrap.sh installs the dot app's
 //! .deb and starts this on a new computer (bin/fresh-install.sh did it before the app).
 
-use crate::added;
 use crate::apps;
 use crate::choices::{Choices, list_of};
 use crate::install;
@@ -212,11 +211,6 @@ impl Fresh<'_> {
     }
 
     fn tools(&self) -> Outcome {
-        let new: Vec<&str> = TOOLS
-            .iter()
-            .copied()
-            .filter(|t| !apps::installed(t))
-            .collect();
         self.ctx
             .line(format!("Installing {} terminal tools…", TOOLS.len()));
         let ok = self.root.run(
@@ -229,15 +223,10 @@ impl Fresh<'_> {
         if !ok {
             return Outcome::Failed("the terminal tools couldn't be installed".into());
         }
-        for t in new {
-            added::mark(self.ctx, &format!("pkg:{t}")); // for dot uninstall
-        }
         if !self.root.run(self.ctx.ui, Op::AddFlathub {}) {
             return Outcome::Failed("Flathub couldn't be added".into());
         }
-        // The Flatpak apps: now, in the background, while apt does the rest. The ones not here
-        // yet go in the record for dot uninstall now: by the time dot install looks, they're
-        // installed, so it can't tell they're new.
+        // The Flatpak apps: now, in the background, while apt does the rest.
         if !have("flatpak") && !self.ctx.dry_run {
             return Outcome::Done;
         }
@@ -248,12 +237,6 @@ impl Fresh<'_> {
         let apps = self.ctx.choices.chosen_from(&list, "flatpak:");
         if apps.is_empty() {
             return Outcome::Done;
-        }
-        let there = crate::step::flatpak_apps();
-        for a in &apps {
-            if !there.contains(a) {
-                added::mark(self.ctx, &format!("flatpak:{a}"));
-            }
         }
         self.flatpaks_in_background(&apps)
     }
@@ -420,7 +403,6 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     if !apps::clock_ok(&ctx, root) {
         return 1;
     }
-    added::init(&ctx);
     let fresh = Fresh {
         ctx: &ctx,
         root,

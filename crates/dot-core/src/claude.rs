@@ -6,14 +6,11 @@
 //!
 //! One setting in it is the owner's rule "no AI credit in commits": `"attribution"`, with
 //! `commit` and `pr` empty and no session link. dot install sets it (leaving every other
-//! setting as it is), dot check looks for it, and dot uninstall takes it out again.
+//! setting as it is) and dot check looks for it.
 //! (.githooks/commit-msg stops such a commit in the dotfiles and the vault whatever wrote it.)
 
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
-
-/// Its line in the record of what the dotfiles added (added.rs).
-pub const ADDED: &str = "claude-attribution";
 
 /// ~/.claude/settings.json.
 pub fn settings_file(home: &Path) -> PathBuf {
@@ -96,34 +93,6 @@ pub fn turn_credit_off(file: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Takes out what [`turn_credit_off`] put in (the whole `attribution` if nothing else is left
-/// in it), so Claude Code credits itself again; every other setting stays. True if the file
-/// changed.
-pub fn remove_credit_setting(file: &Path) -> Result<bool, String> {
-    let mut settings = read(file)?;
-    let Some(Value::Object(a)) = settings.get_mut("attribution") else {
-        return Ok(false);
-    };
-    let before = a.len();
-    for (k, v) in [
-        ("commit", json!("")),
-        ("pr", json!("")),
-        ("sessionUrl", json!(false)),
-    ] {
-        if a.get(k) == Some(&v) {
-            a.remove(k);
-        }
-    }
-    if a.len() == before {
-        return Ok(false);
-    }
-    if a.is_empty() {
-        settings.remove("attribution");
-    }
-    write(file, settings)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,10 +148,9 @@ mod tests {
 
         proptest! {
             #![proptest_config(crate::cases(128))]
-            /// dot install turns the credit off and changes nothing else; dot uninstall
-            /// takes out what it put in and changes nothing else: one undoes the other.
+            /// dot install turns the credit off and changes nothing else.
             #[test]
-            fn turning_the_credit_off_is_undone_and_leaves_the_rest(x in settings()) {
+            fn turning_the_credit_off_leaves_the_rest(x in settings()) {
                 let t = tempfile::tempdir().unwrap();
                 let f = file(&t, Some(&serde_json::to_string(&Value::Object(x.clone())).unwrap()));
                 prop_assert_eq!(turn_credit_off(&f), Ok(true));
@@ -198,9 +166,6 @@ mod tests {
                     }
                 }
                 prop_assert_eq!(turn_credit_off(&f), Ok(false)); // already off: left alone
-                prop_assert_eq!(remove_credit_setting(&f), Ok(true));
-                prop_assert_eq!(json_of(&f), Value::Object(x));
-                prop_assert_eq!(remove_credit_setting(&f), Ok(false));
             }
         }
     }
@@ -245,7 +210,6 @@ mod tests {
         for bad in ["{not json", "[1, 2]", "\"text\""] {
             let f = file(&t, Some(bad));
             assert!(turn_credit_off(&f).is_err(), "{bad}");
-            assert!(remove_credit_setting(&f).is_err(), "{bad}");
             assert_eq!(std::fs::read_to_string(&f).unwrap(), bad);
             assert!(!credit_off(&f));
         }
@@ -295,28 +259,5 @@ mod tests {
         let gone = settings_file(&home.join("nobody"));
         assert_eq!(snapshot(&gone, home), None);
         assert!(!readable(&gone));
-    }
-
-    #[test]
-    fn uninstall_takes_out_only_what_install_put_in() {
-        let t = tempfile::tempdir().unwrap();
-        let f = file(&t, Some(r#"{"theme": "dark"}"#));
-        turn_credit_off(&f).unwrap();
-        assert!(remove_credit_setting(&f).unwrap());
-        assert_eq!(json_of(&f), json!({"theme": "dark"}));
-        assert!(
-            !remove_credit_setting(&f).unwrap(),
-            "nothing left to take out"
-        );
-
-        let f = file(
-            &t,
-            Some(r#"{"attribution": {"commit": "", "pr": "Mine", "extra": 1}}"#),
-        );
-        assert!(remove_credit_setting(&f).unwrap());
-        assert_eq!(
-            json_of(&f),
-            json!({"attribution": {"pr": "Mine", "extra": 1}})
-        );
     }
 }

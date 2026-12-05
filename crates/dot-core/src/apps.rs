@@ -9,7 +9,6 @@
 //! source's package list is signed with it) and adds it, then queues its packages; after the
 //! last app, one apt run installs them all.
 
-use crate::added;
 use crate::choices::list_of;
 use crate::fonts;
 use crate::root::Root;
@@ -76,63 +75,15 @@ macro_rules! entry {
     };
 }
 
-/// Each app from its maker, by its choice: the packages it installs, then the update source
-/// and key files it adds (a ppa: is OBS's PPA, whose file is named after the Ubuntu release).
-/// dot check counts the packages as saved, and asks about them when it rebuilds the record
-/// of what the dotfiles added; dot uninstall --apps removes all of it.
-pub const APP_PARTS: &[(&str, &[&str], &[&str])] = &[
-    (
-        "app:chrome",
-        &["google-chrome-stable"],
-        &[
-            "/etc/apt/sources.list.d/google-chrome.sources",
-            "/etc/apt/sources.list.d/google-chrome.list",
-            "/usr/share/keyrings/google-chrome.gpg",
-        ],
-    ),
-    (
-        "app:brave-origin",
-        &["brave-origin"],
-        &[
-            "/etc/apt/sources.list.d/brave-browser-release.sources",
-            "/usr/share/keyrings/brave-browser-archive-keyring.gpg",
-            BRAVE_POLICY,
-            BRAVE_RECOMMENDED,
-        ],
-    ),
-    (
-        "app:code",
-        &["code"],
-        &[
-            "/etc/apt/sources.list.d/vscode.sources",
-            "/etc/apt/sources.list.d/vscode.list",
-            "/usr/share/keyrings/microsoft.gpg",
-        ],
-    ),
-    (
-        "app:claude",
-        &["claude-desktop"],
-        &[
-            "/etc/apt/sources.list.d/claude-desktop.list",
-            "/usr/share/keyrings/claude-desktop-archive-keyring.asc",
-        ],
-    ),
-    (
-        "app:claude-code",
-        &["claude-code"],
-        &[
-            "/etc/apt/sources.list.d/claude-code.list",
-            "/usr/share/keyrings/claude-code.asc",
-        ],
-    ),
-    (
-        "app:chatgpt",
-        &["chatgpt"],
-        &[
-            "/etc/apt/sources.list.d/chatgpt.sources",
-            "/usr/share/keyrings/chatgpt-archive-keyring.gpg",
-        ],
-    ),
+/// Each app from its maker, by its choice: the packages it installs. dot check counts them
+/// as saved.
+pub const APP_PARTS: &[(&str, &[&str])] = &[
+    ("app:chrome", &["google-chrome-stable"]),
+    ("app:brave-origin", &["brave-origin"]),
+    ("app:code", &["code"]),
+    ("app:claude", &["claude-desktop"]),
+    ("app:claude-code", &["claude-code"]),
+    ("app:chatgpt", &["chatgpt"]),
     (
         "app:protonvpn",
         &[
@@ -140,23 +91,11 @@ pub const APP_PARTS: &[(&str, &[&str], &[&str])] = &[
             "protonvpn-stable-release",
             "protonvpn-beta-release",
         ],
-        &[],
     ),
-    ("app:obs", &["obs-studio"], &["ppa:obsproject/obs-studio"]),
-    (
-        "app:onlyoffice",
-        &["onlyoffice-desktopeditors"],
-        &[
-            "/etc/apt/sources.list.d/onlyoffice.list",
-            "/usr/share/keyrings/onlyoffice.gpg",
-        ],
-    ),
-    ("app:steam", &["steam-installer", "steam-launcher"], &[]),
+    ("app:obs", &["obs-studio"]),
+    ("app:onlyoffice", &["onlyoffice-desktopeditors"]),
+    ("app:steam", &["steam-installer", "steam-launcher"]),
 ];
-
-/// The login screen's files (system-wide, for GDM): its settings, the dconf profile that reads
-/// them (its first line marks it as the dotfiles'), and the blurred background.
-pub const LOGIN_FILES: (&str, &str, &str) = (GDM_SETTINGS, GDM_PROFILE, LOGIN_BG);
 
 /// The tools to build the dot app, from setup/dev-packages.txt (the "dev" choice).
 pub fn dev_packages(setup: &Path) -> Vec<String> {
@@ -168,7 +107,7 @@ pub fn dev_packages(setup: &Path) -> Vec<String> {
 pub fn own_packages() -> Vec<&'static str> {
     let mut out: Vec<&str> = APP_PARTS
         .iter()
-        .flat_map(|(_, p, _)| p.iter().copied())
+        .flat_map(|(_, p)| p.iter().copied())
         .collect();
     out.extend([
         "nvidia-driver-*",
@@ -513,7 +452,7 @@ impl<'a> Apps<'a> {
         // (The first line still names install-apps.sh, which wrote it before the dot app: dot
         // check compares the whole file, so other wording would count as a change.)
         let mut out = format!(
-            "# Written by ~/dotfiles (install-apps.sh): how the login screen looks.\n# To undo: dot uninstall --apps (or delete this file and run: sudo dconf update)\n[com/ubuntu/login-screen]\nbackground-picture-uri='file://{LOGIN_BG}'\nbackground-size='cover'\n\n[org/gnome/desktop/interface]\n"
+            "# Written by ~/dotfiles (install-apps.sh): how the login screen looks.\n# To undo: delete this file and run: sudo dconf update\n[com/ubuntu/login-screen]\nbackground-picture-uri='file://{LOGIN_BG}'\nbackground-size='cover'\n\n[org/gnome/desktop/interface]\n"
         );
         for key in ["color-scheme", "accent-color", "font-name"] {
             for l in interface
@@ -528,7 +467,7 @@ impl<'a> Apps<'a> {
     }
 
     /// Ubuntu's profile for the login screen, plus system-db:gdm (its first line marks it as
-    /// the dotfiles', so uninstall only ever removes this one).
+    /// the dotfiles', so dot apps only ever replaces this one).
     pub fn login_profile(&self) -> String {
         let ubuntu = std::fs::read_to_string(UBUNTU_GDM_PROFILE).unwrap_or_default();
         let mut out = "# Written by ~/dotfiles (install-apps.sh): Ubuntu's login screen profile, plus system-db:gdm\n".to_owned();
@@ -961,9 +900,6 @@ impl<'a> Apps<'a> {
             }
         }
         self.install_later(&names);
-        for p in &names {
-            added::mark(self.ctx, &format!("pkg:{p}")); // for dot uninstall
-        }
         Ok(())
     }
 
@@ -983,9 +919,6 @@ impl<'a> Apps<'a> {
         }
         self.line(format!("installing: {}", missing.join(" ")));
         self.install_later(&missing);
-        for p in &missing {
-            added::mark(self.ctx, &format!("pkg:{p}")); // for dot uninstall
-        }
         Ok(())
     }
 
@@ -1107,7 +1040,6 @@ impl<'a> Apps<'a> {
         self.root(Op::Ufw {
             rule: UfwRule::Enable,
         })?;
-        added::mark(self.ctx, "firewall"); // it was off: dot uninstall may switch it off
         self.ctx.note("on; see the rules: sudo ufw status verbose");
         Ok(())
     }
@@ -1127,7 +1059,6 @@ impl<'a> Apps<'a> {
         }
         if self.snap_firefox() {
             self.root(Op::RemoveSnapFirefox {})?;
-            added::mark(self.ctx, "snapfirefox"); // removed, not added: dot uninstall may put it back
         }
         // Ubuntu's "firefox" package only exists to install the Snap; an update to it would
         // bring the Snap back, so it goes too. Nothing else depends on it.
@@ -1441,16 +1372,7 @@ impl Apps<'_> {
 
     pub fn run_queued(&self, entries: &[Entry]) -> Outcome {
         match self.install_queued(entries) {
-            Ok(()) => {
-                // The apps from their makers installed now go in the record for dot uninstall.
-                for i in self.queued() {
-                    let e = &entries[i];
-                    if e.choice.starts_with("app:") && self.check(e).0 == Status::Done {
-                        added::mark(self.ctx, e.choice);
-                    }
-                }
-                Outcome::Done
-            }
+            Ok(()) => Outcome::Done,
             Err(why) => {
                 self.ctx.warn(&why);
                 Outcome::Failed(why)
@@ -1724,7 +1646,6 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
     if !clock_ok(&ctx, root) {
         return 1;
     }
-    added::init(&ctx);
     let Ok(tmp) = tempfile::tempdir() else {
         ui.event(Event::Error("couldn't make a temporary folder".into()));
         return 1;
@@ -1843,16 +1764,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
                         if now == Status::Done {
                             ctx.note("already done (checking the download anyway)");
                         }
-                        let outcome = apps.run_entry(i, e);
-                        // An app from its maker that wasn't here before, for dot uninstall;
-                        // one waiting to install with the others is marked once it is.
-                        if outcome == Outcome::Done
-                            && e.choice.starts_with("app:")
-                            && !apps.queued().contains(&i)
-                        {
-                            added::mark(&ctx, e.choice);
-                        }
-                        outcome
+                        apps.run_entry(i, e)
                     }
                 }
             }

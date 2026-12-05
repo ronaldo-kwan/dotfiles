@@ -8,7 +8,6 @@
 //! through [`DEFER_DESKTOP`]), FLATPAKS_WAIT=1, REINSTALL_EXTENSIONS=1, EXTENSIONS_SITE, FLATPAKS_BG,
 //! DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL (from the website).
 
-use crate::added;
 use crate::choices::{Choices, list_of};
 use crate::fonts;
 use crate::links;
@@ -126,7 +125,6 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
     if !o.dry_run {
         git_identity(&ctx);
     }
-    added::init(&ctx);
     let code = run_steps(&ctx, STEPS);
     if !o.dry_run {
         ui.event(Event::Text("\nStill to do yourself".into()));
@@ -341,8 +339,6 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    let there = step::flatpak_apps();
-    let new: Vec<&String> = apps.iter().filter(|a| !there.contains(a)).collect();
     let mut c = cmd("flatpak", &["install", "-y", "--noninteractive", "flathub"]);
     c.args(&apps);
     let label = format!(
@@ -351,9 +347,6 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
     );
     if !ctx.quiet(&label, c) {
         return Outcome::Failed("flatpak install failed".into());
-    }
-    for a in new {
-        added::mark(ctx, &format!("flatpak:{a}")); // for dot uninstall
     }
     Outcome::Done
 }
@@ -525,9 +518,6 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
             continue;
         } else {
             ctx.did(format!("{uuid}: installed"));
-            if !was_there {
-                added::mark(ctx, &format!("extension:{uuid}")); // it wasn't yours before
-            }
         }
         // Added to the enabled list (keeping everything already on). Held back during
         // dot fresh, which switches everything on just before its restart.
@@ -1188,7 +1178,6 @@ fn claude_settings(ctx: &Ctx) -> Outcome {
         return not_chosen();
     }
     let file = crate::claude::settings_file(&ctx.paths.home);
-    let was_off = crate::claude::credit_off(&file);
     let saved = ctx.paths.setup().join(crate::claude::SAVED);
     if saved.is_file() {
         if !crate::claude::readable(&saved) {
@@ -1208,10 +1197,6 @@ fn claude_settings(ctx: &Ctx) -> Outcome {
         &file
     };
     if crate::claude::credit_off(now) {
-        if !was_off {
-            // It came with the saved settings: still this setting's to take out again.
-            crate::added::mark(ctx, crate::claude::ADDED);
-        }
         ctx.line(format!("Claude's credit lines off in {}", ctx.tilde(&file)));
         return Outcome::Done;
     }
@@ -1224,7 +1209,6 @@ fn claude_settings(ctx: &Ctx) -> Outcome {
     }
     match crate::claude::turn_credit_off(&file) {
         Ok(_) => {
-            crate::added::mark(ctx, crate::claude::ADDED);
             ctx.did(format!("Claude's credit lines off in {}", ctx.tilde(&file)));
             Outcome::Done
         }
@@ -1375,10 +1359,8 @@ mod tests {
             serde_json::json!({"theme": "light"}),
             "yours from before kept"
         );
-        assert!(crate::added::was_added(&paths.home, crate::claude::ADDED));
 
-        // Saved with the credit already off: put back as it is, and still dot uninstall's to
-        // take out.
+        // Saved with the credit already off: put back as it is.
         let fresh = Paths {
             home: t.path().join("fresh"),
             ..paths.clone()
@@ -1400,8 +1382,6 @@ mod tests {
             std::fs::read(&file).unwrap(),
             std::fs::read(&saved).unwrap()
         );
-        let added = std::fs::read_to_string(crate::added::file_in(&fresh.home)).unwrap();
-        assert!(added.lines().any(|l| l == crate::claude::ADDED), "{added}");
 
         // A saved copy that isn't settings isn't put back.
         std::fs::write(&saved, "[1, 2]").unwrap();

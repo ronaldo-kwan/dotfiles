@@ -1,8 +1,7 @@
 //! dot check --notify, the weekly reminder, with a stand-in notify-send (so no real
-//! notification pops up) and a home folder of its own: it mentions a record that doesn't
-//! know what you had before the dotfiles, and backups of files once they pile up; not once
-//! the record is answered, nor for a few backups. (scripts/test-helpers.sh checked
-//! check.sh --notify the same way.)
+//! notification pops up) and a home folder of its own: it mentions backups of files once
+//! they pile up, not for a few. (scripts/test-helpers.sh checked check.sh --notify the same
+//! way.)
 
 mod common;
 
@@ -15,15 +14,13 @@ fn repo() -> PathBuf {
     PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it")).join("../..")
 }
 
-/// What dot check --notify says, with this record of what the dotfiles added.
-fn remind(t: &Path, home: &Path, record: &str) -> String {
+/// What dot check --notify says.
+fn remind(t: &Path, home: &Path) -> String {
     let bin = t.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let send = bin.join("notify-send");
     std::fs::write(&send, "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&send, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let added = t.join("added");
-    std::fs::write(&added, record).unwrap();
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -33,7 +30,6 @@ fn remind(t: &Path, home: &Path, record: &str) -> String {
         .args(["check", "--notify"])
         .env("DOTFILES", repo())
         .env("HOME", home)
-        .env("ADDED_FILE", &added)
         .env("PATH", path)
         .env("NO_COLOR", "1")
         .output()
@@ -56,8 +52,7 @@ fn the_weekly_reminder() {
     ] {
         std::fs::write(home.join(f), "").unwrap();
     }
-    let said = remind(t.path(), &home, "legacy\n");
-    assert!(said.contains("which apps you had before"), "{said}");
+    let said = remind(t.path(), &home);
     assert!(
         said.contains("6 backups of files the dotfiles replaced"),
         "{said}"
@@ -69,8 +64,7 @@ fn the_weekly_reminder() {
     ] {
         std::fs::remove_file(home.join(f)).unwrap();
     }
-    let said = remind(t.path(), &home, "# answered\n");
-    assert!(!said.contains("which apps you had before"), "{said}");
+    let said = remind(t.path(), &home);
     assert!(
         !said.contains("backups of files the dotfiles replaced"),
         "{said}"

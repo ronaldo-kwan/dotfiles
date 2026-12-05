@@ -18,7 +18,7 @@ pub struct Choices {
 }
 
 /// The config file folders in home/ (stow packages before), in the order they're linked.
-pub const PACKAGES: &[&str] = &[
+const PACKAGES: &[&str] = &[
     "bash",
     "git",
     "starship",
