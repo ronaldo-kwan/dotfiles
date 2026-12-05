@@ -16,10 +16,10 @@ use crate::check::{GH_KEY_SCOPES, gh_can_add_keys};
 use crate::choices::Choices;
 use crate::install::run_steps;
 use crate::paths::Paths;
-use crate::step::{Ctx, have};
+use crate::step::{Ctx, have, works};
 use crate::ui::{Answer, Event, Outcome, Question, Ui};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 fn key(home: &Path) -> PathBuf {
     home.join(".ssh/id_ed25519")
@@ -30,25 +30,7 @@ fn public_key(home: &Path) -> PathBuf {
 }
 
 fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
-}
-
-fn works(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    crate::step::output(program, args).map(|o| o.trim_end().to_owned())
 }
 
 fn hostname() -> String {

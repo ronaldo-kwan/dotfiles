@@ -48,7 +48,10 @@ fn set(flag: &std::sync::atomic::AtomicBool, env: &str) -> bool {
 /// The steps, in order: (title, step).
 pub const STEPS: &[(&str, Step)] = &[
     ("Linking config files", links::link_configs),
-    ("Claude Code: no AI credit in commits", claude_settings),
+    (
+        "Claude Code settings, with no AI credit in commits",
+        claude_settings,
+    ),
     (
         "Fonts (Roboto Mono and RobotoMono Nerd Font)",
         fonts::install_fonts,
@@ -338,10 +341,8 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    let new: Vec<&String> = apps
-        .iter()
-        .filter(|a| !ctx.run_quiet_ok(cmd("flatpak", &["info", a])))
-        .collect();
+    let there = step::flatpak_apps();
+    let new: Vec<&String> = apps.iter().filter(|a| !there.contains(a)).collect();
     let mut c = cmd("flatpak", &["install", "-y", "--noninteractive", "flathub"]);
     c.args(&apps);
     let label = format!(
@@ -497,8 +498,12 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
     let zip = tmp.path().join("ext.zip");
     let defer = set(&DEFER_DESKTOP, "DEFER_DESKTOP");
     let mut failed = Vec::new();
+    // The ones already there, asked once (`gnome-extensions list`: installed, on or off).
+    let there = ctx
+        .output_of(cmd("gnome-extensions", &["list"]))
+        .unwrap_or_default();
     for uuid in setup_list(ctx, "gnome-extensions.txt") {
-        let was_there = ctx.run_quiet_ok(cmd("gnome-extensions", &["info", &uuid]));
+        let was_there = there.lines().any(|l| l.trim() == uuid);
         let reinstall = env_on("REINSTALL_EXTENSIONS")
             || REINSTALL_EXTENSIONS.load(std::sync::atomic::Ordering::Relaxed);
         if !reinstall && was_there {
@@ -771,12 +776,39 @@ fn wallpaper_step(ctx: &Ctx) -> Outcome {
 
 // --- 8. App settings ----------------------------------------------------------------------
 
+/// Is a program running? As `pgrep -x <name>` (`["-x", name]`: the process's name) or
+/// `pgrep -f <regex>` (`["-f", regex]`: its whole command line), read from /proc here: pgrep
+/// took a tenth of a second each time.
 fn running(pattern: &[&str]) -> bool {
-    Command::new("pgrep")
-        .args(pattern)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let (whole, pattern) = match pattern {
+        ["-x", name] => (false, format!("^{}$", regex::escape(name))),
+        ["-f", re] => (true, (*re).to_owned()),
+        _ => return false,
+    };
+    let Ok(re) = regex::Regex::new(&pattern) else {
+        return false;
+    };
+    let me = std::process::id().to_string();
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.bytes().all(|b| b.is_ascii_digit()) && n != me
+        })
+        .any(|e| {
+            if whole {
+                std::fs::read(e.path().join("cmdline")).is_ok_and(|c| {
+                    let c: Vec<u8> = c.strip_suffix(b"\0").unwrap_or(&c).to_vec();
+                    !c.is_empty() && re.is_match(&String::from_utf8_lossy(&c).replace('\0', " "))
+                })
+            } else {
+                std::fs::read_to_string(e.path().join("comm"))
+                    .is_ok_and(|c| re.is_match(c.trim_end_matches('\n')))
+            }
+        })
 }
 
 fn app_settings(ctx: &Ctx) -> Outcome {
@@ -1148,15 +1180,39 @@ pub fn add_vault(list: &Path, vault: &str) -> Result<bool, String> {
     Ok(known)
 }
 
-/// Claude Code's setting that keeps its credit lines out of commits and pull requests, in
-/// ~/.claude/settings.json (claude.rs says why it's set, not linked).
+/// Claude Code's settings: the saved ones put back (setup/apps/claude-settings.json, the
+/// whole ~/.claude/settings.json that dot push saved), then its credit lines turned off in
+/// commits and pull requests, if they aren't already (claude.rs says why it's not linked).
 fn claude_settings(ctx: &Ctx) -> Outcome {
     if !ctx.choices.chosen("claude-md") {
         return not_chosen();
     }
     let file = crate::claude::settings_file(&ctx.paths.home);
-    if crate::claude::credit_off(&file) {
-        ctx.line(format!("already off in {}", ctx.tilde(&file)));
+    let was_off = crate::claude::credit_off(&file);
+    let saved = ctx.paths.setup().join(crate::claude::SAVED);
+    if saved.is_file() {
+        if !crate::claude::readable(&saved) {
+            ctx.warn(format!(
+                "{} isn't a JSON object; not put back",
+                ctx.tilde(&saved)
+            ));
+        } else if let Err(e) = ctx.put_file(&saved, &file, true) {
+            ctx.warn(e);
+            return Outcome::Failed("couldn't put back Claude Code's settings".into());
+        }
+    }
+    // A dry run wrote nothing: what the file would be is the saved copy, if it went in.
+    let now = if ctx.dry_run && crate::claude::readable(&saved) {
+        &saved
+    } else {
+        &file
+    };
+    if crate::claude::credit_off(now) {
+        if !was_off {
+            // It came with the saved settings: still this setting's to take out again.
+            crate::added::mark(ctx, crate::claude::ADDED);
+        }
+        ctx.line(format!("Claude's credit lines off in {}", ctx.tilde(&file)));
         return Outcome::Done;
     }
     if ctx.dry_run {
@@ -1271,6 +1327,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_settings_are_put_back_whole_with_the_credit_off() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().join("home"),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = crate::ui::Recorder::default();
+        let all = Choices::default();
+        let ctx = |dry_run| Ctx {
+            paths: &paths,
+            choices: &all,
+            ui: &ui,
+            dry_run,
+        };
+        let file = crate::claude::settings_file(&paths.home);
+        let saved = paths.setup().join(crate::claude::SAVED);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"theme": "light"}"#).unwrap();
+        std::fs::write(
+            &saved,
+            r#"{"theme": "dark", "statusLine": {"command": "@HOME@/bin/line"}}"#,
+        )
+        .unwrap();
+        let read = |f: &Path| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap()
+        };
+
+        assert!(matches!(claude_settings(&ctx(true)), Outcome::Done));
+        assert_eq!(
+            read(&file),
+            serde_json::json!({"theme": "light"}),
+            "a dry run"
+        );
+
+        assert!(matches!(claude_settings(&ctx(false)), Outcome::Done));
+        let home = paths.home.display();
+        assert_eq!(
+            read(&file),
+            serde_json::json!({"theme": "dark", "statusLine": {"command": format!("{home}/bin/line")},
+                               "attribution": {"commit": "", "pr": "", "sessionUrl": false}})
+        );
+        assert_eq!(
+            read(&PathBuf::from(format!("{}.orig", file.display()))),
+            serde_json::json!({"theme": "light"}),
+            "yours from before kept"
+        );
+        assert!(crate::added::was_added(&paths.home, crate::claude::ADDED));
+
+        // Saved with the credit already off: put back as it is, and still dot uninstall's to
+        // take out.
+        let fresh = Paths {
+            home: t.path().join("fresh"),
+            ..paths.clone()
+        };
+        std::fs::write(
+            &saved,
+            r#"{"attribution": {"commit": "", "pr": "", "sessionUrl": false}}"#,
+        )
+        .unwrap();
+        let ctx = Ctx {
+            paths: &fresh,
+            choices: &all,
+            ui: &ui,
+            dry_run: false,
+        };
+        assert!(matches!(claude_settings(&ctx), Outcome::Done));
+        let file = crate::claude::settings_file(&fresh.home);
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            std::fs::read(&saved).unwrap()
+        );
+        let added = std::fs::read_to_string(crate::added::file_in(&fresh.home)).unwrap();
+        assert!(added.lines().any(|l| l == crate::claude::ADDED), "{added}");
+
+        // A saved copy that isn't settings isn't put back.
+        std::fs::write(&saved, "[1, 2]").unwrap();
+        assert!(matches!(claude_settings(&ctx), Outcome::Done));
+        assert!(crate::claude::credit_off(&file));
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), "[1, 2]");
+    }
+
+    #[test]
     fn gsettings_lists() {
         assert!(gvariant_strings("@as []").is_empty());
         assert_eq!(gvariant_strings("['a@b.c', \"d@e\"]\n"), ["a@b.c", "d@e"]);
@@ -1359,6 +1499,52 @@ mod tests {
         // On other connectors, they can't be told apart: left alone.
         let moved = live.replace("DP-", "HDMI-");
         assert_eq!(fill_serials(&two, &moved), None);
+    }
+
+    mod serials {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(48))]
+            /// Bug (6b2ea3c): screens were matched by maker and model only, so of two identical
+            /// screens, both got the first one's serial (and its settings). However many
+            /// identical screens are connected, and in whatever order they're saved, each saved
+            /// screen gets the serial of the screen on its own connector.
+            #[test]
+            fn identical_screens_each_get_the_serial_on_their_connector(
+                screens in proptest::sample::subsequence(
+                    vec!["DP-1", "DP-2", "DP-3", "HDMI-1", "HDMI-2"], 1..=5
+                ).prop_shuffle(),
+                saved_order in proptest::sample::subsequence(vec![0usize, 1, 2, 3, 4], 1..=5)
+                    .prop_shuffle(),
+            ) {
+                let serial = |c: &str| format!("SN-{c}");
+                let live = format!(
+                    "(uint32 1, [{}], [], {{}})",
+                    screens
+                        .iter()
+                        .map(|c| format!("(('{c}', 'DEL', 'U2720Q', '{}'), [], {{}})", serial(c)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                let conns: Vec<&str> = saved_order
+                    .iter()
+                    .filter(|i| **i < screens.len())
+                    .map(|i| screens[*i])
+                    .collect();
+                prop_assume!(!conns.is_empty());
+                let file: String = conns.iter().map(|c| saved(c, "DEL", "U2720Q")).collect();
+                let out = fill_serials(&file, &live).expect("every saved screen is connected");
+                let filled: Vec<String> = regex::Regex::new(r"<connector>([^<]*)</connector>.*?<serial>([^<]*)</serial>")
+                    .unwrap()
+                    .captures_iter(&out)
+                    .map(|c| format!("{} {}", &c[1], &c[2]))
+                    .collect();
+                let expected: Vec<String> = conns.iter().map(|c| format!("{c} {}", serial(c))).collect();
+                prop_assert_eq!(filled, expected);
+            }
+        }
     }
 
     #[test]

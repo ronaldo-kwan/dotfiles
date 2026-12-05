@@ -1,19 +1,15 @@
 //! The fonts step: a pinned download is only used when its checksum matches. Local file:// downloads,
 //! so no network.
 
+mod common;
+
+use common::repo;
 use dot_core::choices::Choices;
 use dot_core::fonts;
 use dot_core::paths::Paths;
 use dot_core::step::Ctx;
 use dot_core::ui::{Outcome, Recorder};
-use std::path::{Path, PathBuf};
-
-/// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
-/// cargo reuses for another copy of the repo, like the checks before a push make, would look
-/// in that copy, maybe gone by then.)
-fn repo() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it")).join("../..")
-}
+use std::path::Path;
 
 fn ctx_in<'a>(paths: &'a Paths, choices: &'a Choices, ui: &'a Recorder) -> Ctx<'a> {
     Ctx {

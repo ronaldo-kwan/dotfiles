@@ -60,6 +60,44 @@ echo "Login screen"
 # (Its theme, accent and font from setup/gnome-desktop.dconf, and its profile: the Rust
 # test parity_apps.rs.)
 t "its background is in the repo" test -f "$SETUP/wallpaper/login-blurred.jpg"
+
+echo "Checks before pushing, on real pushes (.githooks/pre-push)"
+# A stand-in dotfiles repo with this hook (core.hooksPath as dot install sets it) and checks
+# that pass, and a worktree of it: real pushes from either are checked.
+git init -q "$T/hookrepo" && mkdir -p "$T/hookrepo/.githooks" "$T/hookrepo/scripts"
+cp "$ROOT/.githooks/pre-push" "$T/hookrepo/.githooks/"
+for s in lint test-scripts test-rust; do echo 'exit 0' > "$T/hookrepo/scripts/$s.sh"; done
+git -C "$T/hookrepo" add -A && git -C "$T/hookrepo" -c user.name=t -c user.email=t@t commit -qm one --no-verify
+git -C "$T/hookrepo" config core.hooksPath "$T/hookrepo/.githooks"
+git -C "$T/hookrepo" worktree add -q "$T/hookwt" 2>/dev/null
+git init -q --bare "$T/hookremote.git"
+pushed_from() { git -C "$1" push "$T/hookremote.git" "HEAD:refs/heads/$2" 2>&1; }   # what the hook said
+t "pre-push: checks a push from the dotfiles' own folder" grep -q '✔ scripts/test-scripts.sh' <<< "$(pushed_from "$T/hookrepo" a)"
+t "... and from a worktree of it (git worktree add)" grep -q '✔ scripts/test-scripts.sh' <<< "$(pushed_from "$T/hookwt" b)"
+# cargo rebuilds by file dates, so what the checks see must be dated by when it changed, not
+# by its commit: a change committed long ago (or rebased) is still new to them, and a file
+# that didn't change keeps its date. (Once, every file had its commit's date, and cargo ran a
+# build of the working folder in place of the push.) The stand-in test-scripts.sh writes
+# down each file's date.
+printf 'stat -c "%%n %%.9Y" f g > "%s/dates"\n' "$T" > "$T/hookrepo/scripts/test-scripts.sh"
+echo one > "$T/hookrepo/f"; echo same > "$T/hookrepo/g"
+committed_long_ago() {
+  git -C "$T/hookrepo" add -A
+  GIT_COMMITTER_DATE='2001-01-01T00:00:00' git -C "$T/hookrepo" -c user.name=t -c user.email=t@t \
+    commit -qm "$1" --no-verify --date='2001-01-01T00:00:00'
+}
+committed_long_ago two; pushed_from "$T/hookrepo" c >/dev/null
+first="$(cat "$T/dates" 2>/dev/null)"
+dated_now() { [[ "$1" =~ (^|$'\n')$2\ ([0-9]+)\. ]] && (( BASH_REMATCH[2] > 978307200 )); }   # after 2001
+t "pre-push: a file committed long ago is dated now for the checks" dated_now "$first" f
+echo two > "$T/hookrepo/f"; committed_long_ago three
+pushed_from "$T/hookrepo" c >/dev/null
+second="$(cat "$T/dates" 2>/dev/null)"
+g_date() { sed -n 's/^g //p' <<< "$1"; }
+f_date() { sed -n 's/^f //p' <<< "$1"; }
+later() { [[ "$1" > "$2" ]]; }   # (seconds.nanoseconds, the same length both)
+t "... a changed one is dated again" later "$(f_date "$second")" "$(f_date "$first")"
+t "... and one that didn't change keeps its date" same "$(g_date "$second")" "$(g_date "$first")"
 group_end; } > "$GROUPS_OUT/1" 2>&1 &
 
 { group_start 2
@@ -158,18 +196,6 @@ t "pre-push: and not for anything else" not rust_tests dot scripts/test-vm.sh se
 t "pre-push: in another repo (the Obsidian vault) it does nothing" bash -c '
   git init -q "$1/vault" && cd "$1/vault" && echo "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000" \
     | bash "$2/.githooks/pre-push" origin url >/dev/null' _ "$T" "$ROOT"
-# A stand-in dotfiles repo with this hook (core.hooksPath as dot install sets it) and checks
-# that pass, and a worktree of it: real pushes from either are checked.
-git init -q "$T/hookrepo" && mkdir -p "$T/hookrepo/.githooks" "$T/hookrepo/scripts"
-cp "$ROOT/.githooks/pre-push" "$T/hookrepo/.githooks/"
-for s in lint test-scripts test-rust; do echo 'exit 0' > "$T/hookrepo/scripts/$s.sh"; done
-git -C "$T/hookrepo" add -A && git -C "$T/hookrepo" -c user.name=t -c user.email=t@t commit -qm one --no-verify
-git -C "$T/hookrepo" config core.hooksPath "$T/hookrepo/.githooks"
-git -C "$T/hookrepo" worktree add -q "$T/hookwt" 2>/dev/null
-git init -q --bare "$T/hookremote.git"
-pushed_from() { git -C "$1" push "$T/hookremote.git" "HEAD:refs/heads/$2" 2>&1; }   # what the hook said
-t "pre-push: checks a push from the dotfiles' own folder" grep -q '✔ scripts/test-scripts.sh' <<< "$(pushed_from "$T/hookrepo" a)"
-t "... and from a worktree of it (git worktree add)" grep -q '✔ scripts/test-scripts.sh' <<< "$(pushed_from "$T/hookwt" b)"
 
 echo "Brave Origin's settings (system/etc/brave)"
 # (The recommended policy is made from your saved search engine: tested further down.)

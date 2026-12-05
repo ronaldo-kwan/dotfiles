@@ -336,26 +336,24 @@ fn write_private(path: &Path, data: &Value) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(fail)
 }
 
-/// Every string (and key) with `from` replaced by `to`.
-fn replace_all(v: &Value, from: &str, to: &str) -> Value {
+/// Every string (and key) changed by `f`.
+fn replace_all(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
     match v {
-        Value::String(s) => Value::String(s.replace(from, to)),
-        Value::Array(a) => Value::Array(a.iter().map(|x| replace_all(x, from, to)).collect()),
-        Value::Object(o) => Value::Object(
-            o.iter()
-                .map(|(k, x)| (k.replace(from, to), replace_all(x, from, to)))
-                .collect(),
-        ),
+        Value::String(s) => Value::String(f(s)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| replace_all(x, f)).collect()),
+        Value::Object(o) => {
+            Value::Object(o.iter().map(|(k, x)| (f(k), replace_all(x, f))).collect())
+        }
         _ => v.clone(),
     }
 }
 
 fn home_out(v: &Value, home: &Path) -> Value {
-    replace_all(v, &home.to_string_lossy(), "@HOME@")
+    replace_all(v, &|s| crate::step::unfill_home(s, home))
 }
 
 fn home_in(v: &Value, home: &Path) -> Value {
-    replace_all(v, "@HOME@", &home.to_string_lossy())
+    replace_all(v, &|s| crate::step::fill_home(s, home))
 }
 
 /// The engine picked in Brave's settings, or None if it's Brave's default or a policy's

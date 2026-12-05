@@ -1279,17 +1279,54 @@ fn fetch(url: &str, to: &Path) -> Result<(), String> {
 /// Is this apt package installed? A pattern with * ("nvidia-driver-*") means any package it
 /// matches; name:arch (libnvidia-gl-595:i386) works too.
 pub fn installed(pattern: &str) -> bool {
-    let out = Command::new("dpkg-query")
-        .args(["-W", "-f=${Status}\t${Package}\t${Architecture}\n"])
-        .stderr(Stdio::null())
-        .output();
-    let Ok(out) = out else { return false };
-    String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+    installed_in(&packages(), pattern)
+}
+
+/// [`installed`], in dpkg-query's list ("<status>\t<package>\t<architecture>" lines).
+pub fn installed_in(list: &str, pattern: &str) -> bool {
+    list.lines().any(|l| {
         let f: Vec<&str> = l.split('\t').collect();
         f.len() == 3
             && f[0].contains("install ok installed")
             && (glob(pattern, f[1]) || glob(pattern, &format!("{}:{}", f[1], f[2])))
     })
+}
+
+/// dpkg-query's list of packages, read again only when dpkg's database has changed since
+/// (its status file and its journal of unfinished changes: dpkg replaces the one and writes
+/// to the other with every change). dot check asks about dozens of packages, and each
+/// dpkg-query takes as long as reading them all.
+fn packages() -> std::sync::Arc<String> {
+    use std::sync::{Arc, Mutex};
+    type Stamp = Vec<Option<(std::time::SystemTime, u64)>>;
+    static LAST: Mutex<Option<(Stamp, Arc<String>)>> = Mutex::new(None);
+    let stamp: Stamp = ["/var/lib/dpkg/status", "/var/lib/dpkg/updates"]
+        .iter()
+        .map(|f| {
+            let m = std::fs::metadata(f).ok()?;
+            Some((m.modified().ok()?, m.len()))
+        })
+        .collect();
+    // Held while dpkg-query runs, so threads asking at once wait for one answer.
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((s, list)) = last.as_ref()
+        && *s == stamp
+        && stamp[0].is_some()
+    {
+        return Arc::clone(list);
+    }
+    let list = Arc::new(
+        Command::new("dpkg-query")
+            .args(["-W", "-f=${Status}\t${Package}\t${Architecture}\n"])
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default(),
+    );
+    *last = Some((stamp, Arc::clone(&list)));
+    list
 }
 
 /// Does `name` match `pattern`, where * stands for anything?
@@ -1309,10 +1346,14 @@ pub fn glob(pattern: &str, name: &str) -> bool {
 }
 
 /// Does this computer have an NVIDIA graphics card?
+/// (The cards don't change while dot runs: lspci is asked once.)
 pub fn has_nvidia() -> bool {
-    Command::new("lspci")
-        .output()
-        .is_ok_and(|o| has_nvidia_in(&String::from_utf8_lossy(&o.stdout)))
+    static NVIDIA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NVIDIA.get_or_init(|| {
+        Command::new("lspci")
+            .output()
+            .is_ok_and(|o| has_nvidia_in(&String::from_utf8_lossy(&o.stdout)))
+    })
 }
 
 pub fn has_nvidia_in(lspci: &str) -> bool {
@@ -1331,18 +1372,7 @@ fn nvidia_major() -> Option<String> {
         .stderr(Stdio::null())
         .output()
         .ok()
-        .and_then(|o| {
-            let v = String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .next()?
-                .split('.')
-                .next()?
-                .trim()
-                .to_owned();
-            // When the driver isn't running, nvidia-smi prints its error as output: only a
-            // number counts.
-            (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit())).then_some(v)
-        });
+        .and_then(|o| driver_major(&String::from_utf8_lossy(&o.stdout)));
     running.or_else(|| {
         let out = Command::new("dpkg-query")
             .args(["-W", "-f=${Package} ${Status}\n", "nvidia-driver-*"])
@@ -1363,6 +1393,14 @@ fn nvidia_major() -> Option<String> {
                 (!digits.is_empty()).then_some(digits)
             })
     })
+}
+
+/// The driver's major version from `nvidia-smi --query-gpu=driver_version` ("595" from
+/// "595.58.03"). When the driver isn't running, nvidia-smi prints its error as output: only
+/// a number counts.
+fn driver_major(smi: &str) -> Option<String> {
+    let v = smi.lines().next()?.split('.').next()?.trim().to_owned();
+    (!v.is_empty() && v.chars().all(|c| c.is_ascii_digit())).then_some(v)
 }
 
 fn user_name() -> String {
@@ -1428,6 +1466,77 @@ impl Apps<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod firewall {
+        use super::*;
+        use crate::ui::Recorder;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(48))]
+            /// Bug (d228531): reading qBittorrent's port from its settings failed the whole
+            /// firewall step when qBittorrent had none yet. With any settings, or none, the
+            /// firewall is set up; its port is opened only when the settings name one.
+            #[test]
+            fn the_firewall_is_set_up_with_any_qbittorrent_settings(
+                conf in proptest::option::of(prop_oneof![
+                    "[ -~\n]{0,40}",
+                    prop_oneof![Just(0u32), 1u32..65536, 65536u32..70000]
+                        .prop_map(|p| format!("[BitTorrent]\nSession\\Port={p}\n")),
+                ]),
+            ) {
+                let t = tempfile::tempdir().unwrap();
+                let paths = crate::paths::Paths {
+                    home: t.path().into(),
+                    dotfiles: t.path().join("d"),
+                    vault: t.path().join("v"),
+                };
+                if let Some(c) = &conf {
+                    let f = t.path().join(".config/qBittorrent/qBittorrent.conf");
+                    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                    std::fs::write(f, c).unwrap();
+                }
+                let (choices, ui) = (crate::choices::Choices::default(), Recorder::default());
+                let ctx = Ctx { paths: &paths, choices: &choices, ui: &ui, dry_run: true };
+                let root = Root::new(true);
+                let a = Apps::new(&ctx, &root, t.path().into());
+                prop_assert_eq!(a.setup_firewall(), Ok(()));
+                let port = conf.as_deref().unwrap_or_default().lines()
+                    .find_map(|l| l.strip_prefix("Session\\Port="))
+                    .and_then(|p| p.trim().parse::<u16>().ok())
+                    .filter(|p| *p > 0);
+                let said = format!("{:?}", ui.events());
+                prop_assert!(said.contains("ufw --force enable"), "{}", said);
+                prop_assert_eq!(said.contains("left open for qBittorrent"), port.is_some(), "{}", said);
+            }
+        }
+    }
+
+    mod nvidia {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Bug (af5331b): when the driver wasn't running, nvidia-smi's error message
+            /// ("NVIDIA-SMI has failed because…") was taken for its version. Only a number
+            /// is a version: whatever else nvidia-smi says gives none.
+            #[test]
+            fn only_a_number_is_a_driver_version(
+                major in "[0-9]{1,4}", rest in "(\\.[0-9]{1,3}){0,2}", more in "(\n.*){0,2}",
+                text in "[ -~]{0,60}",
+            ) {
+                let real = format!("{major}{rest}{more}");
+                prop_assert_eq!(driver_major(&real), Some(major));
+                let first = text.split('.').next().unwrap_or_default().trim();
+                let numeric = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+                prop_assert_eq!(driver_major(&text).is_some(), numeric);
+                if !numeric {
+                    prop_assert_eq!(driver_major(&format!("{text}\n595.1")), None);
+                }
+            }
+        }
+    }
     use crate::choices::Choices;
     use crate::paths::Paths;
     use crate::ui::Recorder;

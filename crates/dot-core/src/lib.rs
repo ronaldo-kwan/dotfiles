@@ -1,6 +1,5 @@
 //! The dot app's logic, without GTK, so the terminal commands, the window and the tests all
-//! share it. It grows as each command moves here from bin/*.sh in its own phase
-//! (docs/maintenance.md, "The Rust app"); until then the commands run the bash scripts.
+//! share it.
 
 pub mod added;
 pub mod apps;
@@ -30,3 +29,14 @@ pub mod upgrade;
 
 /// The app's version, from the workspace's Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The property tests' settings: this many generated cases, and no record of failed cases
+/// written into the repo (a failure prints its smallest input instead).
+#[cfg(test)]
+pub(crate) fn cases(n: u32) -> proptest::prelude::ProptestConfig {
+    proptest::prelude::ProptestConfig {
+        cases: n,
+        failure_persistence: None,
+        ..Default::default()
+    }
+}

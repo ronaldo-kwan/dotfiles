@@ -11,23 +11,11 @@
 
 use crate::brave;
 use crate::choices::Choices;
+use crate::claude;
 use crate::paths::Paths;
-use crate::step::have;
+use crate::step::{have, output, unfill_home};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-/// A program's output, if it ran and worked.
-fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
 
 /// A program's output whether or not it worked (as `$(…)` and `>` in a script take it).
 fn output_anyway(program: &str, args: &[&str]) -> String {
@@ -38,6 +26,75 @@ fn output_anyway(program: &str, args: &[&str]) -> String {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
+}
+
+/// All of dconf's settings, from one `dconf dump /`, read as `dconf dump <folder>` and
+/// `dconf read <key>` would (the same text, for every folder and key: checked against them on
+/// a real desktop). One dconf in place of two dozen. None if dconf couldn't be read.
+pub struct Dconf {
+    /// Each section: its full name without the brackets ("org/gnome/shell"), and its lines.
+    sections: Vec<(String, Vec<String>)>,
+}
+
+impl Dconf {
+    pub fn load() -> Option<Dconf> {
+        output("dconf", &["dump", "/"]).map(|t| Dconf::parse(&t))
+    }
+
+    pub fn parse(dump: &str) -> Dconf {
+        let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+        for l in dump.lines() {
+            if l.len() >= 2 && l.starts_with('[') && l.ends_with(']') {
+                sections.push((l[1..l.len() - 1].to_owned(), Vec::new()));
+            } else if let Some((_, lines)) = sections.last_mut()
+                && !l.is_empty()
+            {
+                lines.push(l.to_owned());
+            }
+        }
+        Dconf { sections }
+    }
+
+    /// As `dconf dump <folder>` prints it: the folder's own keys under [/], each folder in
+    /// it under its name from there.
+    pub fn dump(&self, folder: &str) -> String {
+        let rel = folder.trim_matches('/');
+        let mut out = Vec::new();
+        for (name, lines) in &self.sections {
+            let shown = if name == rel {
+                "/"
+            } else if let Some(sub) = name.strip_prefix(rel).and_then(|n| n.strip_prefix('/'))
+                && !rel.is_empty()
+            {
+                sub
+            } else if rel.is_empty() {
+                name
+            } else {
+                continue;
+            };
+            let mut block = format!("[{shown}]\n");
+            for l in lines {
+                block += l;
+                block += "\n";
+            }
+            out.push(block);
+        }
+        out.join("\n")
+    }
+
+    /// As `dconf read <key>` prints it: the value and a new line, or nothing if it isn't set.
+    pub fn read(&self, key: &str) -> String {
+        let Some((folder, name)) = key.trim_start_matches('/').rsplit_once('/') else {
+            return String::new();
+        };
+        self.sections
+            .iter()
+            .filter(|(s, _)| s == folder)
+            .flat_map(|(_, lines)| lines)
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            .map(|v| format!("{v}\n"))
+            .unwrap_or_default()
+    }
 }
 
 /// Writes `text` to `file` by a new file first, so one left half-written can't replace it.
@@ -54,39 +111,50 @@ pub fn write(paths: &Paths, dir: &Path) -> Result<(), String> {
         return Err(format!("{} not found", dir.display()));
     }
     let choices = Choices::load(&paths.choices_file());
-    let mut failed = Ok(());
+    std::thread::scope(|scope| {
+        // VS Code takes longest to answer (it starts Electron): asked first, alongside the
+        // rest.
+        let code = (have("code") && choices.chosen("app:code"))
+            .then(|| scope.spawn(crate::step::vscode_extensions));
+        let failed = write_the_rest(paths, &choices, dir);
+        if let Some(Ok(Some(list))) = code.map(|c| c.join()) {
+            let _ = std::fs::write(dir.join("vscode-extensions.txt"), list);
+        }
+        failed
+    })
+}
 
-    if have("code")
-        && choices.chosen("app:code")
-        && let Some(list) = output("code", &["--list-extensions"])
-    {
-        let _ = std::fs::write(dir.join("vscode-extensions.txt"), list);
-    }
+/// [`write`], all but VS Code's extensions.
+fn write_the_rest(paths: &Paths, choices: &Choices, dir: &Path) -> Result<(), String> {
+    let mut failed = Ok(());
     if have("flatpak") {
-        flatpaks(&choices, dir);
+        flatpaks(choices, dir);
     }
     if have("dconf") && choices.chosen("desktop") {
-        let _ = std::fs::write(dir.join("gnome-desktop.dconf"), gnome_desktop());
+        let d = Dconf::load();
+        // (As a script's `$(dconf …)` takes it: nothing, when dconf couldn't be read.)
+        let dump = |folder: &str| d.as_ref().map(|d| d.dump(folder)).unwrap_or_default();
+        let read = |key: &str| d.as_ref().map(|d| d.read(key)).unwrap_or_default();
+        let shell = |key: &str| output_anyway("gsettings", &["get", "org.gnome.shell", key]);
+        let _ = std::fs::write(
+            dir.join("gnome-desktop.dconf"),
+            gnome_desktop(dump, read, shell),
+        );
         let _ = std::fs::write(
             dir.join("gnome-shortcuts.dconf"),
-            output_anyway(
-                "dconf",
-                &["dump", "/org/gnome/settings-daemon/plugins/media-keys/"],
-            ),
+            dump("/org/gnome/settings-daemon/plugins/media-keys/"),
         );
         let _ = std::fs::write(
             dir.join("gnome-extension-settings.dconf"),
-            extension_settings(&output_anyway(
-                "dconf",
-                &["dump", "/org/gnome/shell/extensions/"],
-            )),
+            extension_settings(&dump("/org/gnome/shell/extensions/")),
         );
         // Shortcuts, power, sound, Files, file dialogs, search order, backups, app settings.
-        match desktop_settings(&paths.home) {
-            Ok(text) => {
+        match &d {
+            Some(d) => {
+                let text = desktop_settings(d, &paths.home);
                 let _ = replace(&dir.join("desktop-settings.dconf"), text.as_bytes());
             }
-            Err(_) => {
+            None => {
                 failed = Err(
                     "couldn't read the desktop settings; setup/desktop-settings.dconf left as it was"
                         .into(),
@@ -95,7 +163,7 @@ pub fn write(paths: &Paths, dir: &Path) -> Result<(), String> {
         }
     }
     // Apps that start at login, default apps, qBittorrent, Obsidian settings
-    app_settings(paths, &choices, dir);
+    app_settings(paths, choices, dir);
     if have("gsettings") && choices.chosen("desktop") {
         let _ = std::fs::write(
             dir.join("dock-favorites.txt"),
@@ -139,24 +207,28 @@ fn flatpaks(choices: &Choices, dir: &Path) {
 
 /// gnome-desktop.dconf: theme, icons, fonts, accent, dark mode, window buttons, workspaces,
 /// and which GNOME extensions are on or off (Ubuntu's built-in ones too).
-fn gnome_desktop() -> String {
+/// `shell`: `gsettings get org.gnome.shell <key>`.
+fn gnome_desktop(
+    dump: impl Fn(&str) -> String,
+    read: impl Fn(&str) -> String,
+    shell: impl Fn(&str) -> String,
+) -> String {
+    // The folder's name from /org/gnome/, where it's loaded: [/] is the folder itself, and
+    // a folder inside it is named from there too (once, [sub] was loaded as /org/gnome/sub).
     let section = |path: &str, name: &str| {
-        output_anyway("dconf", &["dump", path])
+        dump(path)
             .lines()
-            .map(|l| {
-                if l == "[/]" {
-                    format!("[{name}]\n")
-                } else {
-                    format!("{l}\n")
-                }
-            })
+            .map(
+                |l| match l.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                    Some("/") => format!("[{name}]\n"),
+                    Some(sub) => format!("[{name}/{sub}]\n"),
+                    None => format!("{l}\n"),
+                },
+            )
             .collect::<String>()
     };
-    let value = |program: &str, args: &[&str]| {
-        output_anyway(program, args)
-            .trim_end_matches('\n')
-            .to_owned()
-    };
+    let shell = |key: &str| shell(key).trim_end_matches('\n').to_owned();
+    let read = |key: &str| read(key).trim_end_matches('\n').to_owned();
     let mut s = String::new();
     s += "# Desktop look: theme, icons, fonts, accent, dark mode, window buttons, workspaces,\n";
     s += "# and which GNOME extensions are switched on or off (including Ubuntu's built-in ones)\n";
@@ -168,21 +240,15 @@ fn gnome_desktop() -> String {
         "desktop/wm/preferences",
     );
     s += "\n";
-    s += &format!(
-        "[mutter]\ndynamic-workspaces={}\n",
-        value("dconf", &["read", "/org/gnome/mutter/dynamic-workspaces"])
-    );
-    s += "\n";
+    // Only when it's set: `key=` with no value is a file dconf load refuses, all of it.
+    let workspaces = read("/org/gnome/mutter/dynamic-workspaces");
+    if !workspaces.is_empty() {
+        s += &format!("[mutter]\ndynamic-workspaces={workspaces}\n\n");
+    }
     s += &format!(
         "[shell]\nenabled-extensions={}\ndisabled-extensions={}\n",
-        value(
-            "gsettings",
-            &["get", "org.gnome.shell", "enabled-extensions"]
-        ),
-        value(
-            "gsettings",
-            &["get", "org.gnome.shell", "disabled-extensions"]
-        )
+        shell("enabled-extensions"),
+        shell("disabled-extensions")
     );
     s
 }
@@ -198,84 +264,77 @@ fn extension_settings(dump: &str) -> String {
         "cli-toggle",
         "indicator-position-max",
     ];
-    let lines: Vec<&str> = dump
-        .lines()
-        .filter(|l| !RECORDS.iter().any(|r| l.starts_with(&format!("{r}="))))
-        .collect();
-    let header =
-        |l: &str| l.starts_with('[') && l.ends_with(']') && !l[1..l.len() - 1].contains(']');
-    let mut out = String::new();
-    let mut i = 0;
-    while i < lines.len() {
-        // A section header and the line after it go together: both dropped when that line
-        // is blank (an emptied section), else both kept, as they are.
-        if header(lines[i]) && i + 1 < lines.len() {
-            if !lines[i + 1].is_empty() {
-                out += lines[i];
-                out += "\n";
-                out += lines[i + 1];
-                out += "\n";
+    let record = |l: &str| RECORDS.iter().any(|r| l.starts_with(&format!("{r}=")));
+    sections(dump, str::to_owned, |l| !record(l)).join("\n")
+}
+
+/// A dconf dump's sections, each "[name]\n" (renamed by `name`) and its lines that `keep`
+/// keeps, leaving out a section with none left: its name alone would be gone after dot
+/// install loads it (once, an emptied last section kept its name, as sed did).
+fn sections(dump: &str, name: impl Fn(&str) -> String, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut keys = 0;
+    for l in dump.lines() {
+        if l.len() >= 2 && l.starts_with('[') && l.ends_with(']') {
+            if keys == 0 {
+                out.pop(); // the one before, if it was left empty
             }
-            i += 2;
-        } else {
-            out += lines[i];
-            out += "\n";
-            i += 1;
+            keys = 0;
+            out.push(format!("[{}]\n", name(&l[1..l.len() - 1])));
+        } else if !l.is_empty()
+            && keep(l)
+            && let Some(section) = out.last_mut()
+        {
+            keys += 1;
+            *section += l;
+            *section += "\n";
         }
+    }
+    if keys == 0 {
+        out.pop();
     }
     out
 }
 
-/// One dconf folder with full section names, leaving out keys matching `skip`, then a
-/// blank line.
-fn dump(path: &str, skip: Option<&str>) -> Result<String, ()> {
-    let text = output("dconf", &["dump", path]).ok_or(())?;
+/// One dconf folder with full section names, leaving out keys matching `skip` (and a
+/// section left with none), then a blank line.
+fn dump(d: &Dconf, path: &str, skip: Option<&str>) -> String {
     let skip = skip.map(|s| regex::Regex::new(&format!("^({s})=")).expect("a regex"));
     let rel = path.trim_start_matches('/').trim_end_matches('/');
-    let mut out = String::new();
-    for l in text.lines() {
-        if skip.as_ref().is_some_and(|r| r.is_match(l)) {
-            continue;
-        }
-        if l.len() >= 2 && l.starts_with('[') && l.ends_with(']') {
-            let s = &l[1..l.len() - 1];
-            if s == "/" {
-                out += &format!("[{rel}]\n");
-            } else {
-                out += &format!("[{rel}/{s}]\n");
-            }
+    let name = |s: &str| {
+        if s == "/" {
+            rel.to_owned()
         } else {
-            out += l;
-            out += "\n";
+            format!("{rel}/{s}")
         }
-    }
-    out += "\n";
-    Ok(out)
+    };
+    let keep = |l: &str| !skip.as_ref().is_some_and(|r| r.is_match(l));
+    sections(&d.dump(path), name, keep).join("\n") + "\n"
 }
 
 /// Only these keys of one dconf folder (skipping ones that aren't set).
-fn keys(path: &str, names: &[&str]) -> Result<String, ()> {
+fn keys(d: &Dconf, path: &str, names: &[&str]) -> String {
     let rel = path.trim_start_matches('/').trim_end_matches('/');
     let mut out = String::new();
     for k in names {
-        let v = output("dconf", &["read", &format!("{path}{k}")]).ok_or(())?;
+        let v = d.read(&format!("{path}{k}"));
         let v = v.trim_end_matches('\n');
         if !v.is_empty() {
             out += &format!("{k}={v}\n");
         }
     }
-    Ok(if out.is_empty() {
+    if out.is_empty() {
         String::new()
     } else {
         format!("[{rel}]\n{out}\n")
-    })
+    }
 }
 
 /// desktop-settings.dconf: what isn't in gnome-desktop.dconf: window and screenshot
 /// shortcuts, power, sound, Files, file dialogs, search order, backups, and a few app
 /// settings. What GNOME remembers by itself (window sizes, last folders, timestamps) is left
-/// out, since it shouldn't be copied to another computer. Err if dconf couldn't be read.
-fn desktop_settings(home: &Path) -> Result<String, ()> {
+/// out, since it shouldn't be copied to another computer.
+fn desktop_settings(d: &Dconf, home: &Path) -> String {
     const DIALOG: &str = "window-size|window-position|sidebar-width|last-folder-uri";
     let mut s = String::new();
     s += "# More desktop settings: window and screenshot shortcuts, power, sound, Files,\n";
@@ -284,67 +343,69 @@ fn desktop_settings(home: &Path) -> Result<String, ()> {
     // Window shortcuts (Super+W closes, Super+1-4 switches workspace, ...). maximize and
     // unmaximize are the Tiling Assistant extension's, so they're left out.
     s += &dump(
+        d,
         "/org/gnome/desktop/wm/keybindings/",
         Some("maximize|unmaximize"),
-    )?;
+    );
     // Shell shortcuts (screenshot, notification list, freeing Super+1-4)
-    s += &dump("/org/gnome/shell/keybindings/", None)?;
+    s += &dump(d, "/org/gnome/shell/keybindings/", None);
     s += &keys(
+        d,
         "/org/gnome/shell/",
         &["last-selected-power-profile", "remember-mount-password"],
-    )?;
+    );
     // Power (for example: never sleep when plugged in) and sound theme
-    s += &dump("/org/gnome/settings-daemon/plugins/power/", None)?;
-    s += &dump("/org/gnome/desktop/sound/", None)?;
+    s += &dump(d, "/org/gnome/settings-daemon/plugins/power/", None);
+    s += &dump(d, "/org/gnome/desktop/sound/", None);
     // Lock screen: notifications hidden on it (they're all there after unlocking)
     s += &keys(
+        d,
         "/org/gnome/desktop/notifications/",
         &["show-in-lock-screen"],
-    )?;
+    );
     // Files app view (list view and its columns), not its window size
-    s += &dump("/org/gnome/nautilus/preferences/", None)?;
-    s += &dump("/org/gnome/nautilus/list-view/", None)?;
+    s += &dump(d, "/org/gnome/nautilus/preferences/", None);
+    s += &dump(d, "/org/gnome/nautilus/list-view/", None);
     // Open/save dialogs (hidden files, columns, sorting), not their window size or position
-    s += &dump("/org/gtk/settings/file-chooser/", Some(DIALOG))?;
-    s += &dump("/org/gtk/gtk4/settings/file-chooser/", Some(DIALOG))?;
+    s += &dump(d, "/org/gtk/settings/file-chooser/", Some(DIALOG));
+    s += &dump(d, "/org/gtk/gtk4/settings/file-chooser/", Some(DIALOG));
     // Search order in Activities
-    s += &dump("/org/gnome/desktop/search-providers/", None)?;
+    s += &dump(d, "/org/gnome/desktop/search-providers/", None);
     // Backups (Déjà Dup): where and how often. Your Google sign-in is never stored here;
     // connect it once in the Backups app. Folders left out of backups are saved as
     // @HOME@/..., so they fit any username.
-    s += &dump(
-        "/org/gnome/deja-dup/",
-        Some("periodic-timestamp|prompt-check|nag-check|window-height|window-width|full-backup-[a-z-]*|last-[a-z-]*"),
-    )?
-    .replace(&format!("{}/", home.display()), "@HOME@/");
+    s += &unfill_home(
+        &dump(
+            d,
+            "/org/gnome/deja-dup/",
+            Some(
+                "periodic-timestamp|prompt-check|nag-check|window-height|window-width|full-backup-[a-z-]*|last-[a-z-]*",
+            ),
+        ),
+        home,
+    );
     // Apps
-    s += &keys("/org/gnome/TextEditor/", &["style-scheme"])?;
-    s += &keys("/org/gnome/Ptyxis/", &["use-system-font", "font-name"])?;
+    s += &keys(d, "/org/gnome/TextEditor/", &["style-scheme"]);
+    s += &keys(d, "/org/gnome/Ptyxis/", &["use-system-font", "font-name"]);
     s += &keys(
+        d,
         "/com/ubuntu/update-notifier/",
         &["show-livepatch-status-icon"],
-    )?;
+    );
     // Ptyxis keeps its colours in a per-install profile, so dot install applies this to
     // whatever profile the new computer has.
-    let uuid = output("dconf", &["read", "/org/gnome/Ptyxis/default-profile-uuid"])
-        .ok_or(())?
+    let uuid = d
+        .read("/org/gnome/Ptyxis/default-profile-uuid")
         .replace('\'', "");
     let uuid = uuid.trim_end_matches('\n');
     if !uuid.is_empty() {
-        let palette = output(
-            "dconf",
-            &[
-                "read",
-                &format!("/org/gnome/Ptyxis/Profiles/{uuid}/palette"),
-            ],
-        )
-        .ok_or(())?;
+        let palette = d.read(&format!("/org/gnome/Ptyxis/Profiles/{uuid}/palette"));
         let palette = palette.trim_end_matches('\n');
         if !palette.is_empty() {
             s += &format!("# ptyxis-palette={palette}\n");
         }
     }
-    Ok(s)
+    s
 }
 
 /// Copies a folder's files into another (as `cp -r`).
@@ -414,7 +475,7 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
     if choices.chosen("desktop")
         && let Ok(text) = std::fs::read_to_string(cfg.join("mimeapps.list"))
     {
-        let _ = std::fs::write(out.join("mimeapps.list"), text.replace(&home_s, "@HOME@"));
+        let _ = std::fs::write(out.join("mimeapps.list"), unfill_home(&text, home));
     }
 
     // 2b. Display settings (scale, resolution, refresh rate): GNOME's monitors.xml. It
@@ -448,6 +509,13 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
                 copy_dir(&themes, &out.join("qBittorrent/themes"));
             }
         }
+    }
+
+    // 3b. Claude Code's settings: the whole of ~/.claude/settings.json (crate::claude)
+    if choices.chosen("claude-md")
+        && let Some(text) = claude::snapshot(&claude::settings_file(home), home)
+    {
+        let _ = replace(&dir.join(claude::SAVED), text.as_bytes());
     }
 
     // 4. Obsidian: settings of the open vault (theme, appearance, which plugins are on),
@@ -546,7 +614,7 @@ fn qbittorrent(conf: &str, home: &str) -> String {
         if drop_key.is_match(key) {
             continue;
         }
-        out.push(line.replace(home, "@HOME@"));
+        out.push(unfill_home(line, Path::new(home)));
     }
     out.join("\n").trim().to_owned() + "\n"
 }
@@ -555,11 +623,292 @@ fn qbittorrent(conf: &str, home: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A model of dconf: folder ("org/gnome/shell", no slashes at the ends) → key → value.
+    type Tree = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+    /// `dconf dump /` of a model.
+    fn dump_all(t: &Tree) -> String {
+        t.iter()
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(f, keys)| {
+                let mut s = format!("[{f}]\n");
+                for (k, v) in keys {
+                    s += &format!("{k}={v}\n");
+                }
+                s
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `dconf load <at> < text` into a model: Err, loading nothing, if a value is empty
+    /// (dconf can't parse it) or a key is outside any section.
+    fn load(t: &mut Tree, at: &str, text: &str) -> Result<(), String> {
+        let base = at.trim_matches('/');
+        let mut section: Option<String> = None;
+        let mut new = Vec::new();
+        for l in text.lines() {
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            if l.starts_with('[') && l.ends_with(']') {
+                let name = l[1..l.len() - 1].trim_matches('/');
+                section = Some(match (base.is_empty(), name.is_empty()) {
+                    (_, true) => base.to_owned(),
+                    (true, false) => name.to_owned(),
+                    (false, false) => format!("{base}/{name}"),
+                });
+            } else {
+                let (k, v) = l.split_once('=').ok_or(format!("not a key: {l}"))?;
+                if v.is_empty() {
+                    return Err(format!("{k}: no value"));
+                }
+                let f = section.clone().ok_or(format!("{k}: outside a section"))?;
+                new.push((f, k.to_owned(), v.to_owned()));
+            }
+        }
+        for (f, k, v) in new {
+            t.entry(f).or_default().insert(k, v);
+        }
+        Ok(())
+    }
+
+    const HOME: &str = "/home/me";
+
+    /// The snapshot files of a model desktop, as `write` makes them.
+    fn snapshot_of(t: &Tree) -> Vec<(&'static str, String)> {
+        let d = Dconf::parse(&dump_all(t));
+        let shell = |key: &str| {
+            t.get("org/gnome/shell")
+                .and_then(|k| k.get(key).cloned())
+                .unwrap_or_else(|| "@as []".into())
+        };
+        vec![
+            (
+                "gnome-desktop.dconf",
+                gnome_desktop(|f| d.dump(f), |k| d.read(k), shell),
+            ),
+            (
+                "gnome-shortcuts.dconf",
+                d.dump("/org/gnome/settings-daemon/plugins/media-keys/"),
+            ),
+            (
+                "gnome-extension-settings.dconf",
+                extension_settings(&d.dump("/org/gnome/shell/extensions/")),
+            ),
+            (
+                "desktop-settings.dconf",
+                desktop_settings(&d, Path::new(HOME)),
+            ),
+        ]
+    }
+
+    /// What dot install does with them on a new computer (nothing set yet): each loaded
+    /// where crate::install::DCONF_FILES says, @HOME@ filled in, and the terminal's colours
+    /// put in a new Ptyxis profile.
+    fn installed(files: &[(&str, String)]) -> Result<Tree, String> {
+        let mut t = Tree::new();
+        for (file, at) in crate::install::DCONF_FILES {
+            let text = &files.iter().find(|(f, _)| f == file).expect("a snapshot").1;
+            load(&mut t, at, &crate::step::fill_home(text, Path::new(HOME)))?;
+        }
+        let desktop = &files
+            .iter()
+            .find(|(f, _)| *f == "desktop-settings.dconf")
+            .unwrap()
+            .1;
+        if let Some(p) = desktop
+            .lines()
+            .find_map(|l| l.strip_prefix("# ptyxis-palette="))
+        {
+            let uuid = "0123456789abcdef0123456789abcdef";
+            t.entry("org/gnome/Ptyxis".into())
+                .or_default()
+                .insert("default-profile-uuid".into(), format!("'{uuid}'"));
+            t.entry(format!("org/gnome/Ptyxis/Profiles/{uuid}"))
+                .or_default()
+                .insert("palette".into(), p.to_owned());
+        }
+        Ok(t)
+    }
+
+    mod round_trip {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// A desktop's settings: folders the snapshots read (and folders inside them, and
+        /// ones they don't read), keys they keep and keys they leave out, and values with
+        /// the home folder in them.
+        fn desktop() -> impl Strategy<Value = Tree> {
+            let folder = prop_oneof![
+                Just("org/gnome/desktop/interface"),
+                Just("org/gnome/desktop/interface/sub"),
+                Just("org/gnome/desktop/wm/preferences"),
+                Just("org/gnome/desktop/wm/keybindings"),
+                Just("org/gnome/mutter"),
+                Just("org/gnome/shell"),
+                Just("org/gnome/shell/keybindings"),
+                Just("org/gnome/shell/extensions/caffeine"),
+                Just("org/gnome/shell/extensions/blur/panel"),
+                Just("org/gnome/settings-daemon/plugins/media-keys"),
+                Just("org/gnome/settings-daemon/plugins/media-keys/custom0"),
+                Just("org/gnome/settings-daemon/plugins/power"),
+                Just("org/gnome/desktop/sound"),
+                Just("org/gnome/desktop/notifications"),
+                Just("org/gnome/nautilus/preferences"),
+                Just("org/gtk/gtk4/settings/file-chooser"),
+                Just("org/gnome/deja-dup"),
+                Just("org/gnome/deja-dup/drive"),
+                Just("org/gnome/Ptyxis"),
+                Just("org/gnome/Ptyxis/Profiles/abc"),
+                Just("org/gnome/TextEditor"),
+                Just("com/ubuntu/update-notifier"),
+                Just("org/gnome/other-app"),
+            ];
+            let key = prop_oneof![
+                Just("k"),
+                Just("color-scheme"),
+                Just("dynamic-workspaces"),
+                Just("enabled-extensions"),
+                Just("maximize"),
+                Just("last-selected-power-profile"),
+                Just("show-in-lock-screen"),
+                Just("window-size"),
+                Just("last-run"),
+                Just("exclude-list"),
+                Just("indicator-position-max"),
+                Just("last-version-installed"),
+                Just("default-profile-uuid"),
+                Just("palette"),
+                Just("font-name"),
+                Just("style-scheme"),
+                Just("show-livepatch-status-icon"),
+            ];
+            let value = prop_oneof![
+                Just("1".to_owned()),
+                Just("true".to_owned()),
+                Just("'abc'".to_owned()),
+                Just("uint32 5".to_owned()),
+                Just("['a', 'b']".to_owned()),
+                Just(format!("['{HOME}/Videos', '$TRASH']")),
+                Just(format!("'{HOME}/x'")),
+            ];
+            proptest::collection::btree_map(
+                folder.prop_map(str::to_owned),
+                proptest::collection::btree_map(key.prop_map(str::to_owned), value, 1..4),
+                0..10,
+            )
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(128))]
+            /// The snapshots are the same each time for the same desktop, and a new
+            /// computer that dot install sets up from them gives the same snapshots back:
+            /// nothing saved is lost or moved on the way, and dot check there finds them
+            /// up to date.
+            #[test]
+            fn snapshots_round_trip_through_dot_install(t in desktop()) {
+                let first = snapshot_of(&t);
+                prop_assert_eq!(&first, &snapshot_of(&t));
+                let there = installed(&first).map_err(TestCaseError::fail)?;
+                prop_assert_eq!(snapshot_of(&there), first);
+            }
+
+            /// One `dconf dump /` answers every `dconf read` the snapshots made.
+            #[test]
+            fn one_dump_reads_every_key(t in desktop(), folder in "[a-z/]{0,12}", key in "[a-z]{1,3}") {
+                let d = Dconf::parse(&dump_all(&t));
+                for (f, keys) in &t {
+                    for (k, v) in keys {
+                        prop_assert_eq!(d.read(&format!("/{f}/{k}")), format!("{v}\n"));
+                    }
+                }
+                let unset = t.get(folder.trim_matches('/')).is_none_or(|k| !k.contains_key(&key));
+                if unset {
+                    prop_assert_eq!(d.read(&format!("/{}/{key}", folder.trim_matches('/'))), "");
+                }
+            }
+
+            /// Bug (6b2ea3c): a dconf folder with nothing in it stopped the desktop
+            /// settings there, and what came after it was never saved. Whichever folders
+            /// are empty, every key the snapshot keeps is in it.
+            #[test]
+            fn an_empty_folder_doesnt_stop_the_desktop_settings(t in desktop()) {
+                let d = Dconf::parse(&dump_all(&t));
+                let out = desktop_settings(&d, Path::new(HOME));
+                for (folder, keys) in &t {
+                    if folder == "org/gnome/shell/keybindings" || folder == "org/gnome/desktop/sound" {
+                        for (k, v) in keys {
+                            prop_assert!(out.contains(&format!("[{folder}]\n")), "{}", out);
+                            prop_assert!(out.contains(&format!("{k}={v}\n")), "{}", out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// On a computer with dconf: one `dconf dump /`, sliced, gives what `dconf dump <folder>`
+    /// and `dconf read <key>` give, for the first few folders and keys it has. (Read only;
+    /// with no settings, as in GitHub's checks, there's nothing to compare.)
+    #[test]
+    fn one_dump_answers_as_dconf_itself_does() {
+        let Some(d) = Dconf::load() else { return };
+        for (folder, lines) in d.sections.iter().take(25) {
+            let path = format!("/{folder}/");
+            assert_eq!(
+                output("dconf", &["dump", &path]).unwrap(),
+                d.dump(&path),
+                "{path}"
+            );
+            if let Some((k, _)) = lines.first().and_then(|l| l.split_once('=')) {
+                let key = format!("{path}{k}");
+                assert_eq!(
+                    output("dconf", &["read", &key]).unwrap(),
+                    d.read(&key),
+                    "{key}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn emptied_extension_sections_go() {
         let dump = "[caffeine]\nindicator-position-max=3\n\n[blur]\nsigma=30\n\n[x]\nlast-version-installed=1\n";
-        // (A header on the last line stays, as sed leaves it.)
-        assert_eq!(extension_settings(dump), "[blur]\nsigma=30\n\n[x]\n");
+        // (A last section left empty goes too: once, its name stayed, as sed left it.)
+        assert_eq!(extension_settings(dump), "[blur]\nsigma=30\n");
+    }
+
+    mod qbittorrent_secrets {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(96))]
+            /// This repo is public: whatever qBittorrent keeps, no key that looks like a
+            /// password, cookie, token, secret or sign-in reaches setup/, in any section or
+            /// letter case, and the home folder is saved as @HOME@.
+            #[test]
+            fn no_secret_is_saved(
+                lines in proptest::collection::vec(prop_oneof![
+                    "\\[[A-Za-z]{1,8}\\]",
+                    ("[A-Za-z\\\\]{0,6}", prop_oneof![Just("Password"), Just("pass"), Just("COOKIE"), Just("ApiToken"), Just("secret"), Just("Auth"), Just("Port"), Just("Locale")], "[A-Za-z]{0,4}", "[ -~]{0,10}")
+                        .prop_map(|(a, k, b, v)| format!("{a}{k}{b}={v}")),
+                    Just("Session\\DefaultSavePath=/home/me/Downloads".to_owned()),
+                    Just(String::new()),
+                ], 0..12),
+            ) {
+                let out = qbittorrent(&lines.join("\n"), "/home/me");
+                static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?i)pass|cookie|token|secret|auth").unwrap()
+                });
+                for l in out.lines() {
+                    let key = l.split('=').next().unwrap_or_default();
+                    prop_assert!(l.starts_with('[') || !PRIVATE.is_match(key), "{}", out);
+                    prop_assert!(!l.contains("/home/me/"), "{}", out);
+                }
+            }
+        }
     }
 
     #[test]

@@ -108,10 +108,6 @@ impl Root {
         }
     }
 
-    pub fn is_dry_run(&self) -> bool {
-        self.how == How::DryRun
-    }
-
     /// Does an op as root, its output going to `ui` as it comes. True if it worked; if it
     /// didn't, a warning says why.
     pub fn run(&self, ui: &dyn Ui, op: Op) -> bool {

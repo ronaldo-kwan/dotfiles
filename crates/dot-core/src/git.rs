@@ -110,6 +110,7 @@ fn area(path: &str) -> String {
         "setup/apt-packages.txt" => "app list",
         "setup/dock-favorites.txt" => "dock",
         "setup/apps/brave-settings.json" => "Brave settings",
+        "setup/apps/claude-settings.json" => "Claude Code settings",
         p if p.starts_with("setup/apps/") => "app settings",
         p if p.starts_with("setup/") => "desktop settings",
         p if p.starts_with("docs/") || p == "README.md" => "docs",
@@ -212,6 +213,10 @@ mod tests {
         assert_eq!(
             msg(&["setup/apps/brave-settings.json"]),
             "Update Brave settings"
+        );
+        assert_eq!(
+            msg(&["setup/apps/claude-settings.json"]),
+            "Update Claude Code settings"
         );
         assert_eq!(msg(&[]), "Update settings");
         assert_eq!(

@@ -4,14 +4,12 @@
 //!   dot <command>       runs one (dot help lists them)
 //!   dot help <command>  what one does, with examples (or: dot <command> --help)
 //!   dot --gui           the window (what the app launcher runs)
-//! push, pull, install, apps, upgrade and fresh are Rust (dot-core); the other commands still run the bash scripts (the
-//! bash dot, bin/*.sh) until each moves here (docs/maintenance.md, "The Rust app").
-//! `dot cd` is the dot() function in .bashrc.
+//! Every command is Rust (dot-core); `dot cd` is the dot() function in .bashrc.
 //!
 //! Exit codes: 0 done, 1 something failed, 2 the command line was wrong.
 //!
 //! Its arguments are read by hand, not with clap: the help and the errors are dot's own
-//! (the same as the bash dot's), and a command's arguments go to its script as they are.
+//! (the same as the bash dot's were).
 
 mod term;
 
@@ -42,7 +40,7 @@ fn main() -> ExitCode {
         // Not in the help: for the build (site/commands.json, the .deb's tab completion).
         "commands" => commands_out(rest),
         "helper-ping" => helper_ping(rest),
-        // The snapshots, into setup/ or another folder (for the bash dot push and the tests).
+        // The snapshots, into setup/ or another folder (for the tests).
         "snapshot" => {
             let Some(paths) = paths_or_say(&s) else {
                 return ExitCode::FAILURE;
@@ -69,8 +67,7 @@ fn main() -> ExitCode {
         }
         _ => match commands::find(cmd) {
             Some(c) if rest.iter().any(|a| a == "-h" || a == "--help") => {
-                // Before anything runs: the scripts would take --help as an ordinary
-                // option and start.
+                // Before anything runs: a command would take --help as an unknown option.
                 print!("{}", commands::details(c, &s));
                 ExitCode::SUCCESS
             }
@@ -190,7 +187,6 @@ fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
             };
             ExitCode::from(dot_core::ssh::run(&paths, &term::Terminal::new(false)))
         }
-        // Everything else is still the bash dot's (it starts bin/*.sh).
         "edit" => edit(rest, s),
         "vm" => vm(rest, s),
         name => unknown(name, s),
@@ -462,7 +458,6 @@ fn paths_or_say(s: &Style) -> Option<Paths> {
         .ok()
 }
 
-/// Hands the command to the bash dot in the dotfiles folder, in this process's place.
 /// `dot edit`: the dotfiles in VS Code, or else in $VISUAL or $EDITOR.
 fn edit(rest: &[String], s: &Style) -> ExitCode {
     if let Some(a) = rest.first() {

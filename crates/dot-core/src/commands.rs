@@ -1,6 +1,5 @@
 //! dot's commands: one table for the help, the window, tab completion and the website
-//! (site/commands.json, from `dot commands --json`). The bash dot has the same table
-//! (COMMANDS and details() in /dot) until it goes; tests/parity_help.rs keeps them the same.
+//! (site/commands.json, from `dot commands --json`).
 
 use crate::style::Style;
 use serde::Serialize;

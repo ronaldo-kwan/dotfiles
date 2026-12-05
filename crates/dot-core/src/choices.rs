@@ -122,6 +122,97 @@ pub fn list_of(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn word() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("terminal"),
+                Just("desktop"),
+                Just("notes"),
+                Just("safety"),
+                Just("claude-md"),
+                Just("app:code"),
+                Just("app:steam"),
+                Just("pkg:vlc"),
+                Just("flatpak:org.gnome.Boxes"),
+            ]
+            .prop_map(str::to_owned)
+        }
+        fn words() -> impl Strategy<Value = Vec<String>> {
+            proptest::collection::vec(word(), 0..5)
+        }
+        fn chosen_set(c: &Choices) -> Vec<String> {
+            let all: Vec<String> = [
+                "terminal",
+                "desktop",
+                "notes",
+                "safety",
+                "claude-md",
+                "app:code",
+                "app:steam",
+                "pkg:vlc",
+                "flatpak:org.gnome.Boxes",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            all.into_iter().filter(|w| c.chosen(w)).collect()
+        }
+        fn subset(a: &[String], b: &[String]) -> bool {
+            a.iter().all(|x| b.contains(x))
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Bug (6b2ea3c): with no picks, bootstrap.sh kept the choices saved before.
+            /// No picks means everything (but what's skipped), from the environment and from
+            /// the file alike.
+            #[test]
+            fn no_picks_means_everything(skip in words(), w in word()) {
+                let c = Choices::from("", &skip.join(" "), None);
+                prop_assert_eq!(c.chosen(&w), !skip.contains(&w));
+                let file = Choices::from("", "", Some(skip.iter().map(|s| format!("-{s}\n")).collect()));
+                prop_assert_eq!(file.chosen(&w), !skip.contains(&w));
+                prop_assert!(Choices::from("", "", Some(String::new())).chosen(&w));
+            }
+
+            /// Choosing more never chooses less, skipping more never chooses more, and the
+            /// config folders follow: monotone in the picks once there is one (nothing
+            /// picked is everything, so the empty set is the exception), antitone in the
+            /// skips.
+            #[test]
+            fn more_picks_choose_more_and_more_skips_fewer(
+                a in words(), extra in words(), skip in words(), more_skip in words(),
+            ) {
+                prop_assume!(!a.is_empty());
+                let b: Vec<String> = a.iter().chain(&extra).cloned().collect();
+                let s2: Vec<String> = skip.iter().chain(&more_skip).cloned().collect();
+                let c = |only: &[String], skip: &[String]| Choices::from(&only.join(" "), &skip.join(" "), None);
+                prop_assert!(subset(&chosen_set(&c(&a, &skip)), &chosen_set(&c(&b, &skip))));
+                prop_assert!(subset(&chosen_set(&c(&b, &s2)), &chosen_set(&c(&b, &skip))));
+                let packages = |x: &Choices| x.packages().iter().map(|p| p.to_string()).collect::<Vec<_>>();
+                prop_assert!(subset(&packages(&c(&a, &skip)), &packages(&c(&b, &skip))));
+                // The one exception, by design: no picks at all is more than any pick.
+                prop_assert!(subset(&chosen_set(&c(&a, &skip)), &chosen_set(&c(&[], &skip))));
+            }
+
+            /// bootstrap.sh's file says the same as the environment it was written from.
+            #[test]
+            fn the_file_says_what_the_environment_said(only in words(), skip in words()) {
+                let env = Choices::from(&only.join(" "), &skip.join(" "), None);
+                let mut text = String::from("# made by bootstrap.sh\n");
+                if !only.is_empty() {
+                    text += &format!("{}\n", only.join(" "));
+                }
+                for s in &skip {
+                    text += &format!("-{s}\n");
+                }
+                prop_assert_eq!(Choices::from("", "", Some(text)), env);
+            }
+        }
+    }
+
     fn c(only: &str, skip: &str) -> Choices {
         Choices::from(only, skip, None)
     }

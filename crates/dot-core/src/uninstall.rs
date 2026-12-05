@@ -22,11 +22,11 @@ use crate::install::{self, DCONF_FILES};
 use crate::links;
 use crate::paths::Paths;
 use crate::root::Root;
-use crate::step::{self, Ctx, cmd, have};
+use crate::step::{self, Ctx, cmd, have, works};
 use crate::ui::{Answer, Event, Outcome, Question, Ui};
 use dot_privileged::{AptAction, Op, UfwRule};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Default)]
@@ -40,25 +40,7 @@ pub struct Options {
 }
 
 fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
-}
-
-fn works(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    crate::step::output(program, args).map(|o| o.trim_end().to_owned())
 }
 
 fn path_cmd(program: &str, args: &[&str], path: &Path) -> Command {

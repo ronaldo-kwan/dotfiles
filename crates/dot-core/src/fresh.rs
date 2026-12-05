@@ -132,9 +132,17 @@ pub fn check_system(ui: &dyn Ui, os_release: &Path) -> Result<(), u8> {
 
 /// Plugged in? A computer without a battery (a desktop) always counts as plugged in.
 fn on_charger() -> bool {
-    let supplies: Vec<_> = std::fs::read_dir("/sys/class/power_supply")
+    on_charger_in(Path::new("/sys/class/power_supply"))
+}
+
+/// [`on_charger`], with the power supplies in `dir`: on charger if there's no battery, or
+/// any supply says it's online (in any order: once, a laptop whose charger wasn't the last
+/// supply listed looked unplugged).
+fn on_charger_in(dir: &Path) -> bool {
+    let mut supplies: Vec<_> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|e| e.path()).collect())
         .unwrap_or_default();
+    supplies.sort();
     let has_battery = supplies.iter().any(|p| {
         p.file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with("BAT"))
@@ -241,8 +249,9 @@ impl Fresh<'_> {
         if apps.is_empty() {
             return Outcome::Done;
         }
+        let there = crate::step::flatpak_apps();
         for a in &apps {
-            if !self.ctx.run_quiet_ok(cmd("flatpak", &["info", a])) {
+            if !there.contains(a) {
                 added::mark(self.ctx, &format!("flatpak:{a}"));
             }
         }
@@ -504,6 +513,38 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod charger {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(64))]
+            /// Bug (ef74820): `cat */online | grep -qx 1` under pipefail failed when grep
+            /// found the 1 before cat had written every line, so a laptop on its charger
+            /// looked unplugged and skipped its firmware updates. On charger means: no
+            /// battery, or any supply online, wherever it's listed.
+            #[test]
+            fn any_supply_online_counts(
+                supplies in proptest::collection::btree_map(
+                    "(BAT[0-2]|AC|ADP[0-2]|ucsi-source-psy-[0-9])",
+                    proptest::option::of("(0|1|2)"),
+                    0..6,
+                ),
+            ) {
+                let t = tempfile::tempdir().unwrap();
+                for (name, online) in &supplies {
+                    std::fs::create_dir_all(t.path().join(name)).unwrap();
+                    if let Some(o) = online {
+                        std::fs::write(t.path().join(name).join("online"), format!("{o}\n")).unwrap();
+                    }
+                }
+                let battery = supplies.keys().any(|n| n.starts_with("BAT"));
+                let online = supplies.values().any(|o| o.as_deref() == Some("1"));
+                prop_assert_eq!(on_charger_in(t.path()), !battery || online);
+            }
+        }
+    }
     use crate::ui::Recorder;
 
     /// restart_now with the restart refused this many times: (restarted, tries, what it said).

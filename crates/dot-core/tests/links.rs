@@ -4,6 +4,9 @@
 //! set up then keep their links as they are. (It was checked against stow itself until
 //! install.sh went.)
 
+mod common;
+
+use common::repo;
 use dot_core::choices::Choices;
 use dot_core::links;
 use dot_core::paths::Paths;
@@ -11,18 +14,7 @@ use dot_core::step::Ctx;
 use dot_core::ui::{Outcome, Recorder};
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-
-/// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
-/// cargo reuses for another copy of the repo, like the checks before a push make, would look
-/// in that copy, maybe gone by then.)
-fn repo() -> PathBuf {
-    std::fs::canonicalize(
-        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it"))
-            .join("../.."),
-    )
-    .unwrap()
-}
+use std::path::Path;
 
 /// A home folder with things in the way, the same each time.
 fn home_with_things_in_the_way(home: &Path) {

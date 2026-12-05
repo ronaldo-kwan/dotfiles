@@ -27,7 +27,7 @@ use crate::push;
 use crate::repo;
 use crate::root::Root;
 use crate::snapshot;
-use crate::step::{Ctx, have};
+use crate::step::{Ctx, have, output, works};
 use crate::style::Style;
 use crate::ui::{self, Answer, Event, Mark, Outcome, Question, Ui};
 use dot_privileged::{AptAction, Op};
@@ -94,28 +94,6 @@ const UBUNTU_AUTO_PACKAGES: &[&str] = &[
 const BACKUPS_PILED_UP: usize = 5;
 
 // --- What it looks at ------------------------------------------------------------------
-
-fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn works(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
 
 /// The packages installed by hand in apt's history (not as a dependency, and not by
 /// Ubuntu's installer or its automatic updates), sorted, once each.
@@ -936,16 +914,19 @@ fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     parts(a).cmp(&parts(b))
 }
 
-fn check_flatpaks(f: &mut Found, choices: &Choices) {
+/// `enabled`: `gnome-extensions list --enabled`, when the desktop is chosen and there's
+/// gnome-extensions to ask.
+fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
     f.section("Flatpaks and extensions");
     let list = |name: &str| {
         list_of(&std::fs::read_to_string(f.paths.setup().join(name)).unwrap_or_default())
     };
     if have("flatpak") {
         let apps = choices.chosen_from(&list("flatpaks.txt"), "flatpak:");
+        let there = crate::step::flatpak_apps();
         let missing: Vec<String> = apps
             .iter()
-            .filter(|a| !works("flatpak", &["info", a]))
+            .filter(|a| !there.contains(a))
             .cloned()
             .collect();
         if !apps.is_empty() {
@@ -961,8 +942,7 @@ fn check_flatpaks(f: &mut Found, choices: &Choices) {
     } else {
         f.info("Flatpak apps: not chosen");
     }
-    if have("gnome-extensions") && choices.chosen("desktop") {
-        let enabled = output("gnome-extensions", &["list", "--enabled"]).unwrap_or_default();
+    if let Some(enabled) = enabled {
         let missing: Vec<String> = list("gnome-extensions.txt")
             .into_iter()
             .filter(|u| !enabled.lines().any(|l| l == u))
@@ -970,7 +950,7 @@ fn check_flatpaks(f: &mut Found, choices: &Choices) {
         f.missing("GNOME extensions enabled", Fix::Install, &missing);
     }
     if have("code") && choices.chosen("app:code") {
-        let installed = output("code", &["--list-extensions"]).unwrap_or_default();
+        let installed = crate::step::vscode_extensions().unwrap_or_default();
         let missing: Vec<String> = list("vscode-extensions.txt")
             .into_iter()
             .filter(|e| !installed.lines().any(|l| l.eq_ignore_ascii_case(e)))
@@ -1108,10 +1088,15 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     }
 }
 
-fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf]) {
+fn check_saved(
+    f: &mut Found,
+    choices: &Choices,
+    repos: &[PathBuf],
+    (unsaved, other): (Vec<String>, Vec<String>),
+    stale: Vec<String>,
+) {
     f.section("Saved settings");
     let paths = f.paths;
-    let (unsaved, other) = find_unsaved(paths);
     f.unsaved = unsaved;
     f.unsaved_other = other;
     if !f.unsaved_other.is_empty() {
@@ -1161,7 +1146,6 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf]) {
             f.ok("Brave extensions: all the saved ones are added");
         }
     }
-    let stale = stale_snapshots(paths);
     if stale.is_empty() {
         f.ok("snapshots match this computer");
     } else {
@@ -1208,15 +1192,19 @@ fn notify(paths: &Paths, ui: &dyn Ui) -> u8 {
         let repos = repos.clone();
         std::thread::spawn(move || repo::fetch(&repos, 10))
     };
+    // The two slow looks, side by side.
+    let (stale, (unsaved, other)) = std::thread::scope(|scope| {
+        let stale = scope.spawn(|| stale_snapshots(paths));
+        let unsaved = find_unsaved(paths);
+        (stale.join().unwrap_or_default(), unsaved)
+    });
     let mut msgs = Vec::new();
-    let stale = stale_snapshots(paths);
     if !stale.is_empty() {
         msgs.push(format!(
             "Settings changed since your last save ({} files). Run: dot push",
             stale.len()
         ));
     }
-    let (unsaved, other) = find_unsaved(paths);
     if !unsaved.is_empty() {
         msgs.push(format!(
             "Ubuntu apps not in apt-packages.txt: {}",
@@ -1336,15 +1324,31 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         app_tag: String::new(),
         nvidia: (String::new(), false),
     };
-    check_app(&mut f);
-    check_links(&mut f, &choices);
-    check_tools(&mut f, &choices);
-    check_apps(&mut f, &choices);
-    check_flatpaks(&mut f, &choices);
-    let gh = gh.join().ok().flatten();
-    check_safety(&mut f, &choices, gh);
-    let _ = fetch.join();
-    check_saved(&mut f, &choices, &repos);
+    std::thread::scope(|scope| {
+        // The slowest looks, which change nothing and ask nothing, started now and taken
+        // at the end: fresh snapshots to compare with setup/, and apt's history.
+        let stale = scope.spawn(|| stale_snapshots(paths));
+        let unsaved = scope.spawn(|| find_unsaved(paths));
+        // And what's asked once and kept: the graphics cards, VS Code's extensions.
+        scope.spawn(apps::has_nvidia);
+        let extensions = scope.spawn(|| {
+            (have("gnome-extensions") && choices.chosen("desktop"))
+                .then(|| output("gnome-extensions", &["list", "--enabled"]).unwrap_or_default())
+        });
+        check_app(&mut f);
+        check_links(&mut f, &choices);
+        check_tools(&mut f, &choices);
+        check_apps(&mut f, &choices);
+        check_flatpaks(&mut f, &choices, extensions.join().ok().flatten());
+        let gh = gh.join().ok().flatten();
+        check_safety(&mut f, &choices, gh);
+        let _ = fetch.join();
+        let (unsaved, stale) = (
+            unsaved.join().unwrap_or_default(),
+            stale.join().unwrap_or_default(),
+        );
+        check_saved(&mut f, &choices, &repos, unsaved, stale);
+    });
 
     let s = if ui.captures_output() {
         Style::choose(false, true, "", "")

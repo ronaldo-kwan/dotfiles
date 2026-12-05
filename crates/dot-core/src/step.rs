@@ -70,6 +70,30 @@ pub fn shown(command: &Command) -> String {
         .join(" ")
 }
 
+/// A program's output, if it ran and worked (its errors hidden).
+pub fn output(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Did a program run and work? (Its output hidden.)
+pub fn works(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Is a program installed (on PATH)?
 pub fn have(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| {
@@ -83,9 +107,80 @@ pub fn have(program: &str) -> bool {
     })
 }
 
+/// The Flatpak apps installed (for you and for everyone), by ID: one `flatpak list` in
+/// place of a `flatpak info` for each app.
+pub fn flatpak_apps() -> Vec<String> {
+    Command::new("flatpak")
+        .args(["list", "--app", "--columns=application"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `code --list-extensions`: VS Code's extensions, None if it couldn't say. It starts VS
+/// Code's Electron (a fifth of a second), so the answer is kept until VS Code's list of
+/// extensions changes (~/.vscode/extensions/extensions.json: VS Code rewrites it as it
+/// installs or removes one); dot check and its fresh snapshots ask at the same time.
+pub fn vscode_extensions() -> Option<String> {
+    use std::sync::Mutex;
+    type Stamp = Option<(std::time::SystemTime, u64)>;
+    static LAST: Mutex<Option<(Stamp, Option<String>)>> = Mutex::new(None);
+    let stamp: Stamp = std::env::var_os("HOME").and_then(|h| {
+        let m = std::fs::metadata(Path::new(&h).join(".vscode/extensions/extensions.json")).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    });
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((s, list)) = last.as_ref()
+        && *s == stamp
+        && stamp.is_some()
+    {
+        return list.clone();
+    }
+    let list = Command::new("code")
+        .arg("--list-extensions")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    *last = Some((stamp, list.clone()));
+    list
+}
+
 /// Is an environment setting "1" (DEFER_DESKTOP=1, FLATPAKS_WAIT=1, …)?
 pub fn env_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == "1")
+}
+
+/// The other way: this home folder in a file's text as @HOME@, for setup/. Only the whole
+/// folder: /home/me2 doesn't start with the home folder /home/me (once it did, and became
+/// /home/<you>2 on another computer).
+pub fn unfill_home(text: &str, home: &Path) -> String {
+    let home = home.to_string_lossy();
+    if home.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(&*home) {
+        let after = &rest[i + home.len()..];
+        let whole = !after.starts_with(|c: char| c.is_alphanumeric() || "._-".contains(c));
+        out += &rest[..i];
+        out += if whole { "@HOME@" } else { &home };
+        rest = after;
+    }
+    out + rest
 }
 
 /// A saved setup/ file's text, with @HOME@ turned into this home folder (the scripts that
@@ -305,6 +400,100 @@ mod tests {
         assert_eq!(read("conf"), "saved\n");
         assert_eq!(read("conf.orig"), "mine\n"); // yours from before, kept on a second run
         assert_eq!(read("conf.prev"), "changed-by-the-app\n");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::cases(64))]
+        /// Bug (6b2ea3c): every run moved the file it replaced to .orig, so once an app
+        /// rewrote its settings (qBittorrent does), your file from before the dotfiles was
+        /// gone. Whatever the apps write in between, and however often dot install runs, the
+        /// first file replaced stays in .orig and the last one in .prev.
+        #[test]
+        fn the_first_file_replaced_is_kept_for_good(
+            yours in proptest::option::of("[a-z]{0,3}"),
+            runs in proptest::collection::vec(
+                (proptest::option::of("[a-z]{0,3}"), "[a-z]{0,3}"),
+                1..6,
+            ),
+        ) {
+            let t = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                home: t.path().into(),
+                dotfiles: t.path().join("d"),
+                vault: t.path().join("v"),
+            };
+            let ui = Recorder::default();
+            let ctx = Ctx { paths: &paths, choices: &Choices::default(), ui: &ui, dry_run: false };
+            let (src, conf) = (t.path().join("src"), t.path().join("conf"));
+            let read = |name: &str| std::fs::read_to_string(t.path().join(name)).ok();
+            if let Some(y) = &yours {
+                std::fs::write(&conf, y).unwrap();
+            }
+            // The model: (the file, .orig, .prev).
+            let (mut now, mut orig, mut prev) = (yours.clone(), None::<String>, None::<String>);
+            for (app_wrote, saved) in runs {
+                if let Some(a) = app_wrote {
+                    std::fs::write(&conf, &a).unwrap();
+                    now = Some(a);
+                }
+                std::fs::write(&src, &saved).unwrap();
+                ctx.put_file(&src, &conf, false).unwrap();
+                if now.as_ref() != Some(&saved) {
+                    if let Some(n) = now.take() {
+                        if orig.is_none() { orig = Some(n) } else { prev = Some(n) }
+                    }
+                    now = Some(saved);
+                }
+                proptest::prop_assert_eq!(read("conf"), now.clone());
+                proptest::prop_assert_eq!(read("conf.orig"), orig.clone());
+                proptest::prop_assert_eq!(read("conf.prev"), prev.clone());
+            }
+        }
+    }
+
+    mod home {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// A file saved with @HOME@ for the home folder comes back as it was here, and
+            /// on another computer with that computer's home folder in the same places. Not
+            /// a folder that only starts like it: /home/me2 isn't in /home/me. (The one
+            /// thing that can't come back: the text @HOME@ itself, which has no way to be
+            /// written down; such text isn't generated here.)
+            #[test]
+            fn home_folders_come_back_and_others_stay(
+                user in "[a-z]{1,6}",
+                parts in proptest::collection::vec(prop_oneof![
+                    Just(None),
+                    // (No h: other text never spells a home folder by chance.)
+                    "[a-gi-z0-9 '\"=,:/._-]{0,8}".prop_map(Some),
+                ], 0..8),
+                other in "[a-z]{1,6}",
+            ) {
+                let (here, there) = (format!("/home/{user}"), format!("/home/{other}x"));
+                let piece = |p: &Option<String>, home: &str| p.clone().unwrap_or_else(|| home.to_owned());
+                let text: String = parts.iter().map(|p| piece(p, &here)).collect();
+                let saved = unfill_home(&text, Path::new(&here));
+                prop_assert_eq!(fill_home(&saved, Path::new(&here)), text.clone());
+                // Elsewhere, each whole home folder is that computer's; a longer name that
+                // starts like it (/home/me2) stays as it was.
+                let expected: String = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let next: String = parts[i + 1..].iter().map(|p| piece(p, &here)).collect();
+                        let whole = !next.starts_with(|c: char| c.is_ascii_alphanumeric() || "._-".contains(c));
+                        match p {
+                            None if whole => there.clone(),
+                            _ => piece(p, &here),
+                        }
+                    })
+                    .collect();
+                prop_assert_eq!(fill_home(&saved, Path::new(&there)), expected);
+            }
+        }
     }
 
     #[test]

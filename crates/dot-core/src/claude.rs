@@ -1,10 +1,13 @@
-//! Claude Code's own setting for the owner's rule "no AI credit in commits": `"attribution"`
-//! in ~/.claude/settings.json, with `commit` and `pr` empty and no session link. Part of the
-//! `claude-md` choice, like the linked ~/.claude/CLAUDE.md. Claude Code writes that file
-//! itself (its theme, for one), so it isn't linked from the repo: dot install sets these keys
-//! in it and leaves every other setting as it is, dot check looks for them, and dot uninstall
-//! takes them out again. (.githooks/commit-msg stops such a commit in the dotfiles and the
-//! vault whatever wrote it.)
+//! Claude Code's settings, ~/.claude/settings.json, part of the `claude-md` choice like the
+//! linked ~/.claude/CLAUDE.md. Claude Code writes that file itself (its theme, for one), so
+//! it isn't linked from the repo: dot push saves the whole file as a snapshot
+//! (setup/apps/claude-settings.json, home-folder paths as @HOME@) and dot install puts it
+//! back, like the other apps' settings.
+//!
+//! One setting in it is the owner's rule "no AI credit in commits": `"attribution"`, with
+//! `commit` and `pr` empty and no session link. dot install sets it (leaving every other
+//! setting as it is), dot check looks for it, and dot uninstall takes it out again.
+//! (.githooks/commit-msg stops such a commit in the dotfiles and the vault whatever wrote it.)
 
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -15,6 +18,26 @@ pub const ADDED: &str = "claude-attribution";
 /// ~/.claude/settings.json.
 pub fn settings_file(home: &Path) -> PathBuf {
     home.join(".claude/settings.json")
+}
+
+/// The saved copy dot push writes, in a setup folder.
+pub const SAVED: &str = "apps/claude-settings.json";
+
+/// The whole file as dot push saves it: keys sorted (so it changes only when a setting
+/// does), home-folder paths as @HOME@. None when there's no file, or it isn't a JSON object:
+/// the saved copy is then left as it was. (A token in it is stopped at the commit by
+/// .githooks/pre-commit: this repo is public.)
+pub fn snapshot(file: &Path, home: &Path) -> Option<String> {
+    if !file.is_file() {
+        return None;
+    }
+    let text = serde_json::to_string_pretty(&Value::Object(read(file).ok()?)).expect("JSON");
+    Some(crate::step::unfill_home(&text, home) + "\n")
+}
+
+/// Is it a file of settings: a JSON object (or empty)? dot install puts back only one that is.
+pub fn readable(file: &Path) -> bool {
+    file.is_file() && read(file).is_ok()
 }
 
 /// The settings, or an empty object when the file isn't there yet. A file that's there but
@@ -117,6 +140,71 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap()
     }
 
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn value() -> impl Strategy<Value = Value> {
+            prop_oneof![
+                Just(json!(true)),
+                Just(json!("")),
+                Just(json!("x")),
+                Just(json!(3)),
+                Just(json!(null)),
+                Just(json!({"a": [1, 2]})),
+            ]
+        }
+        /// Settings as Claude Code may have them: other keys, and maybe an `attribution`
+        /// with keys of its own but none of the three dot sets.
+        fn settings() -> impl Strategy<Value = Map<String, Value>> {
+            (
+                proptest::collection::btree_map("[a-zA-Z]{1,8}", value(), 0..5),
+                proptest::option::of(proptest::collection::btree_map(
+                    "(model|other|x[a-z]{0,3})",
+                    value(),
+                    1..3,
+                )),
+            )
+                .prop_map(|(others, attribution)| {
+                    let mut m: Map<String, Value> = others
+                        .into_iter()
+                        .filter(|(k, _)| k != "attribution")
+                        .collect();
+                    if let Some(a) = attribution {
+                        m.insert("attribution".into(), Value::Object(a.into_iter().collect()));
+                    }
+                    m
+                })
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(128))]
+            /// dot install turns the credit off and changes nothing else; dot uninstall
+            /// takes out what it put in and changes nothing else: one undoes the other.
+            #[test]
+            fn turning_the_credit_off_is_undone_and_leaves_the_rest(x in settings()) {
+                let t = tempfile::tempdir().unwrap();
+                let f = file(&t, Some(&serde_json::to_string(&Value::Object(x.clone())).unwrap()));
+                prop_assert_eq!(turn_credit_off(&f), Ok(true));
+                prop_assert!(credit_off(&f));
+                let on = json_of(&f);
+                for (k, v) in &x {
+                    if k == "attribution" {
+                        for (ak, av) in v.as_object().unwrap() {
+                            prop_assert_eq!(&on["attribution"][ak], av);
+                        }
+                    } else {
+                        prop_assert_eq!(&on[k], v);
+                    }
+                }
+                prop_assert_eq!(turn_credit_off(&f), Ok(false)); // already off: left alone
+                prop_assert_eq!(remove_credit_setting(&f), Ok(true));
+                prop_assert_eq!(json_of(&f), Value::Object(x));
+                prop_assert_eq!(remove_credit_setting(&f), Ok(false));
+            }
+        }
+    }
+
     #[test]
     fn turns_it_off_in_a_new_file() {
         let t = tempfile::tempdir().unwrap();
@@ -176,6 +264,37 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let f = file(&t, Some(r#"{"attribution": {"commit": ""}}"#));
         assert!(!credit_off(&f));
+    }
+
+    #[test]
+    fn the_saved_copy_is_the_whole_file_sorted_with_home_as_a_placeholder() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        let f = file(
+            &t,
+            Some(&format!(
+                r#"{{"theme": "dark", "statusLine": {{"command": "{}/bin/line"}}, "attribution": {{"commit": ""}}}}"#,
+                home.display()
+            )),
+        );
+        let saved = snapshot(&f, home).unwrap();
+        assert_eq!(
+            saved,
+            "{\n  \"attribution\": {\n    \"commit\": \"\"\n  },\n  \"statusLine\": {\n    \"command\": \"@HOME@/bin/line\"\n  },\n  \"theme\": \"dark\"\n}\n"
+        );
+        assert!(readable(&f));
+        // Only the whole home folder: a folder beside it (/home/me2 next to /home/me) stays.
+        let beside = format!("{}2/x", home.display());
+        let f = file(&t, Some(&format!(r#"{{"x": "{beside}"}}"#)));
+        assert!(snapshot(&f, home).unwrap().contains(&beside));
+        for bad in ["{not json", "[1, 2]"] {
+            let f = file(&t, Some(bad));
+            assert_eq!(snapshot(&f, home), None, "{bad}");
+            assert!(!readable(&f), "{bad}");
+        }
+        let gone = settings_file(&home.join("nobody"));
+        assert_eq!(snapshot(&gone, home), None);
+        assert!(!readable(&gone));
     }
 
     #[test]

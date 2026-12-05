@@ -5,7 +5,7 @@
 # by side: about 7 seconds (2 for settings or docs). When the push changes the Rust app
 # (crates/, Cargo.*), also its tests (scripts/test-rust.sh), and lint.sh's rustfmt and
 # clippy: longer the first time, while cargo builds. It checks the commits being pushed,
-# unpacked into a temporary folder, not the files as they are now, so edits you haven't
+# unpacked into a folder of its own, not the files as they are now, so edits you haven't
 # committed don't count either way. Stops the push if a check fails.
 #
 # dot install points the Obsidian vault at this folder too (for the secret check): for any
@@ -48,8 +48,23 @@ here="$(common_git git)" ours="$(common_git env -u GIT_DIR -u GIT_WORK_TREE git 
 [[ -n "$here" && "$here" == "$ours" ]] || exit 0
 
 zero=0000000000000000000000000000000000000000
-checked=" " rc=0 tmp=""
-trap '[[ -n "$tmp" ]] && rm -rf "$tmp" "$tmp".*.out' EXIT
+checked=" " rc=0 tmp="" out=""
+trap '[[ -n "$tmp" ]] && rm -rf "$tmp"; [[ -n "$out" ]] && rm -rf "$out"' EXIT
+# Where the commits are unpacked: a folder kept between pushes, with a cargo target folder
+# of its own. Each push changes only the files that differ from the last one pushed (rsync
+# --checksum), and those get today's date; the rest keep theirs. cargo decides what to
+# rebuild by these dates, so it rebuilds only what changed, and never takes a file for
+# unchanged when it isn't: unpacked as before, every file had its commit's date, and a
+# shared target folder held builds of the working folder (uncommitted edits included) under
+# the same names, which cargo then took for builds of the push and ran. One push at a time
+# (flock). Without rsync or flock: a new folder each time, dated now, so all of the app is
+# rebuilt (correct, only slower).
+cache="$HOME/.cache/dotfiles/pre-push"
+mkdir -p "$cache"
+keep=0
+if command -v rsync >/dev/null && command -v flock >/dev/null; then
+  exec 9> "$cache/lock" && flock 9 && keep=1
+fi
 # Git passes one line per branch being pushed: <local ref> <local id> <remote ref> <remote id>.
 while read -r _ local_id _ remote_id; do
   [[ "$local_id" == "$zero" || "$checked" == *" $local_id "* ]] && continue   # deleting a branch, or done
@@ -62,14 +77,22 @@ while read -r _ local_id _ remote_id; do
     needs_rust "${changed[@]}" || rust=0
   fi
 
-  tmp="$(mktemp -d)"
   # Nothing is shared with the repo itself, not even node_modules: lint.sh installs ESLint's
-  # packages into the temporary folder (from npm's cache, a second or so), and its npm ci
-  # empties the node_modules it's given.
-  git archive "$local_id" | tar -x -C "$tmp"
+  # packages into the folder kept for pushes (from npm's cache, a second or so, and only when
+  # package-lock.json changed), and its npm ci empties the node_modules it's given.
+  tmp="$(mktemp -d)" out="$(mktemp -d)"
+  git archive "$local_id" | tar -x -m -C "$tmp"   # -m: dated now, not at the commit
+  if (( keep )); then
+    tree="$cache/tree"
+    mkdir -p "$tree"
+    rsync -rlp --checksum --delete --exclude=/.git --exclude=/node_modules "$tmp/" "$tree/"
+    rm -rf "$tmp"; tmp=""
+  else
+    tree="$tmp"
+  fi
   (
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX   # (git init below: not this repo)
-    cd "$tmp" && git init -q && git add -A   # lint.sh lists the website's scripts with git
+    cd "$tree" && git init -q && git add -A   # lint.sh lists the website's scripts with git
     echo "Checking what you're pushing (${local_id:0:7}):"
     # Both at once (lint.sh spreads shellcheck over the cores too); each one's output goes to
     # a file beside the copy, shown only if it fails.
@@ -87,23 +110,24 @@ while read -r _ local_id _ remote_id; do
     # Each in a clean environment, as in GitHub's checks: only these few settings, none from
     # whatever is pushing (dot check's fixes pass on their answers, their progress panel and
     # their own settings, which made the tests fail when a push came from there).
-    # The Rust app builds into one folder kept between pushes, not the temporary copy, so
-    # clippy and cargo test only build what changed (seconds, not a minute or two).
+    # The Rust app builds into its own target folder, kept between pushes, so clippy and
+    # cargo test only build what changed (seconds, not a minute or two).
     clean_env=(env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LANG="${LANG:-C.UTF-8}"
                TERM="${TERM:-dumb}" TMPDIR="${TMPDIR:-/tmp}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}"
-               CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/dotfiles/cargo-target}")
-    for c in "${checks[@]}"; do "${clean_env[@]}" bash "$c" > "$tmp.${c##*/}.out" 2>&1 & pid[$c]=$!; done
+               CARGO_TARGET_DIR="$cache/cargo-target")
+    for c in "${checks[@]}"; do "${clean_env[@]}" bash "$c" > "$out/${c##*/}.out" 2>&1 & pid[$c]=$!; done
     [[ -t 1 ]] && printf '  … %s' "${checks[*]}"   # in a terminal, replaced by the results
     ok=0 first=1
     for c in "${checks[@]}"; do
       wait "${pid[$c]}"; rc=$?
       (( first )) && [[ -t 1 ]] && printf '\r\e[K'; first=0
       if (( rc == 0 )); then printf '  ✔ %s\n' "$c"
-      else printf '  ✘ %s\n' "$c"; failures "$tmp.${c##*/}.out" | sed 's/^/      /'; ok=1; fi
+      else printf '  ✘ %s\n' "$c"; failures "$out/${c##*/}.out" | sed 's/^/      /'; ok=1; fi
     done
     exit "$ok"
   ) || rc=1
-  rm -rf "$tmp" "$tmp".*.out; tmp=""
+  [[ -n "$tmp" ]] && rm -rf "$tmp"
+  rm -rf "$out"; tmp="" out=""
 done
 
 if (( rc )); then

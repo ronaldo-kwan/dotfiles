@@ -3,6 +3,9 @@
 //! last test is a dry run on this computer, over the network, where no step may fail:
 //! cargo test -p dot-core --test apps -- --ignored
 
+mod common;
+
+use common::repo;
 use dot_core::apps::{self, Apps};
 use dot_core::choices::Choices;
 use dot_core::paths::Paths;
@@ -11,17 +14,6 @@ use dot_core::step::Ctx;
 use dot_core::ui::{Event, Outcome, Recorder};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// The repo this test runs in. (CARGO_MANIFEST_DIR as the test runs, not env!: a test binary
-/// cargo reuses for another copy of the repo, like the checks before a push make, would look
-/// in that copy, maybe gone by then.)
-fn repo() -> PathBuf {
-    std::fs::canonicalize(
-        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it"))
-            .join("../.."),
-    )
-    .unwrap()
-}
 
 fn paths() -> Paths {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());

@@ -719,6 +719,83 @@ mod tests {
         }
     }
 
+    mod unknown_fields {
+        use super::*;
+        use proptest::prelude::*;
+        use serde_json::Value;
+
+        /// Every op, and every firewall rule (the one part of an op that's an object of
+        /// its own).
+        fn ops() -> Vec<Op> {
+            let mut ops = every_op();
+            for rule in [
+                UfwRule::DenyIncoming,
+                UfwRule::AllowOutgoing,
+                UfwRule::AllowPort { port: 6881 },
+                UfwRule::Disable,
+            ] {
+                ops.push(Op::Ufw { rule });
+            }
+            ops
+        }
+
+        /// The JSON objects in a value, by path (each key or index on the way).
+        fn objects(v: &Value, path: Vec<String>, out: &mut Vec<Vec<String>>) {
+            match v {
+                Value::Object(o) => {
+                    out.push(path.clone());
+                    for (k, x) in o {
+                        let mut p = path.clone();
+                        p.push(k.clone());
+                        objects(x, p, out);
+                    }
+                }
+                Value::Array(a) => {
+                    for (i, x) in a.iter().enumerate() {
+                        let mut p = path.clone();
+                        p.push(i.to_string());
+                        objects(x, p, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn at<'a>(v: &'a mut Value, path: &[String]) -> &'a mut Value {
+            path.iter().fold(v, |v, k| match v {
+                Value::Array(a) => &mut a[k.parse::<usize>().unwrap()],
+                _ => &mut v[k.as_str()],
+            })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+            /// The helper refuses a request with a field it doesn't know, wherever in the
+            /// request it is (not only at the top: in a firewall rule too), and reads every
+            /// op it's sent back as the same op.
+            #[test]
+            fn a_field_it_doesnt_know_is_refused_anywhere(
+                which in any::<proptest::sample::Index>(),
+                place in any::<proptest::sample::Index>(),
+                name in "[a-z_]{1,12}",
+                value in prop_oneof![Just(Value::Null), Just(Value::Bool(true)), Just(Value::from(1)), Just(Value::from("x"))],
+            ) {
+                let ops = ops();
+                let op = which.get(&ops);
+                let wire = serde_json::to_value(op).unwrap();
+                prop_assert_eq!(&serde_json::from_value::<Op>(wire.clone()).unwrap(), op);
+                let mut places = Vec::new();
+                objects(&wire, Vec::new(), &mut places);
+                let path = place.get(&places);
+                let mut bad = wire.clone();
+                let object = at(&mut bad, path).as_object_mut().unwrap();
+                prop_assume!(!object.contains_key(&name));
+                object.insert(name, value);
+                prop_assert!(serde_json::from_value::<Op>(bad.clone()).is_err(), "accepted: {}", bad);
+            }
+        }
+    }
+
     #[test]
     fn apt_waits_for_other_updates_never_asks_and_ends_options() {
         let actions = plan(&install(&["code"]), Path::new("/s"), false).unwrap();

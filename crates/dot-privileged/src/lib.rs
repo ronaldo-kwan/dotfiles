@@ -196,6 +196,39 @@ impl Drop for Client {
 mod tests {
     use super::*;
 
+    /// The app reads back every event the helper sends as it was sent, and refuses one with
+    /// a field it doesn't know (a helper of another version), for every kind of event.
+    #[test]
+    fn every_event_round_trips_and_refuses_a_field_it_does_not_know() {
+        let events = [
+            Event::Pong {
+                version: "1".into(),
+                uid: 0,
+            },
+            Event::Output { line: "x".into() },
+            Event::Exit { code: 3 },
+            Event::Refused { reason: "r".into() },
+        ];
+        for e in events {
+            // (A match without `_`: a new kind of event fails to build until it's listed.)
+            match &e {
+                Event::Pong { .. }
+                | Event::Output { .. }
+                | Event::Exit { .. }
+                | Event::Refused { .. } => {}
+            }
+            let mut wire = serde_json::to_value(&e).unwrap();
+            assert_eq!(serde_json::from_value::<Event>(wire.clone()).unwrap(), e);
+            wire.as_object_mut()
+                .unwrap()
+                .insert("unknown_field".into(), true.into());
+            assert!(
+                serde_json::from_value::<Event>(wire.clone()).is_err(),
+                "{wire}"
+            );
+        }
+    }
+
     /// Runs the helper's side on `input`, and returns the events it wrote.
     fn serve_str(input: &str) -> Vec<Event> {
         let mut out = Vec::new();

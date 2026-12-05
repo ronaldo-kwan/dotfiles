@@ -25,7 +25,7 @@ dot push --no-snapshot         # save what's changed, without refreshing the sna
 
 It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles` and your Obsidian notes (message "Update notes"), and asks first; you can change the message there (in the window, or in the terminal with the arrow keys). Then it commits everything (`git add -A`) and pushes; the [secret check](#secret-check-before-commits) runs before each commit, and the [checks before pushing](#checks-before-pushing) before the push. If GitHub has commits this computer doesn't, it stops before changing anything and asks you to `dot pull` first.
 
-**The snapshots.** The files in `setup/` are snapshots of extensions, apps, shortcuts, the dock and desktop settings like the theme, so they don't update themselves: `dot push` refreshes them first. To see what changed without committing anything, run `dot push --dry-run`.
+**The snapshots.** The files in `setup/` are snapshots of extensions, apps, shortcuts, the dock, desktop settings like the theme and app settings (Claude Code's `~/.claude/settings.json` among them), so they don't update themselves: `dot push` refreshes them first. To see what changed without committing anything, run `dot push --dry-run`.
 
 - `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer.
 - Things GNOME remembers by itself (window sizes, last-used folders, timestamps) are left out of the snapshots on purpose.
@@ -165,18 +165,18 @@ It names the file, line and commit. A secret it finds there has been on GitHub: 
 
 ## No AI credit in commit messages
 
-[`.githooks/commit-msg`](../.githooks/commit-msg) runs on every commit message in the same two repos. It stops a commit whose message credits an AI tool: a `Co-Authored-By:` line naming Claude, Anthropic, Copilot, ChatGPT, OpenAI or Gemini, or a "Generated with …" line. A person's `Co-Authored-By:` line is fine. Claude Code's own setting for this keeps it from writing those lines in the first place, in every repo: with the Claude Code instructions chosen (`claude-md`), `dot install` sets `"attribution"` in `~/.claude/settings.json` (leaving your other settings as they are), `dot check` says if it's missing, and `dot uninstall` takes it out again. The hook catches any tool that still writes them.
+[`.githooks/commit-msg`](../.githooks/commit-msg) runs on every commit message in the same two repos. It stops a commit whose message credits an AI tool: a `Co-Authored-By:` line naming Claude, Anthropic, Copilot, ChatGPT, OpenAI or Gemini, or a "Generated with …" line. A person's `Co-Authored-By:` line is fine. Claude Code's own setting for this keeps it from writing those lines in the first place, in every repo: with the Claude Code instructions chosen (`claude-md`), `dot install` sets `"attribution"` in `~/.claude/settings.json` (after putting back the settings `dot push` saved there, `setup/apps/claude-settings.json`), `dot check` says if it's missing, and `dot uninstall` takes it out again. The hook catches any tool that still writes them.
 
 > [!TIP]
 > If you really mean it, commit with `git commit --no-verify`.
 
 ## Checks before pushing
 
-[`.githooks/pre-push`](../.githooks/pre-push) runs before every push of `~/code/github/dotfiles` (also from `dot push`), so a mistake shows up on this computer rather than in the [GitHub checks](#github-checks) after it's public. It checks the commits being pushed, unpacked into a temporary folder, so edits you haven't committed don't count either way:
+[`.githooks/pre-push`](../.githooks/pre-push) runs before every push of `~/code/github/dotfiles` (also from `dot push`), so a mistake shows up on this computer rather than in the [GitHub checks](#github-checks) after it's public. It checks the commits being pushed, unpacked into a folder of its own (`~/.cache/dotfiles/pre-push`), so edits you haven't committed don't count either way:
 
 - [`scripts/test-scripts.sh`](../scripts/test-scripts.sh), every time (a few seconds: its sections run in four groups at once)
 - [`scripts/lint.sh`](../scripts/lint.sh) (shellcheck and the rest), when the push changes something it looks at: the scripts, `.bashrc`, the cron jobs, the Python, the website's scripts and [the Rust app](#the-rust-app) (rustfmt and clippy). Saved settings and docs alone, like most `dot push`es, skip it
-- [`scripts/test-rust.sh`](../scripts/test-rust.sh), the Rust app's tests, when the push changes `crates/` or `Cargo.*`. Cargo keeps its builds in `~/.cache/dotfiles/cargo-target` between pushes, so only the first one waits for a full build
+- [`scripts/test-rust.sh`](../scripts/test-rust.sh), the Rust app's tests, when the push changes `crates/` or `Cargo.*`. Cargo keeps these builds in `~/.cache/dotfiles/pre-push/cargo-target` between pushes, apart from your own, so only the first one waits for a full build. Each push rewrites only the files that changed since the last one, dated now, so cargo rebuilds just those and never mistakes a changed file for an old one
 
 The two run side by side, and `lint.sh` runs shellcheck on every script at once: a push waits about 7 seconds when `lint.sh` runs, and about 2 for settings and docs.
 

@@ -32,6 +32,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
+# Property tests (dev only): each bug fixed so far, tried on many generated inputs.
+proptest = { version = "1", default-features = false, features = ["std"] }
 # gnome_50 and v1_9: GTK 4.22 and libadwaita 1.9, the versions on Ubuntu 26.04. vte4: a
 # terminal inside the window, for the bash scripts while they're still the ones doing the work.
 gtk = { package = "gtk4", version = "0.11.5", features = ["gnome_50"] }
