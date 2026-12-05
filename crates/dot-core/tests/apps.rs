@@ -252,6 +252,7 @@ fn rust_dry_run() -> Vec<(String, String)> {
         &apps::Options {
             yes: false,
             dry_run: true,
+            only: None,
         },
     );
     assert_eq!(code, 0, "{:?}", ui.events());
@@ -282,4 +283,75 @@ fn a_dry_run_fails_no_step() {
     for (title, how) in &steps {
         assert_ne!(how, "FAILED", "{title}");
     }
+}
+
+/// The window's Set up and Install buttons: dot apps with just that one, whatever the
+/// computer's choices say, and no checklist (the button was the go-ahead).
+#[test]
+fn only_the_one_asked_for() {
+    // An app: its step and the one that installs the queued packages, nothing else.
+    let (p, ui) = (paths(), Recorder::default());
+    let titles = |ui: &Recorder| {
+        ui.events()
+            .iter()
+            .find_map(|e| match e {
+                Event::Plan(titles) => Some(titles.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    apps::run(
+        &p,
+        &ui,
+        &Root::new(true),
+        &apps::Options {
+            dry_run: true,
+            only: Some("pkg:vlc".into()),
+            ..apps::Options::default()
+        },
+    );
+    let ubuntu = apps::entries()
+        .into_iter()
+        .find(|e| e.choice == "pkg:*")
+        .unwrap();
+    assert_eq!(
+        titles(&ui),
+        [
+            apps::title(&ubuntu),
+            "Install: the apps above, together".to_owned()
+        ]
+    );
+    assert!(ui.asked.lock().unwrap().is_empty(), "asked: {:?}", ui.asked);
+
+    let (p, ui) = (paths(), Recorder::default());
+    let code = apps::run(
+        &p,
+        &ui,
+        &Root::new(true),
+        &apps::Options {
+            dry_run: true,
+            only: Some("updates".into()),
+            ..apps::Options::default()
+        },
+    );
+    assert_eq!(code, 0, "{:?}", ui.events());
+    let events = ui.events();
+    let plan = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Plan(titles) => Some(titles.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let updates: Vec<String> = apps::entries()
+        .iter()
+        .filter(|e| e.choice == "updates")
+        .map(apps::title)
+        .collect();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(
+        plan, updates,
+        "no apps, so no step to install them together"
+    );
+    assert!(ui.asked.lock().unwrap().is_empty(), "asked: {:?}", ui.asked);
 }

@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use vte4::prelude::*;
 
+mod apps_page;
 mod native;
 
 /// The app's ID: the .desktop file, the icon and GNOME's window grouping use it.
@@ -60,6 +61,8 @@ struct Ui {
     next_name: RefCell<&'static str>,
     /// A command is running in the terminal page.
     running: Cell<bool>,
+    /// The Apps page's state, while it's open (its buttons only hold weak references).
+    apps_page: RefCell<Option<Rc<apps_page::AppsPage>>>,
 }
 
 impl Ui {
@@ -97,6 +100,7 @@ impl Ui {
             next,
             next_name: RefCell::new("check"),
             running: Cell::new(false),
+            apps_page: RefCell::default(),
         });
         ui.nav.add(&ui.home_page());
         ui.next.connect_clicked(glib::clone!(
@@ -240,7 +244,7 @@ impl Ui {
             "push" => self.start_native(native::Kind::Push),
             "pull" => self.start_native(native::Kind::Pull),
             "install" => self.start_native(native::Kind::Install),
-            "apps" => self.start_native(native::Kind::Apps),
+            "apps" => self.open_apps(),
             "upgrade" => self.start_native(native::Kind::Upgrade),
             "check" => self.start_native(native::Kind::Check),
             _ => self.start_terminal(name, Vec::new()),

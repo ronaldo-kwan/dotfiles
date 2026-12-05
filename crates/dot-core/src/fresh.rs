@@ -306,6 +306,7 @@ impl Fresh<'_> {
         let o = apps::Options {
             yes: self.yes,
             dry_run: self.ctx.dry_run,
+            only: None,
         };
         match apps::run(self.ctx.paths, &Nested::new(self.ctx.ui), self.root, &o) {
             0 => Outcome::Done,

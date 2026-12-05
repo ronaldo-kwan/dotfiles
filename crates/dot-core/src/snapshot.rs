@@ -9,6 +9,7 @@
 //! (scripts/snapshot.sh, dump-desktop-settings.sh and save-app-settings.sh did this before
 //! the dot app.)
 
+use crate::applist;
 use crate::brave;
 use crate::choices::Choices;
 use crate::claude;
@@ -187,14 +188,9 @@ fn flatpaks(choices: &Choices, dir: &Path) {
         return; // left as it was
     };
     let file = dir.join("flatpaks.txt");
-    let mut all = installed;
-    for a in std::fs::read_to_string(&file).unwrap_or_default().lines() {
-        let a = a.trim();
-        if !a.is_empty() && !choices.chosen(&format!("flatpak:{a}")) {
-            all.push_str(a);
-            all.push('\n');
-        }
-    }
+    let saved = std::fs::read_to_string(&file).unwrap_or_default();
+    let removed = std::fs::read_to_string(dir.join(applist::REMOVED)).unwrap_or_default();
+    let all = flatpak_lines(&installed, &saved, choices, &applist::words(&removed));
     let sorted = Command::new("sort")
         .arg("-u")
         .stdin(Stdio::piped())
@@ -210,6 +206,42 @@ fn flatpaks(choices: &Choices, dir: &Path) {
     {
         let _ = replace(&file, &out.stdout);
     }
+}
+
+/// flatpaks.txt's lines, before sorting: the apps installed here; the saved ones this
+/// computer doesn't take (not chosen, or left off here), so another computer still gets
+/// them; and the "-id" lines (kept off new computers). Never an app kept off new computers
+/// or removed on purpose (setup/apps-removed.txt), even if it's installed here.
+pub(crate) fn flatpak_lines(
+    installed: &str,
+    saved: &str,
+    choices: &Choices,
+    removed: &std::collections::BTreeSet<String>,
+) -> String {
+    let off: std::collections::BTreeSet<&str> = applist::lines(saved)
+        .filter(|l| l.off)
+        .map(|l| l.id)
+        .collect();
+    let gone = |id: &str| removed.contains(&format!("flatpak:{id}"));
+    let mut all = String::new();
+    for id in installed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if !off.contains(id) && !gone(id) {
+            all += id;
+            all += "\n";
+        }
+    }
+    for l in applist::lines(saved) {
+        if gone(l.id) {
+            continue;
+        }
+        if l.off {
+            all += &format!("-{}\n", l.id);
+        } else if !off.contains(l.id) && !choices.chosen(&format!("flatpak:{}", l.id)) {
+            all += l.id;
+            all += "\n";
+        }
+    }
+    all
 }
 
 /// gnome-desktop.dconf: theme, icons, fonts, accent, dark mode, window buttons, workspaces,

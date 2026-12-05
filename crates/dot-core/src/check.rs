@@ -12,6 +12,7 @@
 //! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app;
 //! the lines are worded the same, so what you knew from it still fits.)
 
+use crate::applist;
 use crate::apps::{self, Apps, Status};
 use crate::brave;
 use crate::choices::{Choices, list_of};
@@ -72,6 +73,8 @@ pub enum Fix {
     NvidiaKernel,
     Save,
     Push,
+    /// Apps removed on purpose on another computer, still here.
+    Removed,
 }
 
 /// The GitHub CLI's scopes that can add SSH keys to your account: dot ssh needs them
@@ -125,8 +128,20 @@ pub fn installed_by_hand(history: &str) -> Vec<String> {
 
 /// Ubuntu packages you installed yourself (apt, App Center, a .deb) that are still
 /// installed but in none of the dotfiles lists, so a new computer wouldn't get them. A line
-/// "-name" in setup/apt-packages.txt marks one as "on purpose, not for new computers".
+/// "-name" in setup/apt-packages.txt marks one as "on purpose, not for new computers", and
+/// one in setup/apps-removed.txt as removed on purpose (dot check says so on its own).
 fn unsaved_apt_packages(paths: &Paths) -> Vec<String> {
+    let lists = applist::Lists::read(paths);
+    by_hand(paths)
+        .into_iter()
+        .filter(|p| !lists.knows_package(p))
+        .collect()
+}
+
+/// The Ubuntu packages you installed yourself (apt, App Center, a .deb) that are still
+/// installed, other than the terminal tools, dot apps' own, the ones Ubuntu adds by itself
+/// and the dev choice's: the apps setup/apt-packages.txt could hold, in `sort`'s order.
+pub fn by_hand(paths: &Paths) -> Vec<String> {
     let mut known: Vec<String> = TOOLS
         .iter()
         .chain(apps::own_packages().iter())
@@ -135,13 +150,6 @@ fn unsaved_apt_packages(paths: &Paths) -> Vec<String> {
         .collect();
     known.push("dotfiles".into()); // the dot app itself, which bootstrap.sh installs
     known.extend(apps::dev_packages(&paths.setup())); // the "dev" choice's tools
-    let saved = std::fs::read_to_string(paths.setup().join("apt-packages.txt")).unwrap_or_default();
-    for l in saved.lines() {
-        let l = l.split('#').next().unwrap_or_default();
-        if let Some(w) = l.split_whitespace().next() {
-            known.push(w.trim_start_matches('-').to_owned());
-        }
-    }
     let manual = output("apt-mark", &["showmanual"]).unwrap_or_default();
     let mut history = std::fs::read_to_string("/var/log/apt/history.log").unwrap_or_default();
     let mut old: Vec<PathBuf> = std::fs::read_dir("/var/log/apt")
@@ -234,11 +242,22 @@ fn from_ubuntu(package: &str, ubuntu: &[String]) -> bool {
 /// from a maker's source, a PPA or a .deb (for dot apps).
 fn find_unsaved(paths: &Paths) -> (Vec<String>, Vec<String>) {
     let unsaved = unsaved_apt_packages(paths);
-    if unsaved.is_empty() {
-        return (vec![], vec![]);
+    let ubuntu = ubuntus_own(&unsaved);
+    unsaved.into_iter().partition(|p| ubuntu.contains(p))
+}
+
+/// Which of these packages Ubuntu's own archive has (the rest come only from a maker's
+/// source, a PPA or a .deb).
+pub fn ubuntus_own(packages: &[String]) -> std::collections::BTreeSet<String> {
+    if packages.is_empty() {
+        return Default::default();
     }
     let ubuntu = ubuntu_sources(&output("apt-cache", &["policy"]).unwrap_or_default());
-    unsaved.into_iter().partition(|p| from_ubuntu(p, &ubuntu))
+    packages
+        .iter()
+        .filter(|p| from_ubuntu(p, &ubuntu))
+        .cloned()
+        .collect()
 }
 
 /// What differs between two folders, as names: "file", "folder/new (new)", "gone (gone)".
@@ -471,6 +490,8 @@ struct Found<'a> {
     unsaved: Vec<String>,
     unsaved_other: Vec<String>,
     brave_missing: Vec<(String, String)>,
+    /// Removed on purpose on another computer, but still here: apt packages, Flatpak apps.
+    removed_here: (Vec<String>, Vec<String>),
     app_tag: String,
     /// For a kernel without the NVIDIA module: the newest other kernel with one, and
     /// whether Ubuntu has published this one's.
@@ -547,6 +568,17 @@ impl Found<'_> {
             }
             Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
             Fix::BraveExt => "the fixes open their Chrome Web Store pages in Brave, to add them".into(),
+            Fix::Removed => {
+                let (debs, paks) = &self.removed_here;
+                let mut how = vec!["remove them in the window's Apps page (it shows what goes with them first)".to_owned()];
+                if !debs.is_empty() {
+                    how.push(format!("sudo apt remove {}", debs.join(" ")));
+                }
+                if !paks.is_empty() {
+                    how.push(format!("flatpak uninstall {}", paks.join(" ")));
+                }
+                how.join("; or: ")
+            }
         }
     }
 
@@ -710,7 +742,15 @@ fn check_apps(f: &mut Found, choices: &Choices) {
         return;
     };
     let a = Apps::new(&ctx, &root, tmp.path().into());
+    let removed = applist::Lists::read(f.paths).removed();
     for e in apps::entries() {
+        if removed.contains(e.choice) {
+            f.info(format!(
+                "{}: removed on purpose (setup/apps-removed.txt)",
+                e.name
+            ));
+            continue;
+        }
         if !chosen_entry(choices, e.choice) {
             f.info(format!("{}: not chosen", e.name));
             continue;
@@ -993,6 +1033,21 @@ fn check_saved(
             Some(Fix::AddOther),
         );
     }
+    let (words, debs, paks) = applist::removed_here(paths);
+    if !words.is_empty() {
+        f.removed_here = (debs, paks);
+        let names: Vec<&str> = words
+            .iter()
+            .map(|w| w.split_once(':').map_or(w.as_str(), |(_, id)| id))
+            .collect();
+        f.bad(
+            format!(
+                "Removed on another computer, but still here: {}",
+                names.join(" ")
+            ),
+            Some(Fix::Removed),
+        );
+    }
     if f.unsaved.is_empty() {
         f.ok("every Ubuntu app you installed is in setup/apt-packages.txt");
     } else {
@@ -1199,6 +1254,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         unsaved: Vec::new(),
         unsaved_other: Vec::new(),
         brave_missing: Vec::new(),
+        removed_here: Default::default(),
         app_tag: String::new(),
         nvidia: (String::new(), false),
     };
@@ -1597,6 +1653,14 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.warn(format!(
             "Not added: {} only come from their makers' own sources. Add each to dot apps with its source (docs/apps.md), or write -name in setup/apt-packages.txt.",
             f.unsaved_other.join(" ")
+        ));
+    }
+    // Removing apps takes a look at what goes with them: the window's Apps page shows it.
+    if f.has(Fix::Removed) {
+        x.warn(format!(
+            "Not removed: {}. They were removed on another computer: remove them here in the window's Apps page, or: {}.",
+            [f.removed_here.0.clone(), f.removed_here.1.clone()].concat().join(" "),
+            f.hint(Fix::Removed).split_once("; or: ").map_or("", |(_, cmd)| cmd)
         ));
     }
     if f.has(Fix::BraveExt) {
@@ -2094,6 +2158,7 @@ Package files:
             unsaved: vec![],
             unsaved_other: vec![],
             brave_missing: vec![],
+            removed_here: Default::default(),
             app_tag: String::new(),
             nvidia: (String::new(), false),
         };

@@ -27,7 +27,8 @@ It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles`
 
 **The snapshots.** The files in `setup/` are snapshots of extensions, apps, shortcuts, the dock, desktop settings like the theme and app settings (Claude Code's `~/.claude/settings.json` among them), so they don't update themselves: `dot push` refreshes them first. To see what changed without committing anything, run `dot push --dry-run`.
 
-- `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer.
+- `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer, or use the window's [Apps page](apps.md#the-apps-page) (**Save**, **Remove…**).
+- An app removed from every computer on the Apps page (`setup/apps-removed.txt`) isn't saved again by `dot push`, even from a computer that still has it.
 - Things GNOME remembers by itself (window sizes, last-used folders, timestamps) are left out of the snapshots on purpose.
 - On a computer set up with only some parts chosen on the website, only those parts are refreshed; the rest stays as saved, so a partial setup never overwrites the full one.
 
@@ -73,11 +74,12 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 - Automatic backups: switched on, and actually running (✘ if none has run yet, or the last one is more than twice their interval ago)
 - Whether the snapshots are out of date
 - Ubuntu apps you installed that aren't in `setup/apt-packages.txt`
+- Apps removed on another computer (on the window's [Apps page](apps.md#the-apps-page)) that this one still has
 - Whether anything isn't committed or pushed, and whether GitHub has commits from another computer
 
 </details>
 
-**Apps you installed yourself** (with apt, App Center or a `.deb`) are read from apt's history; Ubuntu's own installs are left out. Add each Ubuntu app it lists to `setup/apt-packages.txt` so a new computer gets it, or write it as `-name` to keep it off new computers and stop the reminder:
+**Apps you installed yourself** (with apt, App Center or a `.deb`) are read from apt's history; Ubuntu's own installs are left out. Add each Ubuntu app it lists to `setup/apt-packages.txt` so a new computer gets it, or write it as `-name` to keep it off new computers and stop the reminder (the window's [Apps page](apps.md#the-apps-page) does either with a button, **Save** or **Don't save**):
 
 ```text
 -cowsay   # just trying it

@@ -7,6 +7,7 @@ Which apps the setup installs, where each comes from, and the system parts that 
 **Contents**
 
 - [Installing the apps](#installing-the-apps)
+- [The Apps page](#the-apps-page)
 - [Where each app comes from](#where-each-app-comes-from)
 - [What else it sets up](#what-else-it-sets-up)
 - [Steam](#steam)
@@ -23,12 +24,36 @@ dot apps --yes        # Yes to everything without asking (--all and -y work too)
 dot apps --dry-run    # only checks the downloads, installs nothing
 ```
 
-It asks for your password once (GNOME's dialog; in a terminal without a desktop, sudo), for the app's root helper, which does only a fixed list of things ([details](maintenance.md#the-rust-app)). In the window, **Apps and firewall** shows the same checklist.
+It asks for your password once (GNOME's dialog; in a terminal without a desktop, sudo), for the app's root helper, which does only a fixed list of things ([details](maintenance.md#the-rust-app)). In the window, **Set up all…** on the [Apps page](#the-apps-page) shows the same checklist.
 
 It first asks whether to answer Yes to everything. Choose **Let me choose** to get one checklist of the apps not yet installed: all pre-ticked, <kbd>Space</kbd> unticks, <kbd>Enter</kbd> starts. The codecs' font licence is a checkbox in it.
 
 > [!NOTE]
 > **If the computer's clock is wrong** by more than 5 minutes (common in a VM resumed from a saved state), installs would fail with "Release file … is not valid yet". The script checks the clock against the internet first and offers to fix it. If another software update is already running, it waits for it instead of failing.
+
+## The Apps page
+
+In the window, **Apps and firewall** opens a list of every app the dotfiles know of, and the ones you installed yourself that they don't. They're grouped by where they come from: their makers, Ubuntu, Flathub, or elsewhere (a PPA or a downloaded `.deb`). Each shows its icon and name, a tag saying where it stands, and a button for what makes sense. A search box and filters (**Installed**, **Not installed**, **Not saved**) help in a long list. The setup jobs come last, under **Drivers and system**: the NVIDIA driver, Steam on the NVIDIA card, the weekly updates, the login screen, the firewall. Each shows whether it's done, with a **Set up** button if not.
+
+| Tag | Means | Buttons (the rest under ⋮) |
+|---|---|---|
+| **Installed** | Saved, and on this computer | **Remove…** |
+| **Not on this computer** | Saved, not installed here yet | **Install**, Leave off this computer, Remove from every computer |
+| **Left off this computer** | Saved, but this computer leaves it off | **Install**, Remove from every computer |
+| **Not saved** | Installed here, but a new computer wouldn't get it | **Save**, Don't save, Remove… |
+| **Not for new computers** | Kept off new computers on purpose (`-name` in its list) | **Save**, Remove… |
+| **Removed on another computer** | Removed on purpose elsewhere, still here | **Remove…**, Keep it |
+| **Removed** | Removed on purpose, not here either | **Install** |
+
+- **Install** goes through `dot apps` for that one app (its maker's source is checked as usual), or Flathub for a Flatpak app.
+- **Remove…** first shows what apt would remove with it, then asks: **Only This Computer** (it stays saved, and this computer leaves it off), or **Every Computer**. A Flatpak app's own files in `~/.var/app` stay.
+- **Save** adds it to `setup/apt-packages.txt` (with its name as the comment) or `setup/flatpaks.txt`. **Don't save** writes it as `-name` there. Apps from elsewhere can't be saved in a list, since a new computer lacks their source.
+
+The buttons change files in the dotfiles; `dot push` shares them with your other computers, as with any change.
+
+**Removed on every computer** is kept in [`setup/apps-removed.txt`](../setup/), by the words the website's choices use: `pkg:vlc`, `flatpak:org.gnome.Boxes`, `app:steam`. No list puts such an app on a new computer, and `dot push` doesn't save it again from a computer that still has it. A computer that still has it shows it as **Removed on another computer** here, and `dot check` lists it (✘) with the commands to remove it. To have it back, choose **Keep it** or **Install**.
+
+**Left off one computer** is kept in that computer's own `~/.config/dotfiles/choices`, as a `-pkg:vlc` line (the same file the website's choices go in). `dot install`, `dot apps` and `dot check` then skip it there, and it stays saved for the others.
 
 ## Where each app comes from
 

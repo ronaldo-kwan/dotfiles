@@ -330,6 +330,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
                 &apps::Options {
                     yes: o.yes,
                     dry_run: o.dry_run,
+                    only: None,
                 },
             ) {
                 0 => Outcome::Done,

@@ -18,12 +18,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Kind {
     Push,
     Pull,
     Install,
-    Apps,
+    /// dot apps: everything still to do, as a checklist; or, from the Apps page, just this
+    /// ("app:steam", "pkg:vlc", "nvidia"), without asking.
+    Apps(Option<String>),
     Upgrade,
     Check,
 }
@@ -84,7 +86,7 @@ struct Page {
 impl Ui {
     /// Opens a page for push or pull, and starts it.
     pub(crate) fn start_native(self: &Rc<Self>, kind: Kind) {
-        let p = Page::new(self, kind);
+        let p = Page::new(self, &kind);
         self.nav.push(&p.page);
         self.running.set(true);
         let (tx, rx) = async_channel::unbounded();
@@ -111,11 +113,14 @@ impl Ui {
                     },
                 )),
                 // Asks with a checklist first; root work goes through pkexec (one password).
-                Kind::Apps => Finished::Apps(apps::run(
+                Kind::Apps(only) => Finished::Apps(apps::run(
                     &paths,
                     &ui,
                     &Root::new(false),
-                    &apps::Options::default(),
+                    &apps::Options {
+                        only,
+                        ..apps::Options::default()
+                    },
                 )),
                 Kind::Upgrade => Finished::Upgrade(upgrade::run(
                     &paths,
@@ -145,12 +150,13 @@ impl Ui {
 }
 
 impl Page {
-    fn new(ui: &Rc<Ui>, kind: Kind) -> Rc<Page> {
+    fn new(ui: &Rc<Ui>, kind: &Kind) -> Rc<Page> {
         let title = match kind {
             Kind::Push => "Save to GitHub",
             Kind::Pull => "Get changes",
             Kind::Install => "Configs and desktop",
-            Kind::Apps => "Apps and firewall",
+            Kind::Apps(None) => "Apps and firewall",
+            Kind::Apps(Some(_)) => "Installing",
             Kind::Upgrade => "After an Ubuntu upgrade",
             Kind::Check => "Health check",
         };

@@ -259,7 +259,7 @@ pub fn title(e: &Entry) -> String {
 }
 
 /// The name without what's in brackets: "Claude Code".
-fn short(name: &str) -> &str {
+pub(crate) fn short(name: &str) -> &str {
     name.split(" (").next().unwrap_or(name)
 }
 
@@ -1837,12 +1837,15 @@ pub struct Options {
     pub yes: bool,
     /// Only say what it would do (downloads are still made and checked).
     pub dry_run: bool,
+    /// Only this, whatever this computer's choices say ("app:steam", "pkg:vlc", "nvidia"):
+    /// the window's Install and Set up buttons. Implies yes.
+    pub only: Option<String>,
 }
 
 const TOGETHER: &str = "Install: the apps above, together";
 
 /// Was this entry picked on the website? ("pkg:*": any Ubuntu app.)
-fn entry_chosen(choices: &crate::choices::Choices, choice: &str) -> bool {
+pub(crate) fn entry_chosen(choices: &crate::choices::Choices, choice: &str) -> bool {
     match choice.strip_suffix('*') {
         Some(prefix) => choices.chosen_any(prefix),
         None => choices.chosen(choice),
@@ -1851,7 +1854,15 @@ fn entry_chosen(choices: &crate::choices::Choices, choice: &str) -> bool {
 
 /// Runs dot apps. The exit code: 0 everything worked (or skipped), 1 a step failed.
 pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: &Options) -> u8 {
-    let choices = crate::choices::Choices::load(&paths.choices_file());
+    let choices = match &o.only {
+        Some(only) => crate::choices::Choices::from(only, "", None),
+        None => crate::choices::Choices::load(&paths.choices_file()),
+    };
+    // Removed on purpose (the window's Apps page): not put back, unless it's asked for.
+    let removed = match &o.only {
+        Some(_) => Default::default(),
+        None => crate::applist::Lists::read(paths).removed(),
+    };
     let ctx = Ctx {
         paths,
         choices: &choices,
@@ -1898,17 +1909,24 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         return 1;
     };
     let apps = Apps::new(&ctx, root, tmp.path().into());
-    let entries = entries();
+    // Just the one asked for, when it's one; else all of them, unchosen ones skipped.
+    let entries: Vec<Entry> = entries()
+        .into_iter()
+        .filter(|e| o.only.is_none() || entry_chosen(&choices, e.choice))
+        .collect();
 
     // What's already done, not needed, or still to do (quietly, before anything runs).
     let status: Vec<Option<Status>> = entries
         .iter()
-        .map(|e| entry_chosen(&choices, e.choice).then(|| apps.check(e).0))
+        .map(|e| {
+            (entry_chosen(&choices, e.choice) && !removed.contains(e.choice))
+                .then(|| apps.check(e).0)
+        })
         .collect();
 
     // One checklist of what's left, all ticked: untick what you don't want.
     let mut picked: Option<Vec<String>> = None;
-    if o.yes {
+    if o.yes || o.only.is_some() {
         apps.licence.set(Some(true));
     } else if !o.dry_run {
         let mut items = Vec::new();
@@ -1956,12 +1974,18 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
 
     // The apps (app:, pkg:) come first; their packages install together right before the
     // first entry that isn't one (the NVIDIA driver), which may need them installed.
-    let queue_at = entries
-        .iter()
-        .position(|e| !(e.choice.starts_with("app:") || e.choice.starts_with("pkg:")))
-        .unwrap_or(entries.len());
+    // (None when there are no apps: only setup jobs were asked for.)
+    let is_app = |e: &Entry| e.choice.starts_with("app:") || e.choice.starts_with("pkg:");
+    let queue_at = entries.iter().any(is_app).then(|| {
+        entries
+            .iter()
+            .position(|e| !is_app(e))
+            .unwrap_or(entries.len())
+    });
     let mut titles: Vec<String> = entries.iter().map(title).collect();
-    titles.insert(queue_at, TOGETHER.into());
+    if let Some(at) = queue_at {
+        titles.insert(at, TOGETHER.into());
+    }
     ui.event(Event::Plan(titles));
 
     let mut results = Vec::new();
@@ -1982,13 +2006,16 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         results.push((label, outcome, t0.elapsed().as_secs()));
     };
     for (i, e) in entries.iter().enumerate() {
-        if i == queue_at {
+        if Some(i) == queue_at {
             let b = begin(TOGETHER);
             end(b, TOGETHER.into(), apps.run_queued(&entries));
         }
         let label = title(e);
         let b = begin(&label);
         let outcome = match &status[i] {
+            None if removed.contains(e.choice) => {
+                Outcome::Skipped("removed on purpose (setup/apps-removed.txt)".into())
+            }
             None => Outcome::Skipped("not chosen".into()),
             Some(at_start) => {
                 let (now, notes) = apps.check(e);
@@ -2013,7 +2040,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         };
         end(b, label, outcome);
     }
-    if queue_at == entries.len() {
+    if queue_at == Some(entries.len()) {
         let b = begin(TOGETHER);
         end(b, TOGETHER.into(), apps.run_queued(&entries));
     }
