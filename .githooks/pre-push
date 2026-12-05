@@ -39,7 +39,13 @@ needs_rust() {
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (scripts/test-scripts.sh): only the function
 
 DOTFILES="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
-[[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$DOTFILES" ]] || exit 0
+# common_git <git command...>: the .git a repo shares with its worktrees, as a full path.
+common_git() ( d="$("$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && cd "$d" && pwd -P )
+# Only this repo, pushed from its own folder or a worktree of it (git worktree add), which
+# share one .git; not the vault, which has its own. (In a worktree git sets GIT_DIR for the
+# hook, so the hook's own repo is looked up without it.)
+here="$(common_git git)" ours="$(common_git env -u GIT_DIR -u GIT_WORK_TREE git -C "$DOTFILES")"
+[[ -n "$here" && "$here" == "$ours" ]] || exit 0
 
 zero=0000000000000000000000000000000000000000
 checked=" " rc=0 tmp=""
