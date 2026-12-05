@@ -355,6 +355,48 @@ mod tests {
         }
     }
 
+    mod invariants {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(512))]
+            /// Invariant: `distance` is a distance (edits from one word to the other): none
+            /// only between the same words, the same both ways, never more than going
+            /// through a third word, and between the difference in length and the longer
+            /// length.
+            #[test]
+            fn distance_is_a_distance(a in "[a-dé]{0,7}", b in "[a-dé]{0,7}", c in "[a-dé]{0,7}") {
+                let (ab, ba) = (distance(&a, &b), distance(&b, &a));
+                let len = |s: &str| s.chars().count();
+                prop_assert_eq!(ab, ba);
+                prop_assert_eq!(ab == 0, a == b);
+                prop_assert!(ab <= distance(&a, &c) + distance(&c, &b));
+                prop_assert!(ab >= len(&a).abs_diff(len(&b)) && ab <= len(&a).max(len(&b)));
+            }
+
+            /// Invariant: a suggestion only ever names commands dot has, every one that starts
+            /// with what was typed, or else the closest, fewer than 3 edits away.
+            #[test]
+            fn suggestions_are_real_commands(word in "[a-z]{1,9}") {
+                let Some(s) = suggest(&word) else {
+                    prop_assert!(COMMANDS.iter().all(|c| !c.name.starts_with(&word) && distance(&word, c.name) >= 3));
+                    return Ok(());
+                };
+                let named: Vec<&str> = s.split(" or ").map(|n| n.strip_prefix("dot ").unwrap()).collect();
+                prop_assert!(named.iter().all(|n| find(n).is_some()), "{}", s);
+                let starting: Vec<&str> = COMMANDS.iter().map(|c| c.name).filter(|n| n.starts_with(&word)).collect();
+                if starting.is_empty() {
+                    prop_assert_eq!(named.len(), 1);
+                    let best = COMMANDS.iter().map(|c| distance(&word, c.name)).min().unwrap();
+                    prop_assert!(distance(&word, named[0]) == best && best < 3);
+                } else {
+                    prop_assert_eq!(named, starting);
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_typo_gets_the_closest_command() {
         assert_eq!(suggest("psuh").as_deref(), Some("dot push"));

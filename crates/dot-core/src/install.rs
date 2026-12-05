@@ -446,23 +446,58 @@ fn download_extension(uuid: &str, gnome: &str, zip: &Path) -> Result<(), String>
     }
 }
 
-/// gsettings' list of strings ("['a', 'b']", or "@as []" when empty) as a list.
+/// gsettings' list of strings ("['a', 'b']", or "@as []" when empty) as a list. Each string
+/// is in ' or " quotes (gsettings picks " for one with a ' in it), with \ before a quote or
+/// a \ inside it, \n, \t, \r, \f, \v, \a and \b for those characters, and \uXXXX (or
+/// \UXXXXXXXX) for any other that isn't printable.
 pub fn gvariant_strings(text: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut rest = text.trim().trim_start_matches("@as").trim();
-    while let Some(start) = rest.find(['\'', '"']) {
-        let quote = rest[start..].chars().next().expect("found");
-        let after = &rest[start + 1..];
-        let Some(end) = after.find(quote) else { break };
-        out.push(after[..end].to_owned());
-        rest = &after[end + 1..];
+    let mut chars = text.trim().trim_start_matches("@as").chars();
+    while let Some(c) = chars.next() {
+        if c != '\'' && c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        loop {
+            match chars.next() {
+                None => return out,
+                Some(q) if q == c => break,
+                Some('\\') => match chars.next() {
+                    None => return out,
+                    Some(e) => s.push(match e {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        'f' => '\u{c}',
+                        'v' => '\u{b}',
+                        'a' => '\u{7}',
+                        'b' => '\u{8}',
+                        'u' | 'U' => {
+                            let n = if e == 'u' { 4 } else { 8 };
+                            let hex: String = chars.by_ref().take(n).collect();
+                            match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                                Some(ch) if hex.len() == n => ch,
+                                _ => return out,
+                            }
+                        }
+                        e => e,
+                    }),
+                },
+                Some(ch) => s.push(ch),
+            }
+        }
+        out.push(s);
     }
     out
 }
 
-/// A list of strings for gsettings, the way Python prints one: ['a', 'b'].
+/// A list of strings for gsettings, the way Python prints one: ['a', 'b'] (a ' or \ inside
+/// a string with a \ before it, so gsettings reads back the same strings).
 pub fn gvariant_list(items: &[String]) -> String {
-    let quoted: Vec<String> = items.iter().map(|i| format!("'{i}'")).collect();
+    let quoted: Vec<String> = items
+        .iter()
+        .map(|i| format!("'{}'", i.replace('\\', "\\\\").replace('\'', "\\'")))
+        .collect();
     format!("[{}]", quoted.join(", "))
 }
 
@@ -632,10 +667,10 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
         }
     }
     // (No saved dock: the one here stays.)
-    if let Ok(dock) = std::fs::read_to_string(setup.join("dock-favorites.txt")) {
+    if let Some(dock) = saved_dock(std::fs::read_to_string(setup.join("dock-favorites.txt")).ok()) {
         ctx.run(cmd(
             "gsettings",
-            &["set", "org.gnome.shell", "favorite-apps", dock.trim_end()],
+            &["set", "org.gnome.shell", "favorite-apps", &dock],
         ));
     }
     // Ptyxis keeps its colours in a profile with a different ID on each computer, made the
@@ -723,6 +758,24 @@ pub fn wallpaper(ctx: &Ctx) -> PathBuf {
         .join("Pictures/Wallpapers/current/catppuccin-tropic-island-night-16x9.jpg")
 }
 
+/// The wallpaper step's plan, from the saved wallpaper's bytes and those of the one in place:
+/// None, to skip (neither is there: the desktop's background is never set to a file that
+/// isn't there); else whether to copy the saved one in first (only when there is one, and
+/// it differs). Without a saved one, the one in place stays and is set.
+fn wallpaper_copy(saved: Option<&[u8]>, there: Option<&[u8]>) -> Option<bool> {
+    match (saved, there) {
+        (None, None) => None,
+        (Some(s), t) => Some(t != Some(s)),
+        (None, Some(_)) => Some(false),
+    }
+}
+
+/// The saved dock (setup/dock-favorites.txt, as gsettings printed it), if there's one to set:
+/// not when there's no file, or nothing in it.
+fn saved_dock(text: Option<String>) -> Option<String> {
+    text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
 fn wallpaper_step(ctx: &Ctx) -> Outcome {
     if !ctx.choices.chosen("desktop") {
         return not_chosen();
@@ -739,16 +792,16 @@ fn wallpaper_step(ctx: &Ctx) -> Outcome {
         .setup()
         .join("wallpaper")
         .join(wall.file_name().expect("a file"));
-    // Never the desktop's background set to a file that isn't there.
-    if !saved.is_file() && !wall.is_file() {
+    let Some(copy) = wallpaper_copy(
+        std::fs::read(&saved).ok().as_deref(),
+        std::fs::read(&wall).ok().as_deref(),
+    ) else {
         return Outcome::Skipped(format!(
             "no saved wallpaper (setup/wallpaper/{})",
             wall.file_name().expect("a file").to_string_lossy()
         ));
-    }
-    if std::fs::read(&saved).ok() != std::fs::read(&wall).ok()
-        && let Err(e) = ctx.copy_into(wall.parent().expect("a folder"), &[saved])
-    {
+    };
+    if copy && let Err(e) = ctx.copy_into(wall.parent().expect("a folder"), &[saved]) {
         ctx.warn(e);
         return Outcome::Failed("couldn't copy the wallpaper".into());
     }
@@ -1388,6 +1441,102 @@ mod tests {
         assert!(matches!(claude_settings(&ctx), Outcome::Done));
         assert!(crate::claude::credit_off(&file));
         assert_ne!(std::fs::read_to_string(&file).unwrap(), "[1, 2]");
+    }
+
+    mod wallpaper_and_dock {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Bug (80e98cb): dot install set the wallpaper from a file that wasn't saved.
+            /// Invariants: with neither a saved wallpaper nor one in place, nothing is set;
+            /// only a saved one is ever copied, and only over a different one; with only the
+            /// one in place, it stays. Counterexample (before): with a wallpaper in place but
+            /// none saved, it tried to copy the missing saved one, and the step failed.
+            #[test]
+            fn the_wallpaper_is_only_ever_a_real_file(
+                saved in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..3)),
+                there in proptest::option::of(proptest::collection::vec(any::<u8>(), 0..3)),
+            ) {
+                match wallpaper_copy(saved.as_deref(), there.as_deref()) {
+                    None => prop_assert!(saved.is_none() && there.is_none()),
+                    Some(copy) => {
+                        prop_assert!(saved.is_some() || there.is_some());
+                        prop_assert_eq!(copy, saved.is_some() && saved != there);
+                    }
+                }
+            }
+
+            /// Invariant: the dock is set only from a saved list with something in it, as it
+            /// was saved (no empty value, which gsettings refuses).
+            #[test]
+            fn the_dock_is_only_set_from_a_saved_list(text in proptest::option::of("[ \n]{0,2}(\\['[a-z.]{1,8}'\\])?[ \n]{0,2}")) {
+                let dock = saved_dock(text.clone());
+                let has = text.as_deref().is_some_and(|t| !t.trim().is_empty());
+                prop_assert_eq!(dock.is_some(), has);
+                if let Some(d) = dock {
+                    prop_assert_eq!(d.as_str(), text.as_deref().unwrap_or_default().trim());
+                }
+            }
+        }
+    }
+
+    mod gsettings_lists {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Strings with what's hard to quote: both quotes, \, control characters (no NUL,
+        /// which GVariant's strings can't hold), and beyond ASCII.
+        fn strings() -> impl Strategy<Value = Vec<String>> {
+            proptest::collection::vec("[a-z@.'\"\\\\\n\t\u{1}\u{7f}é☃ ]{0,8}", 0..5)
+        }
+
+        /// gsettings, with settings in a keyfile of its own (this desktop's are never read or
+        /// changed). None without gsettings or GNOME Shell's settings schema.
+        fn gsettings(dir: &Path, args: &[&str]) -> Option<String> {
+            let out = Command::new("gsettings")
+                .args(args)
+                .env("GSETTINGS_BACKEND", "keyfile")
+                .env("XDG_CONFIG_HOME", dir)
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Invariant: a list written for gsettings reads back as the same strings.
+            /// Counterexample (before): a ' or \ inside a string wasn't escaped, so the list
+            /// either didn't parse or read back as other strings.
+            #[test]
+            fn a_list_reads_back_the_same(items in strings()) {
+                prop_assert_eq!(gvariant_strings(&gvariant_list(&items)), items);
+            }
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(24))]
+            /// Invariant, against gsettings itself: what dot install writes, gsettings stores
+            /// as those strings, and what gsettings prints, dot install reads as them.
+            /// Counterexample (before): gsettings prints a string with a ' in " quotes and
+            /// control characters as \uXXXX, which read back as other strings.
+            #[test]
+            fn gsettings_agrees(items in strings()) {
+                let t = tempfile::tempdir().unwrap();
+                let key = ["set", "org.gnome.shell", "enabled-extensions"];
+                if gsettings(t.path(), &["list-keys", "org.gnome.shell"]).is_none() {
+                    return Ok(()); // no gsettings or schema here: GitHub's desktop job has them
+                }
+                let list = gvariant_list(&items);
+                prop_assert!(gsettings(t.path(), &[key[0], key[1], key[2], &list]).is_some(), "{}", list);
+                let got = gsettings(t.path(), &["get", key[1], key[2]]).unwrap();
+                prop_assert_eq!(gvariant_strings(&got), items, "{}", got);
+            }
+        }
     }
 
     #[test]

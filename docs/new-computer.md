@@ -52,7 +52,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main/bo
 ```
 
 1. `bootstrap.sh` first checks the system, then installs git and gh, downloads the dotfiles to `~/code/github/dotfiles`, installs the dot app (the release pinned in `dist/app.pin`, used only if its SHA-256 matches) and starts `dot fresh`. The repo is public, so no GitHub sign-in is needed.
-   - On another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or a desktop other than GNOME, it says why and asks before changing anything (<kbd>Enter</kbd> = no). To try it there without the question, put `DOTFILES_ANY_SYSTEM=1` in front of the command. On anything else it stops.
+   - On another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or a desktop other than GNOME, it says why and asks before changing anything (<kbd>Enter</kbd> = no); `--yes` doesn't answer that question, so `dot fresh --yes` stops there without changing anything. To try it there without the question, put `DOTFILES_ANY_SYSTEM=1` in front of the command. On anything else it stops.
 2. The first time, it asks your **name and email for git commits**. <kbd>Enter</kbd> keeps the suggestion from `setup/git-identity`. They're saved in `~/.config/git/user.gitconfig`, on this computer only.
 3. It asks **how questions should be answered**. Press <kbd>Enter</kbd> on **Yes to everything**, type your password once, and walk away.
 

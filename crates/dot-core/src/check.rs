@@ -1839,6 +1839,40 @@ fn open_detached(program: &str, args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    mod kernels {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Kernel versions as Ubuntu names them: 6.17.0-8-generic, 6.8.0-1012-oem.
+        fn kernel() -> impl Strategy<Value = String> {
+            (
+                1u32..8,
+                0u32..20,
+                0u32..3,
+                0u32..1200,
+                prop_oneof![Just("generic"), Just("oem"), Just("lowlatency")],
+            )
+                .prop_map(|(a, b, c, d, e)| format!("{a}.{b}.{c}-{d}-{e}"))
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(64))]
+            /// Invariant: kernels are put in the order `sort -V` puts them (dot check takes
+            /// the newest one before this kernel as the one to start instead).
+            #[test]
+            fn kernels_in_sort_v_order(set in proptest::collection::btree_set(kernel(), 2..8)) {
+                let mut ours: Vec<String> = set.into_iter().collect();
+                ours.sort_by(|a, b| version_cmp(a, b));
+                let out = Command::new("sh")
+                    .args(["-c", &format!("printf '%s\\n' {} | sort -V", ours.join(" "))])
+                    .output()
+                    .unwrap();
+                let theirs: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(str::to_owned).collect();
+                prop_assert_eq!(ours, theirs);
+            }
+        }
+    }
+
     #[test]
     fn apps_installed_by_hand_from_apts_history() {
         let history = "\

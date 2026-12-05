@@ -122,3 +122,50 @@ fn a_dry_run_fails_no_step() {
         assert_ne!(*how, "FAILED", "{title}");
     }
 }
+
+mod yes_isnt_consent {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// An /etc/os-release and a desktop the dotfiles aren't made for, but that the check asks
+    /// about rather than refusing: Ubuntu of another version, a system based on Ubuntu, or
+    /// Ubuntu 26.04 with another desktop.
+    fn system() -> impl Strategy<Value = (String, &'static str)> {
+        let os = prop_oneof![
+            "2[0-5]\\.(04|10)".prop_map(|v| format!("ID=ubuntu\nVERSION_ID=\"{v}\"\n")),
+            Just("ID=ubuntu\nVERSION_ID=\"26.04\"\n".to_owned()),
+            ("linuxmint|pop|zorin|elementary", "[0-9]{1,2}").prop_map(|(id, v)| format!(
+                "ID={id}\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"{v}\"\n"
+            )),
+        ];
+        let desktop = prop_oneof![
+            Just("ubuntu:GNOME"),
+            Just("GNOME"),
+            Just("KDE"),
+            Just("X-Cinnamon"),
+            Just("XFCE")
+        ];
+        (os, desktop).prop_filter("one the check asks about", |(os, d)| {
+            !(os.contains("ID=ubuntu\n") && os.contains("26.04") && d.contains("GNOME"))
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 16, failure_persistence: None, ..ProptestConfig::default() })]
+        /// Bug (0a5e554), back in the Rust app: --yes said yes to "Carry on anyway?" on a
+        /// system the dotfiles aren't made for. Invariant: on any such system, dot fresh
+        /// --yes stops at the system check, before any step, and says how to carry on.
+        #[test]
+        fn dot_fresh_yes_stops_at_the_system_check((os, desktop) in system()) {
+            let t = tempfile::tempdir().unwrap();
+            let file = t.path().join("os-release");
+            std::fs::write(&file, &os).unwrap();
+            let mut fresh = common::dot();
+            fresh.args(["fresh", "--yes", "--dry-run"]).env("DOTFILES", repo());
+            let (said, code) = check(&mut fresh, &file, desktop, false);
+            prop_assert_eq!(code, 1, "{}", said);
+            prop_assert!(said.contains("--yes doesn't answer this one"), "{}", said);
+            prop_assert!(!said.contains("Carrying on") && !said.contains("Summary"), "{}", said);
+        }
+    }
+}

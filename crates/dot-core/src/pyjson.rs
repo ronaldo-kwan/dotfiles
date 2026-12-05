@@ -143,6 +143,87 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    mod as_python {
+        use super::*;
+        use proptest::prelude::*;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        /// Any JSON value serde_json can hold: whole numbers of either sign and size, floats of
+        /// any size, and strings with quotes, controls, and characters past ASCII and past
+        /// the 16-bit ones.
+        fn value() -> impl Strategy<Value = Value> {
+            let leaf = prop_oneof![
+                Just(Value::Null),
+                any::<bool>().prop_map(Value::Bool),
+                any::<i64>().prop_map(Value::from),
+                any::<u64>().prop_map(Value::from),
+                any::<f64>()
+                    .prop_filter("finite", |f| f.is_finite())
+                    .prop_map(Value::from),
+                prop_oneof![
+                    Just(1e16),
+                    Just(1e-4),
+                    Just(1e-5),
+                    Just(-0.0),
+                    Just(0.5),
+                    Just(1e16 - 2.0)
+                ]
+                .prop_map(Value::from),
+                "[ -~\"\\\\\n\t\u{0}\u{1f}\u{7f}\u{80}é\u{2028}☃😀]{0,8}".prop_map(Value::String),
+            ];
+            leaf.prop_recursive(3, 24, 4, |inner| {
+                prop_oneof![
+                    proptest::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+                    proptest::collection::btree_map("[a-zé😀\"]{0,4}", inner, 0..4)
+                        .prop_map(|m| Value::Object(m.into_iter().collect())),
+                ]
+            })
+        }
+
+        /// What Python's json.dumps writes for it (sort_keys, with this indent; none: the
+        /// compact separators). None without python3.
+        fn python(v: &Value, indent: Option<usize>) -> Option<String> {
+            let args = match indent {
+                Some(n) => format!("indent={n}"),
+                None => "separators=(',', ':')".to_owned(),
+            };
+            let code = format!(
+                "import json, sys; sys.stdout.write(json.dumps(json.load(sys.stdin), sort_keys=True, {args}))"
+            );
+            let mut child = Command::new("python3")
+                .args(["-I", "-c", &code])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .ok()?;
+            child
+                .stdin
+                .take()?
+                .write_all(serde_json::to_string(v).ok()?.as_bytes())
+                .ok()?;
+            let out = child.wait_with_output().ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8(out.stdout).unwrap())
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(96))]
+            /// Invariant: byte for byte what Python's json.dumps writes, so a file the bash and
+            /// Python scripts wrote doesn't change when the app writes it again; and it reads
+            /// back as the same value.
+            #[test]
+            fn byte_for_byte_as_python(v in value(), indent in prop_oneof![Just(None), Just(Some(1)), Just(Some(2))]) {
+                let ours = dumps(&v, indent);
+                prop_assert_eq!(serde_json::from_str::<Value>(&ours).unwrap(), v.clone());
+                if let Some(theirs) = python(&v, indent) {
+                    prop_assert_eq!(ours, theirs);
+                }
+            }
+        }
+    }
+
     #[test]
     fn floats_as_python_writes_them() {
         for (f, want) in [

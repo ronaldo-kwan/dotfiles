@@ -60,8 +60,9 @@ pub struct Options {
 /// Is this a system the dotfiles are made for? Ubuntu 26.04 with GNOME carries on without a
 /// word. Another Ubuntu version, an Ubuntu-based system or another desktop says why and asks
 /// first (DOTFILES_ANY_SYSTEM=1 carries on); anything else stops before changing anything.
+/// `yes` (dot fresh --yes) isn't a yes to that: with it, it stops there instead of asking.
 /// Err(exit code) to stop. The same as check_system in bootstrap.sh (tests/fresh.rs checks).
-pub fn check_system(ui: &dyn Ui, os_release: &Path) -> Result<(), u8> {
+pub fn check_system(ui: &dyn Ui, os_release: &Path, yes: bool) -> Result<(), u8> {
     if std::env::var_os("DOTFILES_SYSTEM_CHECKED").is_some_and(|v| !v.is_empty()) {
         return Ok(()); // bootstrap.sh checked already
     }
@@ -116,6 +117,13 @@ pub fn check_system(ui: &dyn Ui, os_release: &Path) -> Result<(), u8> {
             "  Carrying on (DOTFILES_ANY_SYSTEM is set).".into(),
         ));
         return Ok(());
+    }
+    // --yes answers every question yes, so it can't be asked this one.
+    if yes {
+        ui.event(Event::Text(
+            "--yes doesn't answer this one: run dot fresh without it to be asked, or set DOTFILES_ANY_SYSTEM=1.\nNothing was changed.".into(),
+        ));
+        return Err(1);
     }
     let go_on = ui.ask(Question::YesNo {
         text: "Carry on anyway?".into(),
@@ -387,7 +395,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     let os_release = std::env::var_os("OS_RELEASE_FILE")
         .map(Into::into)
         .unwrap_or_else(|| std::path::PathBuf::from("/etc/os-release"));
-    if let Err(code) = check_system(ui, &os_release) {
+    if let Err(code) = check_system(ui, &os_release, o.yes) {
         return code;
     }
     if !o.yes

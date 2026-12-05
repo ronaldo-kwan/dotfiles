@@ -34,7 +34,7 @@ const ANTHROPIC_KEY: &str = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE";
 const BRAVE_KEYS: &str = "DBF1A116C220B8C7164F98230686B78420038257 47D32A74E9A9E013A4B4926C68D513D36A73CD96 B2A3DCA350E67256740DF904DE4EC67BE4B0DCA0";
 
 /// Whether an entry is done already, and what to say about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Done,
     /// Not needed on this computer (no NVIDIA card, no GNOME login screen).
@@ -543,8 +543,7 @@ impl<'a> Apps<'a> {
         }
         let shortcut = std::fs::read_to_string(self.steam_shortcut()).unwrap_or_default();
         let done = nvidia_major().is_some_and(|m| installed(&format!("libnvidia-gl-{m}:i386")))
-            && shortcut.lines().any(|l| l == "PrefersNonDefaultGPU=true")
-            && !shortcut.lines().any(|l| l == "Name=Install Steam");
+            && steam_shortcut_ok(&shortcut);
         (done_if(done), vec![])
     }
 
@@ -958,13 +957,11 @@ impl<'a> Apps<'a> {
         if !installed(&lib) {
             self.apt(AptAction::Install, &[&lib])?;
         }
-        // 2. A copy of Steam's shortcut that asks for the NVIDIA card, so games run on it.
-        // Ubuntu's steam-installer names its shortcut "Install Steam" even once Steam is
-        // installed, so the copy is renamed "Steam".
+        // 2. A copy of Steam's shortcut that asks for the NVIDIA card, so games run on it
+        // (steam_for_nvidia).
         let shortcut = self.steam_shortcut();
         let text = std::fs::read_to_string(&shortcut).unwrap_or_default();
-        let on_nvidia = text.lines().any(|l| l == "PrefersNonDefaultGPU=true");
-        if on_nvidia && !text.lines().any(|l| l == "Name=Install Steam") {
+        if steam_shortcut_ok(&text) {
             return Ok(());
         }
         if self.ctx.dry_run {
@@ -974,33 +971,18 @@ impl<'a> Apps<'a> {
             ));
             return Ok(());
         }
-        let base = if on_nvidia {
+        // The copy there is kept (with any change of yours); without one, Ubuntu's.
+        let base = if has_desktop_entry(&text) {
             text
         } else {
             let ubuntu = std::fs::read_to_string("/usr/share/applications/steam.desktop")
                 .map_err(|e| e.to_string())?;
-            let mut out = String::new();
-            for l in ubuntu.lines() {
-                out += l;
-                out += "\n";
-                if l == "[Desktop Entry]" {
-                    out += "PrefersNonDefaultGPU=true\n";
-                }
+            if !has_desktop_entry(&ubuntu) {
+                return Err("Ubuntu's Steam shortcut has no [Desktop Entry]".into());
             }
-            out
+            ubuntu
         };
-        let fixed = base
-            .lines()
-            .map(|l| {
-                if l == "Name=Install Steam" {
-                    "Name=Steam"
-                } else {
-                    l
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
+        let fixed = steam_for_nvidia(&base);
         std::fs::create_dir_all(shortcut.parent().expect("a folder")).map_err(|e| e.to_string())?;
         std::fs::write(&shortcut, fixed).map_err(|e| e.to_string())?;
         self.line("Steam now starts on the NVIDIA card (quit Steam fully first if it's open)");
@@ -1207,6 +1189,64 @@ fn fetch(url: &str, to: &Path) -> Result<(), String> {
     }
 }
 
+/// How a dot apps step ends without running, or None to run it: from how it stood when the
+/// checklist was made, how it stands now, and whether it was ticked (None: no checklist).
+/// Not needed or done already: not run (a dry run checks a done one's download anyway).
+/// Unticked: not run. Only what was to do at the start was in the checklist, so one that
+/// became needed since (Steam on the NVIDIA card, once Steam is in) follows from what was
+/// ticked, and runs.
+fn without_running(
+    at_start: Status,
+    now: Status,
+    ticked: Option<bool>,
+    dry_run: bool,
+) -> Option<Outcome> {
+    match now {
+        Status::NotNeeded => Some(Outcome::Skipped("not needed".into())),
+        Status::Done if !dry_run => Some(Outcome::Done),
+        _ if at_start == Status::Todo && ticked == Some(false) => {
+            Some(Outcome::Skipped("not chosen".into()))
+        }
+        _ => None,
+    }
+}
+
+/// Does this .desktop file have its main section?
+fn has_desktop_entry(text: &str) -> bool {
+    text.lines().any(|l| l == "[Desktop Entry]")
+}
+
+/// Steam's shortcut made to start on the NVIDIA card, so games run on it: in its [Desktop
+/// Entry], PrefersNonDefaultGPU=true and no other value for it (GLib reads the last one, so a
+/// =false left after it would win). And named Steam: Ubuntu's steam-installer names its
+/// shortcut "Install Steam" even once Steam is installed. Everything else as it was.
+fn steam_for_nvidia(shortcut: &str) -> String {
+    let mut out = String::new();
+    let mut in_entry = false;
+    for l in shortcut.lines() {
+        if l.starts_with('[') {
+            in_entry = l == "[Desktop Entry]";
+        } else if in_entry && l.starts_with("PrefersNonDefaultGPU=") {
+            continue;
+        }
+        out += if in_entry && l == "Name=Install Steam" {
+            "Name=Steam"
+        } else {
+            l
+        };
+        out += "\n";
+        if l == "[Desktop Entry]" {
+            out += "PrefersNonDefaultGPU=true\n";
+        }
+    }
+    out
+}
+
+/// Is Steam's shortcut already the one [`steam_for_nvidia`] makes?
+fn steam_shortcut_ok(text: &str) -> bool {
+    has_desktop_entry(text) && steam_for_nvidia(text) == text
+}
+
 /// Is this apt package installed? A pattern with * ("nvidia-driver-*") means any package it
 /// matches; name:arch (libnvidia-gl-595:i386) works too.
 pub fn installed(pattern: &str) -> bool {
@@ -1218,9 +1258,16 @@ pub fn installed_in(list: &str, pattern: &str) -> bool {
     list.lines().any(|l| {
         let f: Vec<&str> = l.split('\t').collect();
         f.len() == 3
-            && f[0].contains("install ok installed")
+            && installed_status(f[0])
             && (glob(pattern, f[1]) || glob(pattern, &format!("{}:{}", f[1], f[2])))
     })
+}
+
+/// Is a package with this dpkg status ("<wanted> <error> <state>": "install ok installed")
+/// installed? Its state says so, whatever is wanted of it: a held package ("hold ok
+/// installed") is installed too.
+fn installed_status(status: &str) -> bool {
+    status.split_whitespace().nth(2) == Some("installed")
 }
 
 /// dpkg-query's list of packages, read again only when dpkg's database has changed since
@@ -1287,11 +1334,18 @@ pub fn has_nvidia() -> bool {
     })
 }
 
+/// [`has_nvidia`], in lspci's list ("<slot> <class>: <device>" lines): a display device
+/// (VGA, 3D or display controller) made by NVIDIA. Its audio or USB parts don't count, and
+/// neither does the slot (bus 3d is a slot, not a 3D controller).
 pub fn has_nvidia_in(lspci: &str) -> bool {
     lspci.lines().any(|l| {
-        let l = l.to_lowercase();
-        l.find("nvidia")
-            .is_some_and(|n| ["vga", "3d", "display"].iter().any(|k| l[..n].contains(k)))
+        let Some((class, device)) = l.split_once(' ').and_then(|(_, rest)| rest.split_once(':'))
+        else {
+            return false;
+        };
+        let class = class.to_lowercase();
+        ["vga", "3d", "display"].iter().any(|k| class.contains(k))
+            && device.to_lowercase().contains("nvidia")
     })
 }
 
@@ -1312,7 +1366,7 @@ fn nvidia_major() -> Option<String> {
             .ok()?;
         String::from_utf8_lossy(&out.stdout)
             .lines()
-            .filter(|l| l.contains("install ok installed"))
+            .filter(|l| installed_status(l.split_once(' ').map_or("", |(_, s)| s)))
             .find_map(|l| {
                 let digits: String = l
                     .split_whitespace()
@@ -1513,6 +1567,199 @@ mod tests {
         assert_eq!(done, Err("couldn't install: VS Code".into()));
         assert_eq!(ran.len(), 5);
         assert_eq!(ran[4], "sudo apt-get install -y vlc qbittorrent");
+    }
+
+    mod packages_and_cards {
+        use super::*;
+        use proptest::prelude::*;
+
+        const WANTED: &[&str] = &["install", "hold", "deinstall", "purge", "unknown"];
+        const STATES: &[&str] = &[
+            "installed",
+            "not-installed",
+            "config-files",
+            "half-installed",
+            "unpacked",
+            "half-configured",
+            "triggers-awaited",
+            "triggers-pending",
+        ];
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Invariant: a package counts as installed exactly when dpkg's state for it is
+            /// "installed", whatever is wanted of it. Counterexample (before): a held package
+            /// ("hold ok installed") wasn't, so dot check called it missing and dot apps
+            /// tried to install it again.
+            #[test]
+            fn installed_is_what_dpkg_says_is_installed(
+                lines in proptest::collection::vec(
+                    (0..WANTED.len(), 0..STATES.len(), "[a-z][a-z0-9+.-]{1,8}", prop_oneof![Just("amd64"), Just("i386"), Just("all")]),
+                    0..8,
+                ),
+                pick in any::<proptest::sample::Index>(),
+            ) {
+                let list: String = lines
+                    .iter()
+                    .map(|(w, s, p, a)| format!("{} ok {}\t{p}\t{a}\n", WANTED[*w], STATES[*s]))
+                    .collect();
+                let names: Vec<&str> = lines.iter().map(|l| l.2.as_str()).chain(["absent"]).collect();
+                let name = names[pick.index(names.len())];
+                let expected = lines.iter().any(|(_, s, p, _)| p == name && STATES[*s] == "installed");
+                prop_assert_eq!(installed_in(&list, name), expected, "{}", list);
+                let arch = lines.iter().find(|l| l.2 == name).map(|l| l.3);
+                if let Some(arch) = arch {
+                    let with_arch = format!("{name}:{arch}");
+                    let expected = lines.iter().any(|(_, s, p, a)| *p == name && *a == arch && STATES[*s] == "installed");
+                    prop_assert_eq!(installed_in(&list, &with_arch), expected, "{}", list);
+                }
+            }
+
+            /// Invariant: `glob` is the shell's * (anything, nothing included) and nothing
+            /// else: it agrees with the same pattern as a regular expression.
+            #[test]
+            fn glob_is_star_for_anything(pattern in "[ab:*-]{0,7}", name in "[ab:-]{0,9}") {
+                let re = format!(
+                    "^{}$",
+                    pattern.split('*').map(regex::escape).collect::<Vec<_>>().join(".*")
+                );
+                prop_assert_eq!(glob(&pattern, &name), regex::Regex::new(&re).unwrap().is_match(&name));
+            }
+
+            /// Invariant: an NVIDIA card is a display device (VGA, 3D or display controller)
+            /// made by NVIDIA; the slot doesn't count. Counterexample (before): an NVIDIA audio
+            /// part on bus 3d ("3d:00.1 Audio device: NVIDIA") counted as a 3D controller.
+            #[test]
+            fn an_nvidia_card_is_an_nvidia_display_device(
+                devices in proptest::collection::vec(
+                    ("[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]",
+                     prop_oneof![Just("VGA compatible controller"), Just("3D controller"),
+                                 Just("Display controller"), Just("Audio device"),
+                                 Just("USB controller"), Just("Serial bus controller")],
+                     prop_oneof![Just("NVIDIA Corporation"), Just("Intel Corporation"),
+                                 Just("Advanced Micro Devices, Inc. [AMD/ATI]")],
+                     "[ -~]{0,20}"),
+                    0..5,
+                ),
+            ) {
+                let lspci: String = devices.iter().map(|(s, c, v, r)| format!("{s} {c}: {v} {r}\n")).collect();
+                let expected = devices.iter().any(|(_, c, v, _)| {
+                    ["VGA", "3D", "Display"].iter().any(|k| c.starts_with(k)) && v.starts_with("NVIDIA")
+                });
+                prop_assert_eq!(has_nvidia_in(&lspci), expected, "{}", lspci);
+            }
+        }
+
+        fn status() -> impl Strategy<Value = Status> {
+            prop_oneof![
+                Just(Status::Todo),
+                Just(Status::Done),
+                Just(Status::NotNeeded)
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Bug (6b2ea3c): with the checklist answered, a step that became needed during the
+            /// run (Steam on the NVIDIA card, once Steam was installed) was skipped as not
+            /// chosen, though it was never offered. Invariants: a step not offered (not to do
+            /// at the start) is never "not chosen"; an unticked one never runs; one not needed,
+            /// or done (outside a dry run), never runs; anything else does.
+            #[test]
+            fn what_runs(at_start in status(), now in status(), ticked in proptest::option::of(any::<bool>()), dry_run in any::<bool>()) {
+                let how = without_running(at_start, now, ticked, dry_run);
+                let not_chosen = how == Some(Outcome::Skipped("not chosen".into()));
+                if at_start != Status::Todo {
+                    prop_assert!(!not_chosen);
+                }
+                let runs = how.is_none();
+                if at_start == Status::Todo && ticked == Some(false) {
+                    prop_assert!(!runs);
+                }
+                if now == Status::NotNeeded || (now == Status::Done && !dry_run) {
+                    prop_assert!(!runs);
+                }
+                let should_run = now == Status::Todo || (now == Status::Done && dry_run);
+                let unticked = at_start == Status::Todo && ticked == Some(false);
+                prop_assert_eq!(runs, should_run && !unticked);
+            }
+        }
+
+        /// A Steam shortcut: [Desktop Entry] with lines of any kind, an action section after.
+        fn shortcut() -> impl Strategy<Value = String> {
+            let line = prop_oneof![
+                "[A-Z][a-z]{0,6}=[ -~]{0,10}",
+                Just("Name=Install Steam".to_owned()),
+                Just("Name=Steam".to_owned()),
+                Just("PrefersNonDefaultGPU=false".to_owned()),
+                Just("PrefersNonDefaultGPU=true".to_owned()),
+            ];
+            (
+                proptest::collection::vec(line.clone(), 0..6),
+                proptest::collection::vec(line, 0..3),
+                any::<bool>(),
+            )
+                .prop_map(|(entry, action, newline)| {
+                    let mut s = format!("[Desktop Entry]\n{}", entry.join("\n"));
+                    if !action.is_empty() {
+                        s += &format!("\n[Desktop Action Store]\n{}", action.join("\n"));
+                    }
+                    if newline {
+                        s += "\n";
+                    }
+                    s
+                })
+        }
+
+        /// The [Desktop Entry] section's lines.
+        fn entry(text: &str) -> Vec<&str> {
+            text.lines()
+                .skip_while(|l| *l != "[Desktop Entry]")
+                .skip(1)
+                .take_while(|l| !l.starts_with('['))
+                .collect()
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(256))]
+            /// Bug (0778c6d): the NVIDIA copy of Steam's shortcut kept Ubuntu's name, "Install
+            /// Steam". Invariant: from any shortcut, the copy has exactly one
+            /// PrefersNonDefaultGPU in its [Desktop Entry], =true, is named Steam there, keeps
+            /// every other line in order, and counts as done (so dot check and dot apps agree,
+            /// and a second run changes nothing). Counterexample (before): a shortcut that
+            /// already said PrefersNonDefaultGPU=false kept it after the =true, and GLib reads
+            /// the last one.
+            #[test]
+            fn steams_shortcut_starts_on_nvidia_named_steam(s in shortcut()) {
+                let fixed = steam_for_nvidia(&s);
+                prop_assert!(steam_shortcut_ok(&fixed), "{}", fixed);
+                prop_assert_eq!(steam_for_nvidia(&fixed), fixed.clone());
+                let e = entry(&fixed);
+                let prefers: Vec<&&str> = e.iter().filter(|l| l.starts_with("PrefersNonDefaultGPU=")).collect();
+                prop_assert_eq!(prefers, vec![&"PrefersNonDefaultGPU=true"]);
+                prop_assert!(!e.contains(&"Name=Install Steam"));
+                let kept = |t: &str| -> Vec<String> {
+                    let mut in_entry = false;
+                    t.lines().filter_map(|l| {
+                        if l.starts_with('[') { in_entry = l == "[Desktop Entry]"; }
+                        if in_entry && l.starts_with("PrefersNonDefaultGPU=") { return None; }
+                        Some(if in_entry && l == "Name=Install Steam" { "Name=Steam".into() } else { l.to_owned() })
+                    }).collect()
+                };
+                prop_assert_eq!(kept(&fixed), kept(&s));
+            }
+
+            /// Done means the shortcut starts on the NVIDIA card and is named Steam, for any
+            /// text at all.
+            #[test]
+            fn done_means_nvidia_and_named_steam(s in prop_oneof![shortcut(), "[ -~\n]{0,60}"]) {
+                if steam_shortcut_ok(&s) {
+                    let e = entry(&s);
+                    prop_assert_eq!(e.iter().filter(|l| l.starts_with("PrefersNonDefaultGPU=")).collect::<Vec<_>>(), vec![&"PrefersNonDefaultGPU=true"]);
+                    prop_assert!(!e.contains(&"Name=Install Steam"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1748,19 +1995,14 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
                 for n in notes {
                     ctx.line(n);
                 }
-                // Only what was to do at the start was in the checklist; one that became
-                // needed since (Steam on the NVIDIA card, once Steam is in) follows from it.
-                let unticked = picked
-                    .as_ref()
-                    .is_some_and(|p| *at_start == Status::Todo && !p.contains(&i.to_string()));
-                match now {
-                    Status::NotNeeded => Outcome::Skipped("not needed".into()),
-                    Status::Done if !o.dry_run => {
+                let ticked = picked.as_ref().map(|p| p.contains(&i.to_string()));
+                match without_running(*at_start, now, ticked, o.dry_run) {
+                    Some(Outcome::Done) => {
                         ctx.line("already done");
                         Outcome::Done
                     }
-                    _ if unticked => Outcome::Skipped("not chosen".into()),
-                    now => {
+                    Some(outcome) => outcome,
+                    None => {
                         if now == Status::Done {
                             ctx.note("already done (checking the download anyway)");
                         }

@@ -17,17 +17,6 @@ use crate::step::{have, output, unfill_home};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// A program's output whether or not it worked (as `$(…)` and `>` in a script take it).
-fn output_anyway(program: &str, args: &[&str]) -> String {
-    Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
-}
-
 /// All of dconf's settings, from one `dconf dump /`, read as `dconf dump <folder>` and
 /// `dconf read <key>` would (the same text, for every folder and key: checked against them on
 /// a real desktop). One dconf in place of two dozen. None if dconf couldn't be read.
@@ -124,54 +113,72 @@ pub fn write(paths: &Paths, dir: &Path) -> Result<(), String> {
     })
 }
 
-/// [`write`], all but VS Code's extensions.
+/// [`write`], all but VS Code's extensions. A setting that couldn't be read never replaces
+/// a saved file: that file is left as it was, and Err says which.
 fn write_the_rest(paths: &Paths, choices: &Choices, dir: &Path) -> Result<(), String> {
-    let mut failed = Ok(());
+    let mut left: Vec<&str> = Vec::new();
     if have("flatpak") {
         flatpaks(choices, dir);
     }
     if have("dconf") && choices.chosen("desktop") {
-        let d = Dconf::load();
-        // (As a script's `$(dconf …)` takes it: nothing, when dconf couldn't be read.)
-        let dump = |folder: &str| d.as_ref().map(|d| d.dump(folder)).unwrap_or_default();
-        let read = |key: &str| d.as_ref().map(|d| d.read(key)).unwrap_or_default();
-        let shell = |key: &str| output_anyway("gsettings", &["get", "org.gnome.shell", key]);
-        let _ = std::fs::write(
-            dir.join("gnome-desktop.dconf"),
-            gnome_desktop(dump, read, shell),
-        );
-        let _ = std::fs::write(
-            dir.join("gnome-shortcuts.dconf"),
-            dump("/org/gnome/settings-daemon/plugins/media-keys/"),
-        );
-        let _ = std::fs::write(
-            dir.join("gnome-extension-settings.dconf"),
-            extension_settings(&dump("/org/gnome/shell/extensions/")),
-        );
-        // Shortcuts, power, sound, Files, file dialogs, search order, backups, app settings.
-        match &d {
+        match Dconf::load() {
             Some(d) => {
-                let text = desktop_settings(d, &paths.home);
-                let _ = replace(&dir.join("desktop-settings.dconf"), text.as_bytes());
-            }
-            None => {
-                failed = Err(
-                    "couldn't read the desktop settings; setup/desktop-settings.dconf left as it was"
-                        .into(),
+                let dump = |folder: &str| d.dump(folder);
+                let shell = |key: &str| output("gsettings", &["get", "org.gnome.shell", key]);
+                match gnome_desktop(dump, |key| d.read(key), shell) {
+                    Some(text) => {
+                        let _ = replace(&dir.join("gnome-desktop.dconf"), text.as_bytes());
+                    }
+                    None => left.push("gnome-desktop.dconf"),
+                }
+                let _ = replace(
+                    &dir.join("gnome-shortcuts.dconf"),
+                    dump("/org/gnome/settings-daemon/plugins/media-keys/").as_bytes(),
+                );
+                let _ = replace(
+                    &dir.join("gnome-extension-settings.dconf"),
+                    extension_settings(&dump("/org/gnome/shell/extensions/")).as_bytes(),
+                );
+                // Shortcuts, power, sound, Files, file dialogs, search order, backups, app
+                // settings.
+                let _ = replace(
+                    &dir.join("desktop-settings.dconf"),
+                    desktop_settings(&d, &paths.home).as_bytes(),
                 );
             }
+            None => left.extend(DESKTOP_FILES),
         }
     }
     // Apps that start at login, default apps, qBittorrent, Obsidian settings
     app_settings(paths, choices, dir);
     if have("gsettings") && choices.chosen("desktop") {
-        let _ = std::fs::write(
-            dir.join("dock-favorites.txt"),
-            output_anyway("gsettings", &["get", "org.gnome.shell", "favorite-apps"]),
-        );
+        match output("gsettings", &["get", "org.gnome.shell", "favorite-apps"]) {
+            Some(dock) if !dock.trim().is_empty() => {
+                let _ = replace(&dir.join("dock-favorites.txt"), dock.as_bytes());
+            }
+            _ => left.push("dock-favorites.txt"),
+        }
     }
-    failed
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "couldn't read the desktop settings; left as they were: {}",
+            left.iter()
+                .map(|f| format!("setup/{f}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
 }
+
+/// The snapshots made from dconf's settings.
+const DESKTOP_FILES: [&str; 4] = [
+    "gnome-desktop.dconf",
+    "gnome-shortcuts.dconf",
+    "gnome-extension-settings.dconf",
+    "desktop-settings.dconf",
+];
 
 /// Flatpaks: what's installed, plus the saved ones this computer didn't choose. Sorted as
 /// `sort -u` sorts (by this computer's language), so the file doesn't change for nothing.
@@ -207,12 +214,13 @@ fn flatpaks(choices: &Choices, dir: &Path) {
 
 /// gnome-desktop.dconf: theme, icons, fonts, accent, dark mode, window buttons, workspaces,
 /// and which GNOME extensions are on or off (Ubuntu's built-in ones too).
-/// `shell`: `gsettings get org.gnome.shell <key>`.
+/// `shell`: `gsettings get org.gnome.shell <key>`, None if it couldn't be read. None then:
+/// `key=` with no value is a file dconf load refuses, all of it.
 fn gnome_desktop(
     dump: impl Fn(&str) -> String,
     read: impl Fn(&str) -> String,
-    shell: impl Fn(&str) -> String,
-) -> String {
+    shell: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     // The folder's name from /org/gnome/, where it's loaded: [/] is the folder itself, and
     // a folder inside it is named from there too (once, [sub] was loaded as /org/gnome/sub).
     let section = |path: &str, name: &str| {
@@ -227,7 +235,12 @@ fn gnome_desktop(
             )
             .collect::<String>()
     };
-    let shell = |key: &str| shell(key).trim_end_matches('\n').to_owned();
+    let shell = |key: &str| {
+        shell(key)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let (enabled, disabled) = (shell("enabled-extensions")?, shell("disabled-extensions")?);
     let read = |key: &str| read(key).trim_end_matches('\n').to_owned();
     let mut s = String::new();
     s += "# Desktop look: theme, icons, fonts, accent, dark mode, window buttons, workspaces,\n";
@@ -245,12 +258,8 @@ fn gnome_desktop(
     if !workspaces.is_empty() {
         s += &format!("[mutter]\ndynamic-workspaces={workspaces}\n\n");
     }
-    s += &format!(
-        "[shell]\nenabled-extensions={}\ndisabled-extensions={}\n",
-        shell("enabled-extensions"),
-        shell("disabled-extensions")
-    );
-    s
+    s += &format!("[shell]\nenabled-extensions={enabled}\ndisabled-extensions={disabled}\n");
+    Some(s)
 }
 
 /// The extensions' settings, without their internal records, which shouldn't be restored
@@ -679,14 +688,16 @@ mod tests {
     fn snapshot_of(t: &Tree) -> Vec<(&'static str, String)> {
         let d = Dconf::parse(&dump_all(t));
         let shell = |key: &str| {
-            t.get("org/gnome/shell")
-                .and_then(|k| k.get(key).cloned())
-                .unwrap_or_else(|| "@as []".into())
+            Some(
+                t.get("org/gnome/shell")
+                    .and_then(|k| k.get(key).cloned())
+                    .unwrap_or_else(|| "@as []".into()),
+            )
         };
         vec![
             (
                 "gnome-desktop.dconf",
-                gnome_desktop(|f| d.dump(f), |k| d.read(k), shell),
+                gnome_desktop(|f| d.dump(f), |k| d.read(k), shell).expect("read"),
             ),
             (
                 "gnome-shortcuts.dconf",
@@ -826,6 +837,37 @@ mod tests {
                 let unset = t.get(folder.trim_matches('/')).is_none_or(|k| !k.contains_key(&key));
                 if unset {
                     prop_assert_eq!(d.read(&format!("/{}/{key}", folder.trim_matches('/'))), "");
+                }
+            }
+
+            /// Invariant: every gnome-desktop.dconf written is one dconf load takes, whatever
+            /// gsettings answers. Counterexample (before): when gsettings couldn't read GNOME
+            /// Shell's extension lists (no such schema, say), the file said
+            /// `enabled-extensions=` with no value, and dconf load refuses all of such a
+            /// file. Now there's no file then (the saved one stays), and otherwise the lists
+            /// as gsettings gave them.
+            #[test]
+            fn the_desktop_look_is_always_loadable(
+                t in desktop(),
+                enabled in proptest::option::of(prop_oneof![Just(String::new()), Just("\n".to_owned()), Just("@as []\n".to_owned()), Just("['a@b', 'c@d']\n".to_owned())]),
+                disabled in proptest::option::of(prop_oneof![Just(String::new()), Just("@as []\n".to_owned()), Just("['e@f']".to_owned())]),
+            ) {
+                let d = Dconf::parse(&dump_all(&t));
+                let shell = |key: &str| match key {
+                    "enabled-extensions" => enabled.clone(),
+                    _ => disabled.clone(),
+                };
+                let read = [&enabled, &disabled].iter().all(|v| v.as_deref().is_some_and(|v| !v.trim().is_empty()));
+                match gnome_desktop(|f| d.dump(f), |k| d.read(k), shell) {
+                    None => prop_assert!(!read),
+                    Some(text) => {
+                        prop_assert!(read);
+                        let mut there = Tree::new();
+                        load(&mut there, "/org/gnome/", &text).map_err(TestCaseError::fail)?;
+                        let shell = &there["org/gnome/shell"];
+                        prop_assert_eq!(&shell["enabled-extensions"], enabled.as_deref().unwrap().trim());
+                        prop_assert_eq!(&shell["disabled-extensions"], disabled.as_deref().unwrap().trim());
+                    }
                 }
             }
 

@@ -172,10 +172,14 @@ enum LinkError {
 }
 
 /// Makes `target` a relative link to `source`: nothing to do if it is one already; a link
-/// to the same file written another way is replaced.
+/// to the same file written another way is replaced. Relative from where the folders really
+/// are: a link is followed from the folder it's in, so with ~/.config a link to somewhere
+/// else, "../.." from ~/.config/bat would climb from there instead.
 fn link(target: &Path, source: &Path) -> Result<(), LinkError> {
     let dir = target.parent().expect("in the home folder");
-    let want = relative(dir, source);
+    std::fs::create_dir_all(dir).map_err(LinkError::Io)?;
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let want = relative(&real(dir), &real(source));
     match std::fs::read_link(target) {
         Ok(now) if now == want => return Ok(()),
         Ok(_) => {
@@ -188,7 +192,6 @@ fn link(target: &Path, source: &Path) -> Result<(), LinkError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(LinkError::Io(e)),
     }
-    std::fs::create_dir_all(dir).map_err(LinkError::Io)?;
     std::os::unix::fs::symlink(&want, target).map_err(LinkError::Io)
 }
 
@@ -213,6 +216,37 @@ fn now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod relative_paths {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn path() -> impl Strategy<Value = PathBuf> {
+            proptest::collection::vec(
+                prop_oneof![Just("a"), Just("b"), Just(".."), Just("."), Just("é")],
+                0..6,
+            )
+            .prop_map(|parts| Path::new("/").join(parts.join("/")))
+        }
+
+        proptest! {
+            #![proptest_config(crate::cases(512))]
+            /// Invariant: followed from `from` (without links on the way), the relative path
+            /// gets to `to`; it goes up only as far as it must, and only at its start.
+            #[test]
+            fn relative_gets_there(from in path(), to in path()) {
+                let rel = relative(&from, &to);
+                prop_assert!(rel.is_relative());
+                prop_assert_eq!(normal(&normal(&from).join(&rel)), normal(&to));
+                let parts: Vec<Component> = rel.components().collect();
+                let ups = parts.iter().take_while(|c| **c == Component::ParentDir).count();
+                prop_assert!(parts[ups..].iter().all(|c| matches!(c, Component::Normal(_))), "{}", rel.display());
+                let (f, t) = (normal(&from), normal(&to));
+                let shared = f.components().zip(t.components()).take_while(|(a, b)| a == b).count();
+                prop_assert_eq!(ups, f.components().count() - shared);
+            }
+        }
+    }
 
     #[test]
     fn relative_paths() {

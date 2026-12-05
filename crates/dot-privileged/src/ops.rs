@@ -455,9 +455,14 @@ pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// [`to_hex`]'s bytes back: hex digits only, two to a byte (u8::from_str_radix alone would
+/// take "+f" too).
 pub fn from_hex(hex: &str) -> Result<Vec<u8>, String> {
     if !hex.len().is_multiple_of(2) {
         return Err("hex of odd length".into());
+    }
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("not hex".into());
     }
     (0..hex.len())
         .step_by(2)
@@ -507,6 +512,61 @@ mod tests {
             "nvidia-*",
         ] {
             assert!(!package_name(bad), "{bad}");
+        }
+    }
+
+    mod invariants {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+            /// Invariant: a file's bytes go to the helper and come back as they were, and
+            /// only to_hex's own text is taken as hex. Counterexample (before): "+f" was read
+            /// as the byte 15.
+            #[test]
+            fn hex_reads_back_and_only_hex_is_read(bytes in proptest::collection::vec(any::<u8>(), 0..64), text in "[0-9a-fA-F+ -]{0,8}") {
+                prop_assert_eq!(from_hex(&to_hex(&bytes)), Ok(bytes));
+                if let Ok(b) = from_hex(&text) {
+                    prop_assert_eq!(to_hex(&b), text.to_lowercase());
+                }
+            }
+
+            /// Invariant: a package name the helper accepts is a Debian package name (and an
+            /// architecture), so never an option for apt-get and never anything else.
+            #[test]
+            fn package_names_are_debians(name in "[a-zA-Z0-9+.:_ -]{0,12}") {
+                let debian = regex::Regex::new(r"^[a-z0-9][a-z0-9+.-]+(:[a-z0-9]+)?$").unwrap();
+                prop_assert_eq!(package_name(&name), debian.is_match(&name));
+            }
+
+            /// Invariant: the helper writes or removes only the files it names, or a plain
+            /// name directly in apt's sources or keys folder, never a path that climbs out of
+            /// them or goes into a folder inside them.
+            #[test]
+            fn files_stay_where_they_belong(
+                dir in prop_oneof![
+                    Just("/etc/apt/sources.list.d/"), Just("/usr/share/keyrings/"),
+                    Just("/etc/apt/"), Just("/etc/cron.weekly/"), Just("/"),
+                ],
+                parts in proptest::collection::vec(prop_oneof![
+                    Just("..".to_owned()), Just(".".to_owned()), Just(String::new()),
+                    Just("sources.list.d".to_owned()), Just("system-update".to_owned()),
+                    "[a-z._-]{1,6}(\\.list|\\.sources|\\.gpg|\\.asc)?",
+                ], 1..4),
+            ) {
+                let path = format!("{dir}{}", parts.join("/"));
+                if !allowed_file(&path) {
+                    return Ok(());
+                }
+                if ALLOWED_FILES.contains(&path.as_str()) {
+                    return Ok(());
+                }
+                let (dir, name) = path.rsplit_once('/').unwrap();
+                prop_assert!(dir == "/etc/apt/sources.list.d" || dir == "/usr/share/keyrings", "{}", path);
+                prop_assert!(!name.starts_with('.') && !name.is_empty(), "{}", path);
+                prop_assert!(!path.contains("/../") && !path.contains("/./") && !path.contains("//"), "{}", path);
+            }
         }
     }
 

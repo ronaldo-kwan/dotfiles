@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         "check-system" => {
             let file = rest.first().map_or("/etc/os-release", String::as_str);
             let ui = term::Terminal::new(false);
-            match dot_core::fresh::check_system(&ui, std::path::Path::new(file)) {
+            match dot_core::fresh::check_system(&ui, std::path::Path::new(file), false) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(code) => ExitCode::from(code),
             }

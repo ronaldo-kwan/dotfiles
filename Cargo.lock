@@ -219,6 +219,7 @@ dependencies = [
  "dot-core",
  "dot-gui",
  "dot-privileged",
+ "proptest",
  "serde_json",
  "tempfile",
 ]
@@ -260,6 +261,7 @@ name = "dot-privileged"
 version = "3.3.0"
 dependencies = [
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
