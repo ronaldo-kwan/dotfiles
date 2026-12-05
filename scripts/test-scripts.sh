@@ -140,6 +140,18 @@ t "pre-push: and not for anything else" not rust_tests dot scripts/test-vm.sh se
 t "pre-push: in another repo (the Obsidian vault) it does nothing" bash -c '
   git init -q "$1/vault" && cd "$1/vault" && echo "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000" \
     | bash "$2/.githooks/pre-push" origin url >/dev/null' _ "$T" "$ROOT"
+# A stand-in dotfiles repo with this hook (core.hooksPath as dot install sets it) and checks
+# that pass, and a worktree of it: real pushes from either are checked.
+git init -q "$T/hookrepo" && mkdir -p "$T/hookrepo/.githooks" "$T/hookrepo/scripts"
+cp "$ROOT/.githooks/pre-push" "$T/hookrepo/.githooks/"
+for s in lint test-scripts test-rust; do echo 'exit 0' > "$T/hookrepo/scripts/$s.sh"; done
+git -C "$T/hookrepo" add -A && git -C "$T/hookrepo" -c user.name=t -c user.email=t@t commit -qm one --no-verify
+git -C "$T/hookrepo" config core.hooksPath "$T/hookrepo/.githooks"
+git -C "$T/hookrepo" worktree add -q "$T/hookwt" 2>/dev/null
+git init -q --bare "$T/hookremote.git"
+pushed_from() { git -C "$1" push "$T/hookremote.git" "HEAD:refs/heads/$2" 2>&1; }   # what the hook said
+t "pre-push: checks a push from the dotfiles' own folder" grep -q '✔ scripts/test-scripts.sh' <<< "$(pushed_from "$T/hookrepo" a)"
+t "... and from a worktree of it (git worktree add)" grep -q '✔ scripts/test-scripts.sh' <<< "$(pushed_from "$T/hookwt" b)"
 
 echo "Brave Origin's settings (system/etc/brave)"
 # (The recommended policy is made from your saved search engine: tested further down.)
