@@ -1,5 +1,5 @@
 //! The window's own pages for the commands that are Rust (push, pull, install, apps,
-//! upgrade, check): how it ended at the top once it has, the check's findings by section,
+//! upgrade, the apps' update sources, and the health check's fixes): how it ended at the top once it has, the check's findings by section,
 //! a list of steps with spinners and ticks, what a save would commit with its message to
 //! change, the questions in the page (each with buttons that say what they do), what
 //! happened, and the commands' own output under Details. The command runs on a thread of
@@ -28,7 +28,11 @@ pub enum Kind {
     /// ("app:steam", "pkg:vlc", "nvidia"), without asking.
     Apps(Option<String>),
     Upgrade,
-    Check,
+    /// Only the apps' update sources switched back on (dot upgrade --sources-only): the
+    /// Health page's button after an Ubuntu upgrade.
+    Sources,
+    /// The health check's fixes, asking before each (dot check --fix): Health's "Fix N…".
+    Fix,
 }
 
 impl Kind {
@@ -39,8 +43,8 @@ impl Kind {
             Kind::Pull => "pull",
             Kind::Install => "install",
             Kind::Apps(_) => "apps",
-            Kind::Upgrade => "upgrade",
-            Kind::Check => "check",
+            Kind::Upgrade | Kind::Sources => "upgrade",
+            Kind::Fix => "check",
         }
     }
 }
@@ -113,6 +117,7 @@ impl Ui {
     pub(crate) fn start_native(self: &Rc<Self>, kind: Kind) {
         let p = Page::new(self, &kind);
         self.nav.push(&p.page);
+        self.split.set_show_content(true);
         self.running.set(true);
         let (tx, rx) = async_channel::unbounded();
         let paths = self.paths.clone();
@@ -153,13 +158,24 @@ impl Ui {
                     &Root::new(false),
                     &upgrade::Options::default(),
                 )),
-                // Asks whether to fix what it found, then before each fix (with buttons).
-                Kind::Check => Finished::Check(check::run(
+                // The button was the go-ahead.
+                Kind::Sources => Finished::Upgrade(upgrade::run(
+                    &paths,
+                    &ui,
+                    &Root::new(false),
+                    &upgrade::Options {
+                        yes: true,
+                        sources_only: true,
+                        ..upgrade::Options::default()
+                    },
+                )),
+                // Asks before each fix (with buttons).
+                Kind::Fix => Finished::Check(check::run(
                     &paths,
                     &ui,
                     &Root::new(false),
                     &check::Options {
-                        mode: check::Mode::Full,
+                        mode: check::Mode::Fix,
                         can_ask: true,
                     },
                 )),
@@ -178,6 +194,8 @@ impl Page {
     fn new(ui: &Rc<Ui>, kind: &Kind) -> Rc<Page> {
         let title = match kind {
             Kind::Apps(Some(_)) => "Installing".to_owned(),
+            Kind::Sources => "Apps' Update Sources".to_owned(),
+            Kind::Fix => "Fix".to_owned(),
             _ => dot_core::commands::find(kind.name())
                 .map_or_else(|| kind.name().to_owned(), |c| words::title(c.label)),
         };
@@ -781,7 +799,7 @@ impl Page {
         let s = |n: usize| if n == 1 { "" } else { "s" };
         let problems = self.problems.get();
         let (ended, done) = self.ended.get();
-        let check = matches!(self.kind, Kind::Check);
+        let check = matches!(self.kind, Kind::Fix);
         let (icon, class, title, about): (_, _, String, Option<String>) = if self.cancelled.get() {
             (
                 "action-unavailable-symbolic",
@@ -869,9 +887,9 @@ impl Page {
             again.connect_clicked(glib::clone!(
                 #[weak(rename_to = ui)]
                 self.ui,
+                // Back on Health, which checks again.
                 move |_| {
                     ui.nav.pop();
-                    ui.start("check");
                 }
             ));
             self.result.append(&again);

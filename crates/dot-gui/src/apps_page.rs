@@ -1,25 +1,40 @@
-//! The Apps page: every app the dotfiles know of and the ones you installed yourself, by
-//! where they come from, each with where it stands on this computer and a button for what
-//! makes sense (dot_core::applist works these out); then the setup jobs (the NVIDIA driver,
-//! the firewall…). Install goes through dot apps' own page (one app); the rest happens here,
-//! with a spinner in the row, and the list is read again after each.
+//! The Apps page: the apps that need a look first, then every app the dotfiles know of and
+//! the ones you installed yourself, by where they come from, each with where it stands on
+//! this computer and a button for what makes sense (dot_core::applist works these out);
+//! then the GNOME extensions. A group of more than five shows three until you ask for all.
+//! (The setup jobs, the NVIDIA driver and the firewall, are on the Health page.) Install
+//! goes through dot apps' own page (one app); the rest happens here, with a spinner in the
+//! row, and the list is read again after each.
 
 use crate::native::Kind;
 use crate::{Ui, words};
 use adw::prelude::*;
 use dot_core::applist::{self, Action, App, Lists, Source, State};
-use dot_core::apps::Status;
 use dot_core::root::Root;
 use dot_core::ui::{Event, Recorder};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
-/// What the page shows: the apps, and the setup jobs (choice, name, verb, status).
+/// A group with more than this many apps shows three, and a button for the rest.
+const FOLD_OVER: usize = 5;
+const FOLDED: usize = 3;
+
+/// A GNOME extension from setup/gnome-extensions.txt, and where it stands here.
+#[derive(Clone)]
+struct Extension {
+    uuid: String,
+    name: String,
+    installed: bool,
+    enabled: bool,
+}
+
+/// What the page shows: the apps and the extensions.
 #[derive(Default)]
 struct Shown {
     apps: Vec<App>,
-    jobs: Vec<(&'static str, String, &'static str, Option<Status>)>,
+    extensions: Vec<Extension>,
 }
 
 pub(crate) struct AppsPage {
@@ -31,22 +46,14 @@ pub(crate) struct AppsPage {
     summary: gtk::Label,
     groups: gtk::Box,
     shown: RefCell<Shown>,
+    /// The groups opened with Show All, by title.
+    opened: RefCell<HashSet<String>>,
     /// Being read again: a second read waits for this one.
     loading: Cell<bool>,
 }
 
-impl Ui {
-    /// Opens the Apps page.
-    pub(crate) fn open_apps(self: &Rc<Self>) {
-        let p = AppsPage::new(self);
-        self.nav.push(&p.page);
-        // Kept until the next time it opens (the one before is gone from the window by then).
-        *self.apps_page.borrow_mut() = Some(p);
-    }
-}
-
 impl AppsPage {
-    fn new(ui: &Rc<Ui>) -> Rc<AppsPage> {
+    pub(crate) fn new(ui: &Rc<Ui>) -> Rc<AppsPage> {
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search apps")
             .hexpand(true)
@@ -129,6 +136,7 @@ impl AppsPage {
             summary,
             groups,
             shown: RefCell::default(),
+            opened: RefCell::default(),
             loading: Cell::new(false),
         });
         // Read each time it shows: when it opens, and back from installing.
@@ -164,8 +172,30 @@ impl AppsPage {
         p
     }
 
+    /// Every app's and extension's name, and what it is: for the sidebar's search.
+    pub(crate) fn names(&self) -> Vec<(String, &'static str)> {
+        let shown = self.shown.borrow();
+        shown
+            .apps
+            .iter()
+            .map(|a| (a.name.clone(), "App"))
+            .chain(
+                shown
+                    .extensions
+                    .iter()
+                    .map(|e| (e.name.clone(), "GNOME extension")),
+            )
+            .collect()
+    }
+
+    /// Shows the apps that match `text` (from the sidebar's search).
+    pub(crate) fn search_for(&self, text: &str) {
+        self.filter.set_active_name(Some("all"));
+        self.search.set_text(text);
+    }
+
     /// Reads the apps again (in the background), then shows them.
-    fn load(self: &Rc<Self>) {
+    pub(crate) fn load(self: &Rc<Self>) {
         if self.loading.replace(true) {
             return;
         }
@@ -179,12 +209,12 @@ impl AppsPage {
             async move {
                 let read = gio::spawn_blocking(move || {
                     let facts = applist::read(&paths);
-                    (applist::list(&facts), applist::jobs(&paths))
+                    (applist::list(&facts), extensions(&paths))
                 })
                 .await;
                 p.loading.set(false);
-                if let Ok((apps, jobs)) = read {
-                    *p.shown.borrow_mut() = Shown { apps, jobs };
+                if let Ok((apps, extensions)) = read {
+                    *p.shown.borrow_mut() = Shown { apps, extensions };
                 }
                 p.stack.set_visible_child_name("list");
                 p.render();
@@ -230,7 +260,35 @@ impl AppsPage {
                     _ => true,
                 }
         };
+        // Only the whole list folds: a search or a filter shows everything it finds.
+        let whole = filter == "all" && query.is_empty();
+        let ext_ok = |e: &Extension| e.installed && e.enabled;
+        let needs = shown
+            .apps
+            .iter()
+            .filter(|a| a.state.wants_attention())
+            .count()
+            + shown.extensions.iter().filter(|e| !ext_ok(e)).count();
+        self.ui.set_badge("apps", needs);
         let mut any = false;
+        if whole {
+            let look: Vec<&App> = shown
+                .apps
+                .iter()
+                .filter(|a| a.state.wants_attention())
+                .collect();
+            if !look.is_empty() {
+                any = true;
+                let group = adw::PreferencesGroup::builder()
+                    .title(format!("Needs a Look · {}", look.len()))
+                    .description("Each says what it needs; the button does it")
+                    .build();
+                for a in look {
+                    group.add(&self.app_row(a));
+                }
+                self.groups.append(&group);
+            }
+        }
         for source in Source::ALL {
             let apps: Vec<&App> = shown
                 .apps
@@ -241,25 +299,40 @@ impl AppsPage {
                 continue;
             }
             any = true;
+            let title = words::title(source.title());
             let group = adw::PreferencesGroup::builder()
-                .title(words::title(source.title()))
+                .title(&title)
                 .description(source.about())
                 .build();
-            for a in apps {
-                group.add(&self.app_row(a));
-            }
+            let rows: Vec<adw::ActionRow> = apps.iter().map(|a| self.app_row(a)).collect();
+            self.add_folded(&group, &title, rows, whole);
             self.groups.append(&group);
         }
-        // The setup jobs, with everything and on the "all" filter.
-        if filter == "all" && query.is_empty() && !shown.jobs.is_empty() {
+        let extensions: Vec<&Extension> = shown
+            .extensions
+            .iter()
+            .filter(|e| {
+                (query.is_empty()
+                    || e.name.to_lowercase().contains(&query)
+                    || e.uuid.to_lowercase().contains(&query))
+                    && match filter.as_str() {
+                        "here" => e.installed,
+                        "missing" => !ext_ok(e),
+                        "unsaved" => false,
+                        _ => true,
+                    }
+            })
+            .collect();
+        if !extensions.is_empty() {
             any = true;
+            let title = "GNOME Extensions".to_owned();
             let group = adw::PreferencesGroup::builder()
-                .title("Drivers and System")
-                .description(words::commands("Set up by dot apps"))
+                .title(&title)
+                .description("setup/gnome-extensions.txt")
                 .build();
-            for (choice, name, verb, status) in &shown.jobs {
-                group.add(&self.job_row(choice, name, verb, *status));
-            }
+            let rows: Vec<adw::ActionRow> =
+                extensions.iter().map(|e| self.extension_row(e)).collect();
+            self.add_folded(&group, &title, rows, whole);
             self.groups.append(&group);
         }
         if !any {
@@ -271,6 +344,90 @@ impl AppsPage {
                     .build(),
             );
         }
+    }
+
+    /// Adds the rows: all of them, or when `fold` and there are more than five, three and a
+    /// Show All button (then Show Less).
+    fn add_folded(
+        self: &Rc<Self>,
+        group: &adw::PreferencesGroup,
+        title: &str,
+        rows: Vec<adw::ActionRow>,
+        fold: bool,
+    ) {
+        let n = rows.len();
+        if !fold || n <= FOLD_OVER {
+            for r in rows {
+                group.add(&r);
+            }
+            return;
+        }
+        let open = self.opened.borrow().contains(title);
+        let shown = if open { n } else { FOLDED };
+        for r in rows.into_iter().take(shown) {
+            group.add(&r);
+        }
+        let toggle = adw::ButtonRow::builder()
+            .title(if open {
+                "Show Less".to_owned()
+            } else {
+                format!("Show All {n}")
+            })
+            .build();
+        let title = title.to_owned();
+        toggle.connect_activated(glib::clone!(
+            #[weak(rename_to = p)]
+            self,
+            move |_| {
+                {
+                    let mut opened = p.opened.borrow_mut();
+                    if !opened.remove(&title) {
+                        opened.insert(title.clone());
+                    }
+                }
+                p.render();
+            }
+        ));
+        group.add(&toggle);
+    }
+
+    /// An extension: its name, and Install or Turn On (dot install does both) when it isn't
+    /// on.
+    fn extension_row(self: &Rc<Self>, e: &Extension) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&e.name))
+            .subtitle(glib::markup_escape_text(&e.uuid))
+            .build();
+        let image = gtk::Image::from_icon_name("application-x-addon-symbolic");
+        image.set_pixel_size(32);
+        row.add_prefix(&image);
+        let (text, class, button) = match (e.installed, e.enabled) {
+            (true, true) => ("Installed", "success", None),
+            (true, false) => ("Turned off", "warning", Some("Turn On")),
+            _ => ("Not on this computer", "warning", Some("Install")),
+        };
+        row.add_suffix(
+            &gtk::Label::builder()
+                .label(text)
+                .valign(gtk::Align::Center)
+                .css_classes(["caption", class])
+                .build(),
+        );
+        if let Some(label) = button {
+            let b = gtk::Button::builder()
+                .label(label)
+                .tooltip_text("Configs and Desktop installs and turns on the saved extensions")
+                .valign(gtk::Align::Center)
+                .css_classes(["suggested-action"])
+                .build();
+            b.connect_clicked(glib::clone!(
+                #[weak(rename_to = p)]
+                self,
+                move |_| p.ui.start("install")
+            ));
+            row.add_suffix(&b);
+        }
+        row
     }
 
     fn app_row(self: &Rc<Self>, app: &App) -> adw::ActionRow {
@@ -378,56 +535,6 @@ impl AppsPage {
             buttons.append(&menu);
         }
         row.add_suffix(&buttons);
-        row
-    }
-
-    fn job_row(
-        self: &Rc<Self>,
-        choice: &'static str,
-        name: &str,
-        verb: &str,
-        status: Option<Status>,
-    ) -> adw::ActionRow {
-        let mut title = name.to_owned();
-        if let Some(c) = title.get(..1) {
-            title = c.to_uppercase() + &title[1..];
-        }
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&title))
-            .title_lines(2)
-            .build();
-        let (text, class) = match status {
-            Some(Status::Done) => ("Done", "success"),
-            Some(Status::NotNeeded) => ("Not needed here", "dim-label"),
-            Some(Status::Todo) => ("To do", "warning"),
-            None => ("Not chosen here", "dim-label"),
-        };
-        row.add_suffix(
-            &gtk::Label::builder()
-                .label(text)
-                .valign(gtk::Align::Center)
-                .css_classes(["caption", class])
-                .build(),
-        );
-        if matches!(status, Some(Status::Todo) | None) {
-            let b = gtk::Button::builder()
-                .label(verb)
-                .valign(gtk::Align::Center)
-                .build();
-            if status.is_some() {
-                b.add_css_class("suggested-action");
-            }
-            b.connect_clicked(glib::clone!(
-                #[weak(rename_to = p)]
-                self,
-                move |_| {
-                    if !p.ui.running.get() {
-                        p.ui.start_native(Kind::Apps(Some(choice.to_owned())));
-                    }
-                }
-            ));
-            row.add_suffix(&b);
-        }
         row
     }
 
@@ -703,4 +810,35 @@ fn state_about(s: State) -> &'static str {
         }
         State::Removed => "Removed on purpose (setup/apps-removed.txt)",
     }
+}
+
+/// The saved GNOME extensions, and whether each is installed and on here (none without
+/// gnome-extensions).
+fn extensions(paths: &dot_core::paths::Paths) -> Vec<Extension> {
+    use dot_core::step::{have, output};
+    if !have("gnome-extensions") {
+        return Vec::new();
+    }
+    let saved = dot_core::choices::list_of(
+        &std::fs::read_to_string(paths.setup().join("gnome-extensions.txt")).unwrap_or_default(),
+    );
+    let installed = output("gnome-extensions", &["list"]).unwrap_or_default();
+    let enabled = output("gnome-extensions", &["list", "--enabled"]).unwrap_or_default();
+    saved
+        .into_iter()
+        .map(|uuid| {
+            let name = output("gnome-extensions", &["info", &uuid])
+                .and_then(|info| {
+                    info.lines()
+                        .find_map(|l| l.trim().strip_prefix("Name: ").map(str::to_owned))
+                })
+                .unwrap_or_else(|| uuid.split('@').next().unwrap_or(&uuid).to_owned());
+            Extension {
+                installed: installed.lines().any(|l| l == uuid),
+                enabled: enabled.lines().any(|l| l == uuid),
+                name,
+                uuid,
+            }
+        })
+        .collect()
 }

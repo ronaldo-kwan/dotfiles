@@ -51,7 +51,13 @@ If both computers have new commits, `dot pull` stops and tells you what to run (
 
 ## The `dot` window
 
-`dot` on its own opens the **Dotfiles** window (it's in the app grid too). It asks GitHub what's new (5 seconds at most), then shows under **This Computer** whether your **Dotfiles** and **Notes** have anything unsaved, not pushed or new on GitHub, and when you last pushed (point at one for its folder). The one that needs something has its button in its row: **Get Changes** if GitHub has new commits (that comes first), else **Save to GitHub**. Below are the everyday commands, and the setup ones under **Set Up and Repair**. Most have a page of their own: its steps as they go, its questions in the page with buttons that say what they do (<kbd>Enter</kbd> gives the usual answer), and the commands' output under **Details**; when it's done, how it ended is at the top. **Health Check** shows what it looked at, section by section (the rows that need attention say what fixes them), then asks whether to fix them one by one; at the end it says how many need attention, or how many fixes were done, with **Check Again**. The few fixes that need a terminal (`dot ssh`, the GitHub CLI's permissions, installing the app) say so. **SSH and Signing** still runs in a terminal inside the window, with its own questions (<kbd>Ctrl</kbd>+<kbd>C</kbd> stops it). The back button (or <kbd>Alt</kbd>+<kbd>←</kbd>) returns to the start, which shows what changed. The main menu has the keyboard shortcuts (<kbd>Ctrl</kbd>+<kbd>R</kbd> asks GitHub again, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes) and **About Dotfiles**. Closing the window while a command runs asks first.
+`dot` on its own opens the **Dotfiles** window (it's in the app grid too). A sidebar on the left has a search box, then three pages, each with a count of what needs you: **Overview**, **Apps** and **Health**. The app's version is at its foot (it opens **About**).
+
+- **Overview** asks GitHub what's new (5 seconds at most), then says in one sentence where your dotfiles and notes stand, with one button: **Get Changes** while GitHub has commits from another computer (that comes first), then **Review and Save…** while anything is unsaved or not pushed, and none when everything is saved. Below are round buttons for **Apps**, **Health**, **VS Code** and **GitHub** (the repo in your browser). If GitHub can't be reached, a banner says so, with **Try Again**: what's shown is what this computer last heard.
+- **Apps** lists every app, by where it comes from, and the GNOME extensions; see [The Apps page](apps.md#the-apps-page).
+- **Health** is the [health check](#health-check), run in the background when the window opens and after each command: a group for each part, each row with ✔ or ⚠, and on a row that needs attention the button that fixes it (**Fix**, **Save**, **Switch On**…). Optional things, like [signed commits](#signed-commits), have a quiet **Set Up…** and don't count. **Fix N…** in the header offers every fix, one by one.
+
+The search (<kbd>Ctrl</kbd>+<kbd>F</kbd>) finds pages, actions, apps, extensions and the health check's rows; <kbd>Enter</kbd> picks the first. Commands open a page of their own over the page: its steps as they go, its questions in the page with buttons that say what they do (<kbd>Enter</kbd> gives the usual answer), and the commands' output under **Details**; when it's done, how it ended is at the top. **SSH and Signing** still runs in a terminal inside the window, with its own questions (<kbd>Ctrl</kbd>+<kbd>C</kbd> stops it). The back button (or <kbd>Alt</kbd>+<kbd>←</kbd>) returns to the page, which shows what changed. <kbd>Ctrl</kbd>+<kbd>R</kbd> asks GitHub again and checks again, <kbd>Ctrl</kbd>+<kbd>?</kbd> lists the shortcuts, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes. When the window is narrow, the sidebar folds away: the back button at the top left brings it back. Closing the window while a command runs asks first.
 
 The window is the [Rust app](#the-rust-app). Without a screen (over SSH), or with `DOT_PLAIN=1`, `dot` prints the status lines and the list of commands instead. On a computer without the app, `dot` offers to install it (the pinned release) first.
 
@@ -70,7 +76,9 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 - Config links, terminal tools, and the two fonts: installed, and the pinned version (an older copy shows ✘; `dot install` replaces it)
 - Every app and system job from `dot apps`, and the NVIDIA driver. If it isn't running because Ubuntu installed a new kernel before the NVIDIA module for it (this happens; the module follows within days), it says so, names an older kernel to start from the boot menu (**Advanced options for Ubuntu**) meanwhile, and tells you once Ubuntu has published the module (`sudo apt update && sudo apt full-upgrade`, then restart)
 - Flatpaks, GNOME extensions and VS Code extensions
-- The firewall, the Obsidian vault (without a GitHub sign-in, it says to run `gh auth login` first), the secret check, the check on commit messages and the checks before pushing, signed commits and the reminder
+- The apps' own update sources: an Ubuntu release upgrade switches them off (✘ → `dot upgrade --sources-only`; the window's **Switch On**)
+- The firewall, the Obsidian vault (without a GitHub sign-in, it says to run `gh auth login` first), the secret check, the check on commit messages and the checks before pushing, and the reminder
+- Signed commits, as optional: unsigned commits are no problem (saving goes over HTTPS), so they don't count, but the line says `dot ssh` sets them up
 - Automatic backups: switched on, and actually running (✘ if none has run yet, or the last one is more than twice their interval ago)
 - Whether the snapshots are out of date
 - Ubuntu apps you installed that aren't in `setup/apt-packages.txt`
@@ -102,11 +110,12 @@ The fixes, in order:
 
 1. `dot pull`, if GitHub has new commits
 2. Missing tools
-3. `dot apps`, `dot install`, `dot ssh` (in the window, `dot ssh` is left for its own button: it needs a terminal)
-4. Adding unsaved Ubuntu apps to `setup/apt-packages.txt`
-5. Opening the Chrome Web Store pages of Brave extensions you saved but haven't added on this computer, and opening Backups
-6. Refreshing the snapshots in `setup/` from this computer: only files here change
-7. Saving to GitHub (`dot push`: commit and push, your notes too), asked on its own. **Enter means no** for this one, since it publishes; type <kbd>y</kbd> to save. If you said no to the snapshots, it saves without refreshing them
+3. The apps' update sources, switched back on after an Ubuntu upgrade (the first step of `dot upgrade`)
+4. `dot apps`, `dot install`
+5. Adding unsaved Ubuntu apps to `setup/apt-packages.txt`
+6. Opening the Chrome Web Store pages of Brave extensions you saved but haven't added on this computer, and opening Backups
+7. Refreshing the snapshots in `setup/` from this computer: only files here change
+8. Saving to GitHub (`dot push`: commit and push, your notes too), asked on its own. **Enter means no** for this one, since it publishes; type <kbd>y</kbd> to save. If you said no to the snapshots, it saves without refreshing them
 
 A summary shows what was fixed. Run `dot check` again to confirm.
 
@@ -189,7 +198,7 @@ If a check fails, the push stops and shows its output. `lint.sh`'s tools (shellc
 
 ## Signed commits
 
-`dot ssh` ([`crates/dot-core/src/ssh.rs`](../crates/dot-core/src/ssh.rs)) sets up this computer's SSH key, so your commits show **Verified** on GitHub:
+Optional: saving works without them, since the dotfiles and notes push over HTTPS. `dot ssh` ([`crates/dot-core/src/ssh.rs`](../crates/dot-core/src/ssh.rs)), or **Set Up…** on the window's Health page, sets up this computer's SSH key, so your commits show **Verified** on GitHub:
 
 1. Creates `~/.ssh/id_ed25519` if there's none. Choose a passphrase; GNOME remembers it after login.
 2. Writes `~/.config/git/signing.gitconfig`, so git signs every commit and tag with it.
@@ -205,10 +214,10 @@ rm ~/.config/git/signing.gitconfig          # stop signing
 ## After upgrading Ubuntu
 
 > [!IMPORTANT]
-> A new Ubuntu release (for example 26.04 → 28.04) switches off every app's own update source, so Chrome, Brave Origin, VS Code, Claude, ChatGPT, Proton VPN, ONLYOFFICE and OBS would quietly stop updating. After the upgrade and its restart, run `dot upgrade`.
+> A new Ubuntu release (for example 26.04 → 28.04) switches off every app's own update source, so Chrome, Brave Origin, VS Code, Claude, ChatGPT, Proton VPN, ONLYOFFICE and OBS would quietly stop updating. After the upgrade and its restart, run `dot upgrade`. The window has no button for it: its Health page notices the switched-off sources by itself (**Switch On** puts them back, like `dot upgrade --sources-only`), and the extensions and the NVIDIA driver show there too.
 
 ```bash
-dot upgrade                  # or the window's After an Ubuntu upgrade (asks for your password once)
+dot upgrade                  # asks for your password once
 DRY_RUN=1 dot upgrade --yes  # only shows what it would do
 dot upgrade --sources-only   # only step 1
 ```
@@ -373,7 +382,7 @@ From then on it's like any computer that's behind GitHub: `dot check` and the we
 
 ## The Rust app
 
-`dot` is a Rust app: a GNOME window, plus the same commands in a terminal. It replaced the bash `dot`, its scripts in `bin/` and gum one part at a time, each moving only once the Rust version did what the script did (parity tests compared the two, until the script went). [The window](#the-dot-window) has pages of its own for `dot push`, `dot pull`, `dot install`, `dot apps`, `dot upgrade` and `dot check` (the steps as they go, what a save would commit with its message to change, after a pull buttons to apply it, the first time, your name and email for commits, and for `dot apps` a checklist of what's left to set up; its root work asks for your password once, through GNOME); `dot ssh` runs in a terminal page, since it asks there. `dot install` links the config files itself, in place of GNU Stow, the same links. `dot vm` stays a script (`scripts/test-vm.sh`). `bootstrap.sh` installs the app first on a new computer; on one without it, the dotfiles' own `dot` offers [`scripts/install-app.sh`](../scripts/install-app.sh), which installs the pinned release (and so does `dot check` when the app is older than the pin).
+`dot` is a Rust app: a GNOME window, plus the same commands in a terminal. It replaced the bash `dot`, its scripts in `bin/` and gum one part at a time, each moving only once the Rust version did what the script did (parity tests compared the two, until the script went). [The window](#the-dot-window) has pages of its own for `dot push`, `dot pull`, `dot install`, `dot apps`, `dot upgrade --sources-only` and `dot check --fix`, and runs `dot check` in the background for its Health page (the steps as they go, what a save would commit with its message to change, after a pull buttons to apply it, the first time, your name and email for commits, and for `dot apps` a checklist of what's left to set up; its root work asks for your password once, through GNOME); `dot ssh` runs in a terminal page, since it asks there. `dot install` links the config files itself, in place of GNU Stow, the same links. `dot vm` stays a script (`scripts/test-vm.sh`). `bootstrap.sh` installs the app first on a new computer; on one without it, the dotfiles' own `dot` offers [`scripts/install-app.sh`](../scripts/install-app.sh), which installs the pinned release (and so does `dot check` when the app is older than the pin).
 
 The `dot()` function in `.bashrc` runs the app (`/usr/bin/dotfiles`: Graphviz has `/usr/bin/dot`), and the dotfiles' own `dot` without it. The Rust tests: `choices.rs` (what was chosen on the website) and `git_messages.rs` (the commit message `dot push` writes, and the lines it shows as changed), with the answers the bash versions gave; `apps.rs` (every app from its maker has its packages, the login screen's look; with test keys, update sources signed with another key, or with an extra key in the key file, are refused; `-- --ignored` also dry-runs dot apps over the network, where no step may fail), `crates/dot-core/tests/brave.rs` (what Brave's saved settings keep and leave out, putting them back into new and existing profiles, the policies, extensions, Shields and content filtering, on made-up profiles; and the repo's saved file written back byte for byte), `crates/dot/tests/snapshot.rs` (the desktop settings from a stand-in `dconf`, and a failed read leaving the saved ones as they were), `crates/dot/tests/check.rs` (the weekly reminder, with a stand-in `notify-send`; no fixes without someone to ask), `crates/dot/tests/fresh.rs` (the same system check as `bootstrap.sh`'s on made-up systems, and with `-- --ignored` a dry run of dot fresh) and `fonts.rs` (a pinned download is only used when its checksum matches). `links.rs` checks the links are the ones Stow made before (relative, one per file, what's in the way kept as `.orig`), and `crates/dot/tests/upgrade.rs` that dot upgrade switches the apps' update sources back on. `cargo test -p dot-core --test fonts -- --ignored` also downloads the pinned fonts and checks them, as the weekly GitHub check does. Three files are made from the app, and the tests check they're up to date: `site/commands.json` (the website's `dot` page reads it), `site/apps.json` (the website's apps) and `packaging/dot.bash-completion` (tab completion, which the .deb installs). After changing them, write them again with `UPDATE_GENERATED=1 cargo test -p dot`.
 

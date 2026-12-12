@@ -60,6 +60,8 @@ pub struct Options {
 pub enum Fix {
     Pull,
     Tools,
+    /// The apps' update sources, switched off by an Ubuntu upgrade.
+    Sources,
     App,
     Apps,
     Install,
@@ -534,6 +536,16 @@ impl Found<'_> {
         });
     }
 
+    /// Something you may set up or not: not a problem, and not fixed by the fixes, but it
+    /// says what sets it up (the window shows that as a button).
+    fn optional(&self, text: impl Into<String>, fix: Fix) {
+        self.ui.event(Event::Check {
+            mark: Mark::Info,
+            text: text.into(),
+            fix: Some(self.hint(fix)),
+        });
+    }
+
     /// ok if nothing's missing, else one ✘ line.
     fn missing(&mut self, what: &str, fix: Fix, items: &[String]) {
         if items.is_empty() {
@@ -550,6 +562,7 @@ impl Found<'_> {
             Fix::Apps => "dot apps".into(),
             Fix::Install => "dot install".into(),
             Fix::Ssh => "dot ssh".into(),
+            Fix::Sources => "dot upgrade --sources-only".into(),
             Fix::AddApt => "add them to setup/apt-packages.txt (or as -name to keep them off new computers)".into(),
             Fix::AddOther => "add each to dot apps with its source, like ChatGPT (docs/apps.md); or write -name in setup/apt-packages.txt to keep it off new computers".into(),
             Fix::App => format!("bash {}/scripts/install-app.sh", self.paths.tilde(&self.paths.dotfiles)),
@@ -730,6 +743,23 @@ fn check_tools(f: &mut Found, choices: &Choices) {
 
 fn check_apps(f: &mut Found, choices: &Choices) {
     f.section("Apps and system jobs (dot apps)");
+    // An Ubuntu release upgrade switches off every app's own update source: they'd quietly
+    // stop updating.
+    let sources = Path::new(crate::upgrade::SOURCES_DIR);
+    if sources.is_dir() {
+        let off = crate::upgrade::switched_off(sources);
+        if off.is_empty() {
+            f.ok("app update sources on");
+        } else {
+            f.bad(
+                format!(
+                    "app update sources switched off (an Ubuntu upgrade does this): {}",
+                    off.join(", ")
+                ),
+                Some(Fix::Sources),
+            );
+        }
+    }
     let ui = ui::Recorder::default();
     let ctx = Ctx {
         paths: f.paths,
@@ -960,7 +990,12 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
         {
             f.ok("commits signed with this computer's SSH key");
         } else {
-            f.bad("commits aren't signed", Some(Fix::Ssh));
+            // Optional: saving works without it (the remote is HTTPS); it only gets your
+            // commits a Verified badge on GitHub.
+            f.optional(
+                "commits aren't signed (optional: they'd show as Verified on GitHub)",
+                Fix::Ssh,
+            );
         }
     }
     match gh {
@@ -1491,6 +1526,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     let all = [
         (Fix::Pull, "Changes from GitHub"),
         (Fix::Tools, "Terminal tools"),
+        (Fix::Sources, "Apps' update sources"),
         (Fix::App, "The dot app"),
         (Fix::Apps, "Apps, firewall, scheduled jobs"),
         (Fix::Install, "Links, extensions, settings, safety checks"),
@@ -1580,6 +1616,32 @@ fn fix(f: &Found, root: &Root, s: &Style) {
                     Ok(())
                 } else {
                     Err("apt-get install didn't work".into())
+                }
+            },
+        );
+    }
+    if f.has(Fix::Sources) {
+        x.step(
+            "Apps' update sources",
+            "Switch them back on?",
+            "Switch On",
+            true,
+            |x| x.why(Fix::Sources),
+            |x| {
+                let choices = Choices::load(&paths.choices_file());
+                let ctx = Ctx {
+                    paths,
+                    choices: &choices,
+                    ui: x.f.ui,
+                    dry_run: false,
+                };
+                match crate::upgrade::reenable_sources(
+                    &ctx,
+                    root,
+                    Path::new(crate::upgrade::SOURCES_DIR),
+                ) {
+                    Outcome::Failed(why) => Err(why),
+                    _ => Ok(()),
                 }
             },
         );

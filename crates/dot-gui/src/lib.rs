@@ -1,7 +1,11 @@
-//! The dot app's window: where the dotfiles and the notes stand against GitHub (with a
-//! button on the one that needs saving or updating), and dot's commands as rows. Push, pull, install, apps and
-//! upgrade have pages of their own; the others (check, ssh, vm) run in a terminal
-//! inside the window, with their own questions and progress, until they get one too.
+//! The dot app's window: a sidebar (a search over everything, then Overview, Apps and
+//! Health, each with a count of what needs you, and the app's version at the foot) beside
+//! the page it picks. The Overview says in one sentence where the dotfiles and the notes
+//! stand against GitHub, with the one button that fits; Apps lists every app by where it
+//! comes from; Health is the health check, a row for each thing it looks at. Commands open
+//! pages of their own over the page (push, pull, install, apps and the fixes are Rust; ssh
+//! and vm run in a terminal inside the window). When the window is narrow, the sidebar
+//! folds away and the page takes the whole window.
 
 use adw::prelude::*;
 use dot_core::commands;
@@ -9,22 +13,66 @@ use dot_core::paths::Paths;
 use dot_core::repo::{self, Status};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use vte4::prelude::*;
 
 mod apps_page;
+mod health;
 mod native;
+mod overview;
 mod words;
 
 /// The app's ID: the .desktop file, the icon and GNOME's window grouping use it.
 pub const APP_ID: &str = "io.github.ronaldo_kwan.Dotfiles";
 
+/// The dotfiles on GitHub: the Overview's GitHub button and About.
+const WEBSITE: &str = "https://github.com/ronaldo-kwan/dotfiles";
+
 /// One of the window's actions: its name (win.<name>), its keys, and what it does.
 type WindowAction = (&'static str, &'static [&'static str], fn(&Rc<Ui>));
 
+/// What a search result does when it's picked.
+type Pick = Rc<dyn Fn(&Rc<Ui>)>;
+
 /// How long to wait for GitHub when the window opens, in seconds.
 const FETCH_TIMEOUT: u32 = 5;
+
+/// The sidebar's pages: (name, title, icon).
+const PAGES: [(&str, &str, &str); 3] = [
+    ("overview", "Overview", "go-home-symbolic"),
+    ("apps", "Apps", "view-app-grid-symbolic"),
+    ("health", "Health", "security-high-symbolic"),
+];
+
+/// The window's own look: count badges, the Overview's big status and round buttons.
+const CSS: &str = "
+.count-badge {
+  background-color: var(--warning-bg-color);
+  color: var(--warning-fg-color);
+  border-radius: 999px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0 6px;
+  font-size: 0.8em;
+  font-weight: bold;
+}
+.status-icon {
+  border-radius: 999px;
+  min-width: 128px;
+  min-height: 128px;
+}
+.status-icon.behind { color: var(--accent-color); background-color: color-mix(in srgb, var(--accent-color) 16%, transparent); }
+.status-icon.unsaved { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
+.status-icon.saved { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 16%, transparent); }
+.round-button {
+  min-width: 64px;
+  min-height: 64px;
+  border-radius: 999px;
+  padding: 0;
+}
+";
 
 /// Opens the window, and returns when it's closed.
 pub fn run() -> std::process::ExitCode {
@@ -33,6 +81,17 @@ pub fn run() -> std::process::ExitCode {
     // hold weak references to it, so without this one it would be gone as soon as the
     // window opened, and every button would do nothing.
     let kept: RefCell<Option<Rc<Ui>>> = RefCell::default();
+    app.connect_startup(|_| {
+        let css = gtk::CssProvider::new();
+        css.load_from_string(CSS);
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    });
     app.connect_activate(move |app| {
         // Opened again (from the launcher, or dot in a terminal): the window that's there.
         if let Some(window) = app.active_window() {
@@ -55,54 +114,106 @@ pub fn run() -> std::process::ExitCode {
 
 struct Ui {
     window: adw::ApplicationWindow,
+    split: adw::NavigationSplitView,
+    /// The page beside the sidebar, with the commands' pages over it.
     nav: adw::NavigationView,
     toasts: adw::ToastOverlay,
     paths: Paths,
-    status: adw::PreferencesGroup,
-    status_rows: RefCell<Vec<adw::ActionRow>>,
-    checking: adw::Spinner,
-    /// A command is running in the terminal page.
+    /// A command is running in a page of its own.
     running: Cell<bool>,
-    /// The Apps page's state, while it's open (its buttons only hold weak references).
+    /// The sidebar: the pages, and while you search, what matches.
+    sidebar: gtk::ListBox,
+    search: gtk::SearchEntry,
+    results: gtk::ListBox,
+    sidebar_stack: gtk::Stack,
+    /// Each page's counts of what needs you: in the sidebar, and on the Overview's buttons.
+    badges: RefCell<HashMap<&'static str, Vec<gtk::Label>>>,
+    /// The page shown: "overview", "apps", "health".
+    current: Cell<&'static str>,
+    overview: RefCell<Option<Rc<overview::Overview>>>,
     apps_page: RefCell<Option<Rc<apps_page::AppsPage>>>,
+    health: RefCell<Option<Rc<health::Health>>>,
 }
 
 impl Ui {
     fn new(app: &adw::Application, paths: Paths) -> Rc<Ui> {
         let nav = adw::NavigationView::new();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("Search Everything")
+            .margin_start(12)
+            .margin_end(12)
+            .margin_bottom(6)
+            .build();
+        let sidebar = gtk::ListBox::builder()
+            .css_classes(["navigation-sidebar"])
+            .build();
+        let results = gtk::ListBox::builder()
+            .css_classes(["navigation-sidebar"])
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        let sidebar_stack = gtk::Stack::builder().vexpand(true).build();
+        sidebar_stack.add_named(&sidebar, Some("pages"));
+        sidebar_stack.add_named(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&results)
+                .build(),
+            Some("results"),
+        );
+        let split = adw::NavigationSplitView::builder()
+            .min_sidebar_width(220.0)
+            .max_sidebar_width(280.0)
+            .build();
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&nav));
+        toasts.set_child(Some(&split));
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Dotfiles")
-            .default_width(720)
-            .default_height(680)
+            .default_width(1000)
+            .default_height(720)
+            .width_request(360)
+            .height_request(480)
             .content(&toasts)
             .build();
-        let status = adw::PreferencesGroup::builder()
-            .title("This Computer")
-            .build();
-        let checking = adw::Spinner::new();
-        checking.set_tooltip_text(Some("Asking GitHub what's new…"));
-        status.set_header_suffix(Some(&checking));
+        // Narrow: the sidebar folds away, and the page takes the whole window.
+        let narrow = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 640sp").expect("a breakpoint"),
+        );
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
         let ui = Rc::new(Ui {
             window,
+            split,
             nav,
             toasts,
             paths,
-            status,
-            status_rows: RefCell::default(),
-            checking,
             running: Cell::new(false),
+            sidebar,
+            search,
+            results,
+            sidebar_stack,
+            badges: RefCell::default(),
+            current: Cell::new("overview"),
+            overview: RefCell::default(),
             apps_page: RefCell::default(),
+            health: RefCell::default(),
         });
-        ui.nav.add(&ui.home_page());
+        *ui.overview.borrow_mut() = Some(overview::Overview::new(&ui));
+        *ui.apps_page.borrow_mut() = Some(apps_page::AppsPage::new(&ui));
+        *ui.health.borrow_mut() = Some(health::Health::new(&ui));
+        ui.build_sidebar();
+        ui.split.set_content(Some(
+            &adw::NavigationPage::builder()
+                .title("Dotfiles")
+                .child(&ui.nav)
+                .build(),
+        ));
         ui.add_actions(app);
         // Back from a command: what it changed (a push, say) shows at once.
         ui.nav.connect_popped(glib::clone!(
             #[weak(rename_to = ui)]
             ui,
-            move |_, _| ui.refresh(false)
+            move |_, _| ui.after_command()
         ));
         ui.window.connect_close_request(glib::clone!(
             #[weak(rename_to = ui)]
@@ -111,19 +222,258 @@ impl Ui {
             glib::Propagation::Proceed,
             move |_| ui.close_request()
         ));
+        ui.show_page("overview");
         ui.refresh(true);
+        if let Some(apps) = ui.apps_page.borrow().as_ref() {
+            apps.load();
+        }
+        if let Some(health) = ui.health.borrow().as_ref() {
+            health.load();
+        }
         ui
     }
 
-    /// The window's actions, and their keys: refresh (Ctrl+R), the keyboard shortcuts
-    /// (Ctrl+?), about, close (Ctrl+W) and quit (Ctrl+Q; both ask first while a command
-    /// runs).
+    /// The sidebar: the search, the pages with their counts, and the version at the foot.
+    fn build_sidebar(self: &Rc<Self>) {
+        for (name, title, icon) in PAGES {
+            let line = gtk::Box::builder().spacing(12).build();
+            line.append(&gtk::Image::from_icon_name(icon));
+            line.append(
+                &gtk::Label::builder()
+                    .label(title)
+                    .hexpand(true)
+                    .xalign(0.0)
+                    .build(),
+            );
+            line.append(&self.badge(name));
+            let row = gtk::ListBoxRow::builder().child(&line).name(name).build();
+            self.sidebar.append(&row);
+        }
+        self.sidebar.connect_row_activated(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_, row| {
+                if let Some(name) = PAGES.iter().map(|p| p.0).find(|n| *n == row.widget_name()) {
+                    ui.show_page(name);
+                }
+            }
+        ));
+        self.search.connect_search_changed(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| ui.show_results()
+        ));
+        self.search.connect_activate(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| {
+                if let Some(row) = ui.results.row_at_index(0) {
+                    row.activate();
+                }
+            }
+        ));
+        self.search.connect_stop_search(glib::clone!(
+            #[weak(rename_to = ui)]
+            self,
+            move |_| ui.search.set_text("")
+        ));
+        let version = gtk::Button::builder()
+            .label(format!("Dotfiles {}", dot_core::VERSION))
+            .tooltip_text("About Dotfiles")
+            .action_name("win.about")
+            .halign(gtk::Align::Start)
+            .css_classes(["flat", "dim-label"])
+            .margin_start(6)
+            .margin_bottom(6)
+            .margin_top(6)
+            .build();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.append(&self.search);
+        body.append(&self.sidebar_stack);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&body));
+        view.add_bottom_bar(&version);
+        self.split.set_sidebar(Some(
+            &adw::NavigationPage::builder()
+                .title("Dotfiles")
+                .child(&view)
+                .build(),
+        ));
+    }
+
+    /// A count of what needs you on `page`: hidden at 0. Every badge of a page shows the same.
+    fn badge(&self, page: &'static str) -> gtk::Label {
+        let label = gtk::Label::builder()
+            .css_classes(["count-badge", "numeric"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        self.badges
+            .borrow_mut()
+            .entry(page)
+            .or_default()
+            .push(label.clone());
+        label
+    }
+
+    fn set_badge(&self, page: &str, count: usize) {
+        if let Some(labels) = self.badges.borrow().get(page) {
+            for l in labels {
+                l.set_label(&count.to_string());
+                l.set_visible(count > 0);
+            }
+        }
+    }
+
+    /// Shows one of the sidebar's pages beside it (none while a command runs: its page would
+    /// go).
+    fn show_page(self: &Rc<Self>, name: &'static str) {
+        if self.running.get() {
+            self.toasts
+                .add_toast(adw::Toast::new("Wait for the command to finish first"));
+            return;
+        }
+        let page = match name {
+            "apps" => self.apps_page.borrow().as_ref().map(|p| p.page.clone()),
+            "health" => self.health.borrow().as_ref().map(|p| p.page.clone()),
+            _ => self.overview.borrow().as_ref().map(|p| p.page.clone()),
+        };
+        let Some(page) = page else { return };
+        self.current.set(name);
+        let shown = self.nav.navigation_stack().n_items() == 1
+            && self.nav.visible_page().as_ref() == Some(&page);
+        if !shown {
+            self.nav.replace(&[page]);
+        }
+        if let Some(i) = PAGES.iter().position(|p| p.0 == name)
+            && let Some(row) = self.sidebar.row_at_index(i as i32)
+        {
+            self.sidebar.select_row(Some(&row));
+        }
+        self.split.set_show_content(true);
+    }
+
+    /// After a command's page closes: where things stand now.
+    fn after_command(self: &Rc<Self>) {
+        self.refresh(false);
+        if let Some(health) = self.health.borrow().as_ref() {
+            health.load();
+        }
+        if let Some(apps) = self.apps_page.borrow().as_ref() {
+            apps.load();
+        }
+    }
+
+    /// While you type in the sidebar's search: what matches, from the pages, the things you
+    /// can do, the apps and the health check's rows. Enter picks the first.
+    fn show_results(self: &Rc<Self>) {
+        while let Some(row) = self.results.row_at_index(0) {
+            self.results.remove(&row);
+        }
+        let query = self.search.text().trim().to_lowercase();
+        if query.is_empty() {
+            self.sidebar_stack.set_visible_child_name("pages");
+            return;
+        }
+        self.sidebar_stack.set_visible_child_name("results");
+        // (title, what it is, what it does)
+        let mut found: Vec<(String, &str, Pick)> = Vec::new();
+        for (name, title, _) in PAGES {
+            found.push((
+                title.into(),
+                "Page",
+                Rc::new(move |ui: &Rc<Ui>| ui.show_page(name)),
+            ));
+        }
+        for (title, name) in [
+            ("Get Changes", "pull"),
+            ("Save to GitHub", "push"),
+            ("Open in VS Code", "edit"),
+            ("Configs and Desktop", "install"),
+            ("SSH and Signing", "ssh"),
+            ("Apps' Update Sources", "sources"),
+        ] {
+            found.push((
+                title.into(),
+                "Action",
+                Rc::new(move |ui: &Rc<Ui>| ui.start(name)),
+            ));
+        }
+        found.push((
+            "Open on GitHub".into(),
+            "Action",
+            Rc::new(|ui: &Rc<Ui>| ui.open_github()),
+        ));
+        if let Some(apps) = self.apps_page.borrow().as_ref() {
+            for (name, about) in apps.names() {
+                let q = name.clone();
+                found.push((
+                    name,
+                    about,
+                    Rc::new(move |ui: &Rc<Ui>| {
+                        ui.show_page("apps");
+                        if let Some(apps) = ui.apps_page.borrow().as_ref() {
+                            apps.search_for(&q);
+                        }
+                    }),
+                ));
+            }
+        }
+        if let Some(health) = self.health.borrow().as_ref() {
+            for title in health.titles() {
+                found.push((
+                    title,
+                    "Health",
+                    Rc::new(|ui: &Rc<Ui>| ui.show_page("health")),
+                ));
+            }
+        }
+        let mut shown = 0;
+        for (title, kind, run) in found {
+            if !title.to_lowercase().contains(&query) || shown >= 30 {
+                continue;
+            }
+            shown += 1;
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&title))
+                .subtitle(kind)
+                .activatable(true)
+                .build();
+            row.connect_activated(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |_| {
+                    run(&ui);
+                    ui.search.set_text("");
+                }
+            ));
+            self.results.append(&row);
+        }
+        if shown == 0 {
+            self.results.append(
+                &gtk::Label::builder()
+                    .label("Nothing matches")
+                    .css_classes(["dim-label"])
+                    .margin_top(12)
+                    .build(),
+            );
+        }
+    }
+
+    /// The window's actions, and their keys: search (Ctrl+F), refresh (Ctrl+R), the
+    /// keyboard shortcuts (Ctrl+?), about, close (Ctrl+W) and quit (Ctrl+Q; both ask first
+    /// while a command runs).
     fn add_actions(self: &Rc<Self>, app: &adw::Application) {
-        let actions: [WindowAction; 4] = [
+        let actions: [WindowAction; 5] = [
+            ("search", &["<Control>f"], |ui| {
+                ui.split.set_show_content(false);
+                ui.search.grab_focus();
+            }),
             ("refresh", &["<Control>r", "F5"], |ui| {
-                // (Only the home page shows where things stand.)
-                if ui.nav.visible_page_tag().as_deref() == Some("home") {
+                if !ui.running.get() {
                     ui.refresh(true);
+                    ui.after_command();
                 }
             }),
             ("shortcuts", &["<Control>question"], |ui| ui.shortcuts()),
@@ -147,6 +497,7 @@ impl Ui {
     fn shortcuts(&self) {
         let section = adw::ShortcutsSection::new(None);
         for (title, keys) in [
+            ("Search Everything", "<Control>f"),
             ("Ask GitHub Again", "<Control>r"),
             ("Back", "<Alt>Left"),
             ("Keyboard Shortcuts", "<Control>question"),
@@ -164,146 +515,53 @@ impl Ui {
             .application_name("Dotfiles")
             .application_icon(APP_ID)
             .version(dot_core::VERSION)
-            .website("https://github.com/ronaldo-kwan/dotfiles")
-            .issue_url("https://github.com/ronaldo-kwan/dotfiles/issues")
+            .website(WEBSITE)
+            .issue_url(format!("{WEBSITE}/issues"))
             .license_type(gtk::License::MitX11)
             .comments("Keeps this computer's settings, apps and notes saved on GitHub, and sets up a new one the same way.")
             .build()
             .present(Some(&self.window));
     }
 
-    /// The first page: where things stand, and the commands by group.
-    fn home_page(self: &Rc<Self>) -> adw::NavigationPage {
-        let page = adw::PreferencesPage::new();
-        page.add(&self.status);
-        for (id, title) in commands::GROUPS {
-            let in_window: Vec<_> = commands::in_group(id)
-                .filter(|c| !c.label.is_empty())
-                .collect();
-            if in_window.is_empty() {
-                continue;
-            }
-            let group = adw::PreferencesGroup::builder()
-                .title(words::title(title))
-                .build();
-            for c in in_window {
-                let row = adw::ActionRow::builder()
-                    .title(words::title(c.label))
-                    .subtitle(c.what)
-                    .activatable(true)
-                    .build();
-                let icon = if c.name == "edit" {
-                    "adw-external-link-symbolic"
-                } else {
-                    "go-next-symbolic"
-                };
-                row.add_suffix(&gtk::Image::from_icon_name(icon));
-                let name = c.name;
-                row.connect_activated(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    move |_| ui.start(name)
-                ));
-                group.add(&row);
-            }
-            page.add(&group);
-        }
-        let refresh = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
-            .tooltip_text("Ask GitHub Again")
-            .action_name("win.refresh")
-            .build();
-        let menu = gio::Menu::new();
-        menu.append(Some("_Keyboard Shortcuts"), Some("win.shortcuts"));
-        menu.append(Some("_About Dotfiles"), Some("win.about"));
-        let menu = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .tooltip_text("Main Menu")
-            .menu_model(&menu)
-            .primary(true)
-            .build();
-        let header = adw::HeaderBar::new();
-        header.pack_start(&refresh);
-        header.pack_end(&menu);
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&header);
-        view.set_content(Some(&page));
-        adw::NavigationPage::builder()
-            .title("Dotfiles")
-            .tag("home")
-            .child(&view)
-            .build()
-    }
-
-    /// Reads where the repos stand again, first asking GitHub what's new if `fetch`.
+    /// Reads where the repos stand again, first asking GitHub what's new if `fetch`; the
+    /// Overview shows it.
     fn refresh(self: &Rc<Self>, fetch: bool) {
-        self.checking.set_visible(fetch);
+        if let Some(o) = self.overview.borrow().as_ref() {
+            o.checking(fetch);
+        }
         let paths = self.paths.clone();
         glib::spawn_future_local(glib::clone!(
             #[weak(rename_to = ui)]
             self,
             async move {
-                let statuses = gio::spawn_blocking(move || {
-                    if fetch {
-                        repo::fetch(&repo::repos(&paths), FETCH_TIMEOUT);
-                    }
-                    repo::statuses(&paths)
+                let (statuses, reached) = gio::spawn_blocking(move || {
+                    let dirs = repo::repos(&paths);
+                    // None: not asked this time.
+                    let reached = fetch.then(|| {
+                        dirs.is_empty() || repo::fetch(&dirs, FETCH_TIMEOUT).iter().any(|&ok| ok)
+                    });
+                    (repo::statuses(&paths), reached)
                 })
                 .await
                 .unwrap_or_default();
-                ui.checking.set_visible(false);
-                ui.show_statuses(&statuses);
+                ui.show_statuses(&statuses, reached);
             }
         ));
     }
 
-    /// A row for each repo: what it is, where it stands, and on the one that needs it most
-    /// (getting changes comes before saving), the button that does it.
-    fn show_statuses(self: &Rc<Self>, statuses: &[Status]) {
-        for row in self.status_rows.borrow_mut().drain(..) {
-            self.status.remove(&row);
-        }
-        let next = repo::next_step(statuses);
-        for s in statuses {
-            let name = if s.dir == self.paths.vault {
-                "Notes"
-            } else {
-                "Dotfiles"
-            };
-            let row = adw::ActionRow::builder()
-                .title(name)
-                .subtitle(words::sentence(&s.summary()))
-                .tooltip_text(self.paths.tilde(&s.dir))
-                .build();
-            let (icon, class) = if s.is_saved() {
-                ("object-select-symbolic", "success")
-            } else {
-                ("dialog-warning-symbolic", "warning")
-            };
-            let image = gtk::Image::from_icon_name(icon);
-            image.add_css_class(class);
-            row.add_prefix(&image);
-            if let Some(step) = s.next_step().filter(|&step| step == next) {
-                let label = commands::find(step).map_or(step, |c| c.label);
-                let button = gtk::Button::builder()
-                    .label(words::title(label))
-                    .valign(gtk::Align::Center)
-                    .css_classes(["suggested-action"])
-                    .build();
-                button.connect_clicked(glib::clone!(
-                    #[weak(rename_to = ui)]
-                    self,
-                    move |_| ui.start(step)
-                ));
-                row.add_suffix(&button);
-            }
-            self.status.add(&row);
-            self.status_rows.borrow_mut().push(row);
+    fn show_statuses(self: &Rc<Self>, statuses: &[Status], reached: Option<bool>) {
+        let behind = statuses
+            .iter()
+            .any(|s| matches!(s.state, repo::State::Behind(_)));
+        let unsaved = statuses.iter().any(|s| s.unsaved);
+        self.set_badge("overview", usize::from(behind) + usize::from(unsaved));
+        if let Some(o) = self.overview.borrow().as_ref() {
+            o.show(statuses, reached);
         }
     }
 
-    /// Runs one of dot's commands: VS Code for edit, the window's own page for push and
-    /// pull, else the command in a terminal page.
+    /// Runs one of dot's commands: VS Code for edit, the window's own page for most, the
+    /// sidebar's page for apps and check, else the command in a terminal page.
     fn start(self: &Rc<Self>, name: &'static str) {
         if self.running.get() {
             return;
@@ -313,9 +571,12 @@ impl Ui {
             "push" => self.start_native(native::Kind::Push),
             "pull" => self.start_native(native::Kind::Pull),
             "install" => self.start_native(native::Kind::Install),
-            "apps" => self.open_apps(),
+            "apps" => self.show_page("apps"),
+            "apps-setup" => self.start_native(native::Kind::Apps(None)),
+            "check" => self.show_page("health"),
             "upgrade" => self.start_native(native::Kind::Upgrade),
-            "check" => self.start_native(native::Kind::Check),
+            "sources" => self.start_native(native::Kind::Sources),
+            "fix" => self.start_native(native::Kind::Fix),
             _ => self.start_terminal(name, Vec::new()),
         }
     }
@@ -334,6 +595,15 @@ impl Ui {
             Err(e) => format!("Couldn't open VS Code: {e}"),
         };
         self.toasts.add_toast(adw::Toast::new(&text));
+    }
+
+    /// Opens the dotfiles on GitHub in the browser.
+    fn open_github(&self) {
+        gtk::UriLauncher::new(WEBSITE).launch(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            |_| {},
+        );
     }
 
     /// Runs `dot <name> <args>` in a terminal page: for the commands that ask in a terminal
@@ -367,6 +637,7 @@ impl Ui {
             .can_pop(false)
             .build();
         self.nav.push(&page);
+        self.split.set_show_content(true);
         self.running.set(true);
 
         let finish = Rc::new(glib::clone!(

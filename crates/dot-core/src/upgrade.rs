@@ -88,6 +88,62 @@ fn codename() -> String {
         })
 }
 
+/// A file in the update sources, switched back on: None if it isn't one of the apps' or isn't
+/// switched off. Ubuntu's own and the PPAs (OBS's is added again for each release) are left.
+fn switched_back_on(path: &Path) -> Option<String> {
+    let n = path.file_name()?.to_string_lossy().into_owned();
+    if n.ends_with(".sources") {
+        let skip = n == "ubuntu.sources"
+            || n.starts_with("ubuntu-esm-")
+            || n.contains("ppa")
+            || n.starts_with("obsproject-");
+        if skip {
+            return None;
+        }
+        enable_sources_file(&std::fs::read_to_string(path).ok()?)
+    } else if n.ends_with(".list") {
+        enable_list_file(&std::fs::read_to_string(path).ok()?)
+    } else {
+        None
+    }
+}
+
+/// The update sources in `dir` that an Ubuntu upgrade left switched off, by file name, and
+/// OBS's PPA when it's still the one for an older release. Empty when they're all on: the
+/// health check asks this, so an upgrade needs no command of its own to notice.
+pub fn switched_off(dir: &Path) -> Vec<String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let name = |p: &Path| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut off: Vec<String> = files
+        .iter()
+        .filter(|f| switched_back_on(f).is_some())
+        .map(|f| name(f))
+        .collect();
+    let obs: Vec<String> = files
+        .iter()
+        .map(|f| name(f))
+        .filter(|n| n.starts_with("obsproject-"))
+        .collect();
+    let current = format!("-{}.sources", codename());
+    if !obs.is_empty() && !obs.iter().any(|n| n.ends_with(&current)) {
+        off.push("OBS's PPA (for an older release)".into());
+    }
+    off
+}
+
 /// Step 1: the apps' update sources back on (OBS's PPA added again for the new release).
 pub fn reenable_sources(ctx: &Ctx, root: &Root, dir: &Path) -> Outcome {
     switch_sources_on(ctx, root, dir, dir != Path::new(SOURCES_DIR))
@@ -133,27 +189,7 @@ fn switch_sources_on(ctx: &Ctx, root: &Root, dir: &Path, direct: bool) -> Outcom
     };
     for f in &files {
         let n = name(f);
-        let edited = if n.ends_with(".sources") {
-            // Ubuntu's own and the PPAs (OBS's is added again below) aren't the apps'.
-            let skip = n == "ubuntu.sources"
-                || n.starts_with("ubuntu-esm-")
-                || n.contains("ppa")
-                || n.starts_with("obsproject-");
-            if skip {
-                None
-            } else {
-                std::fs::read_to_string(f)
-                    .ok()
-                    .and_then(|t| enable_sources_file(&t))
-            }
-        } else if n.ends_with(".list") {
-            std::fs::read_to_string(f)
-                .ok()
-                .and_then(|t| enable_list_file(&t))
-        } else {
-            None
-        };
-        if let Some(text) = edited {
+        if let Some(text) = switched_back_on(f) {
             if write(f, text) {
                 ctx.did(format!("switched back on: {n}"));
             } else {
@@ -411,6 +447,32 @@ mod tests {
             switch_sources_on(&ctx, &allowed, &dir, false),
             Outcome::Done
         );
+    }
+
+    #[test]
+    fn the_sources_an_upgrade_switched_off_are_found() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        std::fs::write(
+            dir.join("google-chrome.sources"),
+            "Types: deb\nEnabled: no\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("vscode.sources"), "Types: deb\nEnabled: yes\n").unwrap();
+        std::fs::write(dir.join("ubuntu.sources"), "Types: deb\nEnabled: no\n").unwrap();
+        std::fs::write(
+            dir.join("old.list"),
+            "# deb https://example.com stable main # disabled on upgrade to next\n",
+        )
+        .unwrap();
+        assert_eq!(switched_off(dir), ["google-chrome.sources", "old.list"]);
+        std::fs::write(
+            dir.join("google-chrome.sources"),
+            "Types: deb\nEnabled: yes\n",
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join("old.list")).unwrap();
+        assert!(switched_off(dir).is_empty());
     }
 
     #[test]
