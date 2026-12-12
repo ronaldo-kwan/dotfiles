@@ -14,6 +14,8 @@ use std::rc::Rc;
 pub(crate) struct Overview {
     pub(crate) page: adw::NavigationPage,
     banner: adw::Banner,
+    /// A newer dot app is pinned: offers to install it.
+    update: adw::Banner,
     spinner: adw::Spinner,
     icon_box: gtk::Box,
     icon: gtk::Image,
@@ -84,6 +86,15 @@ impl Overview {
             .action_name("win.refresh")
             .revealed(false)
             .build();
+        let update = adw::Banner::builder()
+            .button_label("Update…")
+            .revealed(false)
+            .build();
+        update.connect_button_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.start("app-update")
+        ));
         let spinner = adw::Spinner::builder()
             .tooltip_text("Asking GitHub what's new…")
             .visible(false)
@@ -99,6 +110,7 @@ impl Overview {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.add_top_bar(&banner);
+        view.add_top_bar(&update);
         view.set_content(Some(&scroll));
         let page = adw::NavigationPage::builder()
             .title("Overview")
@@ -108,6 +120,7 @@ impl Overview {
         let o = Rc::new(Overview {
             page,
             banner,
+            update,
             spinner,
             icon_box,
             icon,
@@ -186,6 +199,16 @@ impl Overview {
         o.title.set_label("Looking…");
         o.about.set_label("Asking GitHub what's new");
         o
+    }
+
+    /// A newer dot app pinned than this one, (installed, pinned): the banner that offers it.
+    pub(crate) fn show_update(&self, update: Option<&(String, String)>) {
+        if let Some((installed, pinned)) = update {
+            self.update.set_title(&format!(
+                "Dotfiles {pinned} is ready to install (this is {installed})"
+            ));
+        }
+        self.update.set_revealed(update.is_some());
     }
 
     /// The spinner, while GitHub is asked.

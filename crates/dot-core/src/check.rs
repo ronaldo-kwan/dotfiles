@@ -607,31 +607,52 @@ fn chosen_entry(choices: &Choices, choice: &str) -> bool {
     }
 }
 
+/// The dot app release pinned in dist/app.pin: its tag ("v3.6.1"), or "" when none is.
+pub fn pinned_app(paths: &Paths) -> String {
+    let pin = std::fs::read_to_string(paths.dotfiles.join("dist/app.pin")).unwrap_or_default();
+    pin.lines()
+        .find_map(|l| l.strip_prefix("tag="))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// The dot app installed from its .deb: its version without the Debian revision ("3.6.0").
+/// None when it isn't installed from its .deb (a build of your own).
+fn installed_app() -> Option<(String, String)> {
+    if !apps::installed("dotfiles") {
+        return None;
+    }
+    let version = output("dpkg-query", &["-W", "-f=${Version}", "dotfiles"]).unwrap_or_default();
+    let short = version
+        .rsplit_once('-')
+        .map_or(version.as_str(), |(v, _)| v)
+        .to_owned();
+    Some((version, short))
+}
+
+/// A newer dot app pinned than the one installed: (installed, pinned), as ("3.6.0",
+/// "3.6.1"). None when it's the pinned one or newer, not installed from its .deb, or
+/// nothing is pinned. The window offers to update when there is.
+pub fn app_update(paths: &Paths) -> Option<(String, String)> {
+    let (version, short) = installed_app()?;
+    let pinned = pinned_app(paths).trim_start_matches('v').to_owned();
+    (!pinned.is_empty() && works("dpkg", &["--compare-versions", &version, "lt", &pinned]))
+        .then_some((short, pinned))
+}
+
 /// The dot app: installed (from its .deb: dot install, dot apps and the window are in it),
 /// and not older than the release pinned in dist/app.pin (dot pull can bring a newer pin)?
 fn check_app(f: &mut Found) {
     f.section("The dot app");
-    let pin = std::fs::read_to_string(f.paths.dotfiles.join("dist/app.pin")).unwrap_or_default();
-    f.app_tag = pin
-        .lines()
-        .find_map(|l| l.strip_prefix("tag="))
-        .unwrap_or_default()
-        .to_owned();
-    if apps::installed("dotfiles") {
-        let version =
-            output("dpkg-query", &["-W", "-f=${Version}", "dotfiles"]).unwrap_or_default();
-        let short = version
-            .rsplit_once('-')
-            .map_or(version.as_str(), |(v, _)| v)
-            .to_owned();
-        let pinned = f.app_tag.trim_start_matches('v').to_owned();
-        if !pinned.is_empty() && works("dpkg", &["--compare-versions", &version, "lt", &pinned]) {
-            f.bad(
+    f.app_tag = pinned_app(f.paths);
+    if let Some((_, short)) = installed_app() {
+        match app_update(f.paths) {
+            Some((short, pinned)) => f.bad(
                 format!("the dot app is {short}, older than the pinned one ({pinned})"),
                 Some(Fix::App),
-            );
-        } else {
-            f.ok(format!("the dot app {short}"));
+            ),
+            None => f.ok(format!("the dot app {short}")),
         }
     } else if let Ok(exe) = std::env::current_exe() {
         f.info(format!(

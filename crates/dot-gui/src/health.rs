@@ -317,6 +317,8 @@ fn fix_button(fix: &str) -> Option<(&'static str, &'static str)> {
         "dot push" => ("Save", "push"),
         "dot pull" => ("Get Changes", "pull"),
         "dot upgrade --sources-only" => ("Switch On", "sources"),
+        // A newer dot app is pinned: installs it (it asks for your password).
+        _ if fix.ends_with("scripts/install-app.sh") => ("Update…", "app-update"),
         _ => return None,
     })
 }
@@ -331,6 +333,10 @@ mod tests {
         assert_eq!(
             fix_button("dot upgrade --sources-only"),
             Some(("Switch On", "sources"))
+        );
+        assert_eq!(
+            fix_button("bash ~/code/github/dotfiles/scripts/install-app.sh"),
+            Some(("Update…", "app-update"))
         );
         assert_eq!(fix_button("restart; with Secure Boot, enrol the key"), None);
     }

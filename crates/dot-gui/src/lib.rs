@@ -8,15 +8,23 @@
 //! folds away and the page takes the whole window.
 
 use adw::prelude::*;
-use dot_core::commands;
 use dot_core::paths::Paths;
 use dot_core::repo::{self, Status};
+use dot_core::{check, commands};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use vte4::prelude::*;
+
+/// Set by Restart Dotfiles, after an update: run() starts the new app once the window
+/// is gone.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+/// A button for the terminal page's banner once its command worked: (label, what it does).
+type AfterButton = (&'static str, fn(&Rc<Ui>));
 
 mod apps_page;
 mod health;
@@ -126,6 +134,9 @@ pub fn run() -> std::process::ExitCode {
     });
     // GTK doesn't get dot's own arguments (--gui): dot has read them already.
     let code = app.run_with_args::<&str>(&[]);
+    if RESTART.load(Ordering::Relaxed) {
+        restart();
+    }
     std::process::ExitCode::from(code.get())
 }
 
@@ -551,17 +562,20 @@ impl Ui {
             #[weak(rename_to = ui)]
             self,
             async move {
-                let (statuses, reached) = gio::spawn_blocking(move || {
+                let (statuses, reached, update) = gio::spawn_blocking(move || {
                     let dirs = repo::repos(&paths);
                     // None: not asked this time.
                     let reached = fetch.then(|| {
                         dirs.is_empty() || repo::fetch(&dirs, FETCH_TIMEOUT).iter().any(|&ok| ok)
                     });
-                    (repo::statuses(&paths), reached)
+                    (repo::statuses(&paths), reached, check::app_update(&paths))
                 })
                 .await
                 .unwrap_or_default();
                 ui.show_statuses(&statuses, reached);
+                if let Some(o) = ui.overview.borrow().as_ref() {
+                    o.show_update(update.as_ref());
+                }
             }
         ));
     }
@@ -594,6 +608,7 @@ impl Ui {
             "upgrade" => self.start_native(native::Kind::Upgrade),
             "sources" => self.start_native(native::Kind::Sources),
             "fix" => self.start_native(native::Kind::Fix),
+            "app-update" => self.update_app(),
             _ => self.start_terminal(name, Vec::new()),
         }
     }
@@ -627,14 +642,39 @@ impl Ui {
     /// (dot ssh: ssh-keygen's passphrase, gh's sign-in), or are still bash scripts, with
     /// their own questions and progress. It's this app, run again in the terminal.
     fn start_terminal(self: &Rc<Self>, name: &'static str, args: Vec<String>) {
-        if self.running.get() {
-            return;
-        }
         let dot = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
         let title = commands::find(name)
             .map(|c| c.label)
             .filter(|l| !l.is_empty())
             .map_or_else(|| format!("dot {name}"), words::title);
+        let mut argv = vec![dot.to_string_lossy().into_owned(), name.to_owned()];
+        argv.extend(args);
+        self.terminal_page(&title, argv, None);
+    }
+
+    /// Installs the dot app pinned in dist/app.pin (scripts/install-app.sh, in a terminal
+    /// page: apt asks for your password there), then offers to restart on it.
+    fn update_app(self: &Rc<Self>) {
+        let script = self.paths.dotfiles.join("scripts/install-app.sh");
+        let argv = vec!["bash".to_owned(), script.to_string_lossy().into_owned()];
+        self.terminal_page(
+            "Update Dotfiles",
+            argv,
+            Some(("Restart Dotfiles", |ui| {
+                RESTART.store(true, Ordering::Relaxed);
+                if let Some(app) = ui.window.application() {
+                    app.quit();
+                }
+            })),
+        );
+    }
+
+    /// Runs `argv` in a terminal page titled `title`; `after`: a button for its banner once
+    /// the command worked.
+    fn terminal_page(self: &Rc<Self>, title: &str, argv: Vec<String>, after: Option<AfterButton>) {
+        if self.running.get() {
+            return;
+        }
         let terminal = vte4::Terminal::builder()
             .vexpand(true)
             .scrollback_lines(10_000)
@@ -649,7 +689,7 @@ impl Ui {
         view.set_content(Some(&terminal));
         // Can't go back while it runs: it asks questions here, and stops with Ctrl+C.
         let page = adw::NavigationPage::builder()
-            .title(&title)
+            .title(title)
             .child(&view)
             .can_pop(false)
             .build();
@@ -671,10 +711,18 @@ impl Ui {
                 page.set_can_pop(true);
                 spinner.set_visible(false);
                 // (The header's back button goes back: no second one here.)
-                let text = match outcome {
+                let text = match &outcome {
                     Ok(()) => "Done".to_owned(),
                     Err(why) => format!("Didn't finish: {why}"),
                 };
+                if let (Ok(()), Some((label, run))) = (&outcome, after) {
+                    banner.set_button_label(Some(label));
+                    banner.connect_button_clicked(glib::clone!(
+                        #[weak]
+                        ui,
+                        move |_| run(&ui)
+                    ));
+                }
                 banner.set_title(&text);
                 banner.set_revealed(true);
             }
@@ -685,16 +733,12 @@ impl Ui {
             move |_, status| finish(wait_status(status))
         ));
         let dir = self.paths.dotfiles.to_string_lossy().into_owned();
-        let dot = dot.to_string_lossy().into_owned();
         let env = format!("DOTFILES={dir}");
+        let program = argv.first().cloned().unwrap_or_default();
         terminal.spawn_async(
             vte4::PtyFlags::DEFAULT,
             Some(&dir),
-            &[
-                &[dot.as_str(), name][..],
-                &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            ]
-            .concat(),
+            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
             &[env.as_str()],
             glib::SpawnFlags::DEFAULT,
             || {},
@@ -705,7 +749,7 @@ impl Ui {
                 terminal,
                 move |result| {
                     if let Err(e) = result {
-                        terminal.feed(format!("couldn't start dot {name}: {e}\r\n").as_bytes());
+                        terminal.feed(format!("couldn't start {program}: {e}\r\n").as_bytes());
                         finish(Err("it couldn't start".into()));
                     }
                 }
@@ -743,6 +787,23 @@ impl Ui {
         dialog.present(Some(&self.window));
         glib::Propagation::Stop
     }
+}
+
+/// After an update: replaces this process with the newly installed app, with the same
+/// arguments (its window is gone by now, so the new one opens its own).
+fn restart() {
+    use std::os::unix::process::CommandExt;
+    // The .deb's app; a build of your own restarts itself.
+    let installed = std::path::Path::new("/usr/bin/dotfiles");
+    let program = if installed.exists() {
+        installed.to_path_buf()
+    } else {
+        std::env::current_exe().unwrap_or_else(|_| "dotfiles".into())
+    };
+    let e = Command::new(&program)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    eprintln!("couldn't start {}: {e}", program.display());
 }
 
 /// How a command ended, from its wait status: Ok if it exited with 0.

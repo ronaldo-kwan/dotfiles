@@ -13,3 +13,7 @@ vlc                            # VLC media player
 vainfo                         # checks video hardware acceleration
 fonts-roboto                   # Roboto, the desktop font (Roboto Mono comes from dot install)
 ubuntu-restricted-extras       # codecs and Microsoft fonts (asks you to accept a font licence)
+-localsend
+-docker-compose-v2
+-docker.io
+-nvidia-container-toolkit
