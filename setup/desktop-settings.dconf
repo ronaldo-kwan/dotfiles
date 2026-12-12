@@ -67,6 +67,7 @@ delete-after=90
 exclude-list=['$TRASH', '$DOWNLOAD', '@HOME@/.var/app/org.gnome.Boxes', '@HOME@/.steam', '@HOME@/.cache']
 periodic=true
 periodic-period=7
+window-maximized=false
 
 [org/gnome/deja-dup/google]
 folder='Laptop'

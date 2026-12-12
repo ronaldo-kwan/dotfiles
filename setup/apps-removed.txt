@@ -1,0 +1,4 @@
+# Apps removed on purpose, from every computer (the window's Apps page writes this).
+# A computer that still has one shows it as removed on another computer, and dot check
+# says so; Install or Keep in the Apps page brings it back.
+pkg:edrlab.thoriumreader

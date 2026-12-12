@@ -66,6 +66,11 @@
     "isMostVisited": false,
     "title": "GitHub",
     "url": "https://github.com/ronaldo-kwan/"
+   },
+   {
+    "isMostVisited": false,
+    "title": "gmail",
+    "url": "https://mail.google.com/mail/u/2/#inbox"
    }
   ]
  },
