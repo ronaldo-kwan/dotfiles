@@ -39,32 +39,32 @@ impl Overview {
         let title = gtk::Label::builder()
             .wrap(true)
             .justify(gtk::Justification::Center)
-            .css_classes(["title-1"])
-            .margin_top(24)
+            .css_classes(["hero-title"])
+            .margin_top(28)
             .build();
         let about = gtk::Label::builder()
             .wrap(true)
             .justify(gtk::Justification::Center)
-            .css_classes(["dim-label"])
-            .margin_top(6)
+            .css_classes(["dim-label", "hero-about"])
+            .margin_top(10)
             .build();
         let button = gtk::Button::builder()
             .halign(gtk::Align::Center)
-            .margin_top(24)
-            .css_classes(["pill", "suggested-action"])
+            .margin_top(26)
+            .css_classes(["pill", "suggested-action", "hero-button"])
             .visible(false)
             .build();
         let round = gtk::Box::builder()
-            .spacing(24)
+            .spacing(8)
             .halign(gtk::Align::Center)
             .homogeneous(true)
-            .margin_top(48)
+            .margin_top(56)
             .build();
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .valign(gtk::Align::Center)
-            .margin_top(36)
-            .margin_bottom(36)
+            .valign(gtk::Align::Start)
+            .margin_top(64)
+            .margin_bottom(28)
             .margin_start(12)
             .margin_end(12)
             .build();
@@ -126,20 +126,25 @@ impl Overview {
         ));
         type Run = fn(&Rc<Ui>);
         let buttons: [(&str, &str, Option<&'static str>, Run); 4] = [
-            ("Apps", "view-app-grid-symbolic", Some("apps"), |ui| {
+            ("Apps", "dot-round-apps-symbolic", Some("apps"), |ui| {
                 ui.show_page("apps");
             }),
-            ("Health", "security-high-symbolic", Some("health"), |ui| {
-                ui.show_page("health");
-            }),
-            ("VS Code", "text-editor-symbolic", None, |ui| ui.edit()),
-            ("GitHub", "web-browser-symbolic", None, |ui| {
+            (
+                "Health",
+                "dot-round-health-symbolic",
+                Some("health"),
+                |ui| {
+                    ui.show_page("health");
+                },
+            ),
+            ("VS Code", "dot-round-code-symbolic", None, |ui| ui.edit()),
+            ("GitHub", "dot-round-github-symbolic", None, |ui| {
                 ui.open_github()
             }),
         ];
         for (label, icon, badge, run) in buttons {
             let b = gtk::Button::builder()
-                .icon_name(icon)
+                .child(&gtk::Image::builder().icon_name(icon).pixel_size(24).build())
                 .tooltip_text(label)
                 .halign(gtk::Align::Center)
                 .css_classes(["round-button"])
@@ -160,14 +165,19 @@ impl Overview {
                 let count = ui.badge(page);
                 count.set_halign(gtk::Align::End);
                 count.set_valign(gtk::Align::Start);
+                count.add_css_class("round-badge");
                 overlay.add_overlay(&count);
             }
-            let item = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            let item = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(10)
+                .width_request(96)
+                .build();
             item.append(&overlay);
             item.append(
                 &gtk::Label::builder()
                     .label(label)
-                    .css_classes(["caption"])
+                    .css_classes(["round-label"])
                     .build(),
             );
             round.append(&item);
@@ -223,7 +233,7 @@ impl Overview {
             match repo::next_step(statuses) {
                 "pull" => (
                     "behind",
-                    "folder-download-symbolic",
+                    "dot-cloud-down-symbolic",
                     "New on GitHub",
                     if unsaved.is_empty() {
                         behind.join(" · ")
@@ -234,15 +244,15 @@ impl Overview {
                 ),
                 "push" => (
                     "unsaved",
-                    "document-send-symbolic",
-                    "Not Saved Yet",
+                    "dot-cloud-up-symbolic",
+                    "Not saved yet",
                     words::sentence(&unsaved.join(" · ")),
                     Some(("push", "Review and Save…")),
                 ),
                 _ => (
                     "saved",
-                    "object-select-symbolic",
-                    "Everything Is on GitHub",
+                    "dot-done-symbolic",
+                    "Everything is on GitHub",
                     "Your dotfiles and notes are saved".into(),
                     None,
                 ),

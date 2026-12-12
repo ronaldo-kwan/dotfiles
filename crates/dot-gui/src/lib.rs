@@ -41,23 +41,24 @@ const FETCH_TIMEOUT: u32 = 5;
 
 /// The sidebar's pages: (name, title, icon).
 const PAGES: [(&str, &str, &str); 3] = [
-    ("overview", "Overview", "go-home-symbolic"),
-    ("apps", "Apps", "view-app-grid-symbolic"),
-    ("health", "Health", "security-high-symbolic"),
+    ("overview", "Overview", "dot-overview-symbolic"),
+    ("apps", "Apps", "dot-apps-symbolic"),
+    ("health", "Health", "dot-health-symbolic"),
 ];
 
 /// The window's own look: count badges, the Overview's big status and round buttons.
 const CSS: &str = "
 .count-badge {
-  background-color: var(--warning-bg-color);
-  color: var(--warning-fg-color);
+  background-color: #ffa348;
+  color: #1d1d20;
   border-radius: 999px;
   min-width: 20px;
   min-height: 20px;
   padding: 0 6px;
-  font-size: 0.8em;
+  font-size: 12px;
   font-weight: bold;
 }
+.count-badge.round-badge { min-width: 22px; min-height: 22px; }
 .status-icon {
   border-radius: 999px;
   min-width: 128px;
@@ -66,16 +67,32 @@ const CSS: &str = "
 .status-icon.behind { color: var(--accent-color); background-color: color-mix(in srgb, var(--accent-color) 16%, transparent); }
 .status-icon.unsaved { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .status-icon.saved { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 16%, transparent); }
+.hero-title { font-size: 30px; font-weight: bold; }
+.hero-about { font-size: 15px; }
+.hero-button { min-height: 44px; padding: 0 28px; font-size: 15px; font-weight: bold; }
 .round-button {
-  min-width: 64px;
-  min-height: 64px;
+  min-width: 60px;
+  min-height: 60px;
   border-radius: 999px;
   padding: 0;
+}
+.round-label { font-size: 13px; }
+.sidebar-footer { border-top: 1px solid alpha(currentColor, 0.08); padding: 10px 10px 12px 8px; }
+.version-button { font-size: 13px; font-weight: normal; min-height: 36px; padding: 0 8px; }
+@media (prefers-color-scheme: dark) {
+  .status-icon.behind { color: #93e1ea; background-color: #163a40; }
+  .status-icon.unsaved { color: #ffa348; background-color: #4a3519; }
+  .status-icon.saved { color: #8ff0a4; background-color: #1f3d2a; }
+  .hero-button { background-color: #1c71d8; color: #ffffff; }
+  .round-button { background-color: #3a3a3e; }
 }
 ";
 
 /// Opens the window, and returns when it's closed.
 pub fn run() -> std::process::ExitCode {
+    // The window's own icons (build.rs): GTK finds them under the app's resource path.
+    gtk::gio::resources_register_include!("dot-gui.gresource")
+        .expect("the window's icons are built into the app");
     let app = adw::Application::builder().application_id(APP_ID).build();
     // The window's state, kept here for as long as the app runs: its buttons and pages only
     // hold weak references to it, so without this one it would be gone as soon as the
@@ -282,18 +299,18 @@ impl Ui {
             .tooltip_text("About Dotfiles")
             .action_name("win.about")
             .halign(gtk::Align::Start)
-            .css_classes(["flat", "dim-label"])
-            .margin_start(6)
-            .margin_bottom(6)
-            .margin_top(6)
+            .css_classes(["flat", "dim-label", "version-button"])
             .build();
+        // Under a thin line, as in the prototype.
+        let footer = gtk::Box::builder().css_classes(["sidebar-footer"]).build();
+        footer.append(&version);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&self.search);
         body.append(&self.sidebar_stack);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&adw::HeaderBar::new());
         view.set_content(Some(&body));
-        view.add_bottom_bar(&version);
+        view.add_bottom_bar(&footer);
         self.split.set_sidebar(Some(
             &adw::NavigationPage::builder()
                 .title("Dotfiles")
