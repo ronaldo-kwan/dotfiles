@@ -60,6 +60,14 @@ pub enum Op {
     AddFlathub {},
     /// Restarts the computer (once apt is free: it refuses while something installs).
     Reboot {},
+    /// Lets Docker use the NVIDIA card: the NVIDIA Container Toolkit adds its runtime to
+    /// Docker's settings (/etc/docker/daemon.json), then Docker restarts to read them.
+    NvidiaDocker {},
+    /// Lets you use Docker without sudo: adds you (the user who started the helper, as
+    /// pkexec or sudo says; never a name in the request) to the docker group.
+    DockerGroup {},
+    /// Removes a snap you installed (never snapd, or a base or core snap).
+    RemoveSnap { name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +154,19 @@ fn plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
 }
 
+/// A snap's name: 2 to 40 lowercase letters, digits and hyphens, with a letter, and no
+/// hyphen at either end or two together.
+pub fn snap_name(name: &str) -> bool {
+    (2..=40).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name.chars().any(|c| c.is_ascii_lowercase())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
 /// A Debian package name (and an architecture: libnvidia-gl-595:i386), never an option.
 pub fn package_name(name: &str) -> bool {
     let (pkg, arch) = match name.split_once(':') {
@@ -215,6 +236,14 @@ impl Op {
             Op::Ufw {
                 rule: UfwRule::AllowPort { port: 0 },
             } => Err("port 0 isn't a port".into()),
+            Op::RemoveSnap { name } if !snap_name(name) => {
+                Err(format!("not a snap name: {name:?}"))
+            }
+            Op::RemoveSnap { name }
+                if name == "snapd" || name == "bare" || name.starts_with("core") =>
+            {
+                Err(format!("{name} is part of the system's snaps"))
+            }
             // 2020 to 2100: a clock set outside that is surely a mistake.
             Op::ClockSet { unix } if !(1_577_836_800..4_102_444_800).contains(unix) => {
                 Err(format!("not a time to set the clock to: {unix}"))
@@ -265,6 +294,12 @@ impl Op {
                 format!("sudo flatpak remote-add --if-not-exists flathub {FLATHUB}")
             }
             Op::Reboot {} => "sudo reboot".into(),
+            Op::NvidiaDocker {} => {
+                "sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
+                    .into()
+            }
+            Op::DockerGroup {} => "sudo usermod -aG docker $USER".into(),
+            Op::RemoveSnap { name } => format!("sudo snap remove {name}"),
         }
     }
 }
@@ -358,7 +393,35 @@ fn apt(args: Vec<String>) -> Vec<Action> {
 /// What the helper does for a (checked) op, in order. `scratch`: a folder of the helper's
 /// own, for a .deb to install. `has_chrony`: whether the clock is kept by chrony (Ubuntu
 /// 25.10 and later), else systemd-timesyncd.
-pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, String> {
+/// The user who started the helper, by login name, from pkexec's PKEXEC_UID or sudo's
+/// SUDO_UID (each set by that program, not by you) and /etc/passwd. None for root, or when
+/// neither says.
+pub fn caller(pkexec_uid: Option<&str>, sudo_uid: Option<&str>, passwd: &str) -> Option<String> {
+    let uid: u32 = pkexec_uid.or(sudo_uid)?.trim().parse().ok()?;
+    if uid == 0 {
+        return None;
+    }
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() >= 3 && f[2].parse() == Ok(uid) && user_name(f[0])).then(|| f[0].to_owned())
+    })
+}
+
+/// A login name: a lowercase letter or _, then lowercase letters, digits, _ and -.
+fn user_name(name: &str) -> bool {
+    let mut c = name.chars();
+    c.next().is_some_and(|f| f.is_ascii_lowercase() || f == '_')
+        && name.len() <= 32
+        && c.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || "_-".contains(ch))
+}
+
+/// What the helper does for a request: `caller` is the user who started it ([`caller`]).
+pub fn plan(
+    op: &Op,
+    scratch: &Path,
+    has_chrony: bool,
+    caller: Option<&str>,
+) -> Result<Vec<Action>, String> {
     op.check()?;
     Ok(match op {
         Op::Ping {} => Vec::new(),
@@ -447,6 +510,18 @@ pub fn plan(op: &Op, scratch: &Path, has_chrony: bool) -> Result<Vec<Action>, St
             &["remote-add", "--if-not-exists", "flathub", FLATHUB],
         )],
         Op::Reboot {} => vec![Action::WaitForApt, run("reboot", &[])],
+        Op::NvidiaDocker {} => vec![
+            run("nvidia-ctk", &["runtime", "configure", "--runtime=docker"]),
+            run("systemctl", &["restart", "docker"]),
+        ],
+        Op::RemoveSnap { name } => vec![run("snap", &["remove", name])],
+        Op::DockerGroup {} => match caller {
+            Some(user) if user_name(user) => vec![run("usermod", &["-aG", "docker", user])],
+            _ => return Err(
+                "no user to add to the docker group: the helper wasn't started by pkexec or sudo"
+                    .into(),
+            ),
+        },
     })
 }
 
@@ -709,6 +784,11 @@ mod tests {
             Op::FirmwareUpdate {},
             Op::AddFlathub {},
             Op::Reboot {},
+            Op::NvidiaDocker {},
+            Op::DockerGroup {},
+            Op::RemoveSnap {
+                name: "docker".into(),
+            },
         ]
     }
     fn variant_number(op: &Op) -> usize {
@@ -731,6 +811,9 @@ mod tests {
             Op::FirmwareUpdate {} => 15,
             Op::AddFlathub {} => 16,
             Op::Reboot {} => 17,
+            Op::NvidiaDocker {} => 18,
+            Op::DockerGroup {} => 19,
+            Op::RemoveSnap { .. } => 20,
         }
     }
 
@@ -838,7 +921,7 @@ mod tests {
 
     #[test]
     fn apt_waits_for_other_updates_never_asks_and_ends_options() {
-        let actions = plan(&install(&["code"]), Path::new("/s"), false).unwrap();
+        let actions = plan(&install(&["code"]), Path::new("/s"), false, None).unwrap();
         assert_eq!(actions[0], Action::WaitForApt);
         let Action::Run {
             program, args, env, ..
@@ -860,7 +943,7 @@ mod tests {
             name: "p.deb".into(),
             hex: to_hex(b"deb"),
         };
-        let actions = plan(&op, Path::new("/run/dot-helper"), false).unwrap();
+        let actions = plan(&op, Path::new("/run/dot-helper"), false, None).unwrap();
         assert_eq!(
             actions[0],
             Action::Write {
@@ -888,7 +971,8 @@ mod tests {
                     path: "/etc/passwd".into()
                 },
                 Path::new("/s"),
-                false
+                false,
+                None
             )
             .is_err()
         );
@@ -901,7 +985,7 @@ mod tests {
             packages: vec![],
         };
         assert_eq!(up.shown(), "sudo apt-get -y full-upgrade");
-        let Action::Run { args, .. } = &plan(&up, Path::new("/s"), false).unwrap()[1] else {
+        let Action::Run { args, .. } = &plan(&up, Path::new("/s"), false, None).unwrap()[1] else {
             panic!()
         };
         assert_eq!(&args[args.len() - 2..], ["full-upgrade", "-y"]);
@@ -930,15 +1014,102 @@ mod tests {
             Op::AddFlathub {}.shown(),
             "sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
         );
-        let reboot = plan(&Op::Reboot {}, Path::new("/s"), false).unwrap();
+        let reboot = plan(&Op::Reboot {}, Path::new("/s"), false, None).unwrap();
         assert_eq!(reboot[0], Action::WaitForApt); // apt refuses a restart while it installs
         // "Nothing to update" (exit code 2) is done, not failed.
-        let fw = plan(&Op::FirmwareUpdate {}, Path::new("/s"), false).unwrap();
+        let fw = plan(&Op::FirmwareUpdate {}, Path::new("/s"), false, None).unwrap();
         let Action::Run { program, args, .. } = &fw[0] else {
             panic!()
         };
         assert_eq!(*program, "sh");
         assert!(args[1].contains("[ \"$c\" = 2 ] && exit 0"));
+    }
+
+    /// Docker on the NVIDIA card: NVIDIA's own tool writes Docker's settings, then Docker
+    /// restarts to read them; nothing else.
+    #[test]
+    fn docker_gets_the_nvidia_runtime() {
+        let p = plan(&Op::NvidiaDocker {}, Path::new("/s"), false, None).unwrap();
+        let runs: Vec<(&str, Vec<String>)> = p
+            .iter()
+            .map(|a| match a {
+                Action::Run { program, args, .. } => (*program, args.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (
+                    "nvidia-ctk",
+                    vec![
+                        "runtime".into(),
+                        "configure".into(),
+                        "--runtime=docker".into()
+                    ]
+                ),
+                ("systemctl", vec!["restart".into(), "docker".into()])
+            ]
+        );
+        assert!(
+            Op::NvidiaDocker {}
+                .shown()
+                .starts_with("sudo nvidia-ctk runtime configure")
+        );
+    }
+
+    /// Only the user who started the helper joins the docker group, as pkexec or sudo name
+    /// them; never root, and nobody when neither says.
+    #[test]
+    fn the_docker_group_takes_only_the_caller() {
+        let users = "root:x:0:0:root:/root:/bin/bash\nazuretc:x:1000:1000::/home/azuretc:/bin/bash\nbad:x:1001:1001::/:/bin/sh\n";
+        assert_eq!(
+            caller(Some("1000"), None, users).as_deref(),
+            Some("azuretc")
+        );
+        assert_eq!(
+            caller(None, Some("1000"), users).as_deref(),
+            Some("azuretc")
+        );
+        assert_eq!(
+            caller(Some("1000"), Some("1001"), users).as_deref(),
+            Some("azuretc")
+        );
+        assert_eq!(caller(Some("0"), None, users), None);
+        assert_eq!(caller(None, None, users), None);
+        assert_eq!(caller(Some("4242"), None, users), None);
+        assert_eq!(caller(Some("-1"), None, users), None);
+        let p = plan(&Op::DockerGroup {}, Path::new("/s"), false, Some("azuretc")).unwrap();
+        let Action::Run { program, args, .. } = &p[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (*program, args.join(" ")),
+            ("usermod", "-aG docker azuretc".into())
+        );
+        assert!(plan(&Op::DockerGroup {}, Path::new("/s"), false, None).is_err());
+        assert!(plan(&Op::DockerGroup {}, Path::new("/s"), false, Some("-o")).is_err());
+        // The request names nobody: a user in it is refused.
+        assert!(serde_json::from_str::<Op>(r#"{"op":"docker_group","user":"eve"}"#).is_err());
+    }
+
+    /// A snap you installed can go; never snapd or a base or core snap, and never something
+    /// that isn't a snap's name.
+    #[test]
+    fn which_snaps_can_be_removed() {
+        let ok = Op::RemoveSnap {
+            name: "docker".into(),
+        };
+        assert!(ok.check().is_ok());
+        assert_eq!(ok.shown(), "sudo snap remove docker");
+        for bad in [
+            "snapd", "core22", "bare", "--purge", "-x", "a", "Docker", "a b", "x--y", "",
+        ] {
+            assert!(
+                Op::RemoveSnap { name: bad.into() }.check().is_err(),
+                "{bad} was allowed"
+            );
+        }
     }
 
     #[test]

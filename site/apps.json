@@ -56,6 +56,14 @@
     "name": "Steam on the NVIDIA card (32-bit library, shortcut)"
   },
   {
+    "choice": "nvidia",
+    "name": "Docker on the NVIDIA card (NVIDIA Container Toolkit)"
+  },
+  {
+    "choice": "pkg:docker.io",
+    "name": "Docker without sudo (you in the docker group)"
+  },
+  {
     "choice": "updates",
     "name": "weekly automatic updates (/etc/cron.weekly/system-update)"
   },

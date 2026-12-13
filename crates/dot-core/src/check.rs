@@ -12,7 +12,6 @@
 //! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app;
 //! the lines are worded the same, so what you knew from it still fits.)
 
-use crate::applist;
 use crate::apps::{self, Apps, Status};
 use crate::brave;
 use crate::choices::{Choices, list_of};
@@ -66,8 +65,6 @@ pub enum Fix {
     Apps,
     Install,
     Ssh,
-    AddApt,
-    AddOther,
     BraveExt,
     Backups,
     GhKeys,
@@ -75,8 +72,6 @@ pub enum Fix {
     NvidiaKernel,
     Save,
     Push,
-    /// Apps removed on purpose on another computer, still here.
-    Removed,
 }
 
 /// The GitHub CLI's scopes that can add SSH keys to your account: dot ssh needs them
@@ -126,18 +121,6 @@ pub fn installed_by_hand(history: &str) -> Vec<String> {
         }
     }
     out.into_iter().collect()
-}
-
-/// Ubuntu packages you installed yourself (apt, App Center, a .deb) that are still
-/// installed but in none of the dotfiles lists, so a new computer wouldn't get them. A line
-/// "-name" in setup/apt-packages.txt marks one as "on purpose, not for new computers", and
-/// one in setup/apps-removed.txt as removed on purpose (dot check says so on its own).
-fn unsaved_apt_packages(paths: &Paths) -> Vec<String> {
-    let lists = applist::Lists::read(paths);
-    by_hand(paths)
-        .into_iter()
-        .filter(|p| !lists.knows_package(p))
-        .collect()
 }
 
 /// The Ubuntu packages you installed yourself (apt, App Center, a .deb) that are still
@@ -238,14 +221,6 @@ fn from_ubuntu(package: &str, ubuntu: &[String]) -> bool {
             Some(format!("{} {}", w.next()?, w.next()?))
         })
         .any(|s| ubuntu.contains(&s))
-}
-
-/// Apps you installed that aren't saved: from Ubuntu (for setup/apt-packages.txt), and only
-/// from a maker's source, a PPA or a .deb (for dot apps).
-fn find_unsaved(paths: &Paths) -> (Vec<String>, Vec<String>) {
-    let unsaved = unsaved_apt_packages(paths);
-    let ubuntu = ubuntus_own(&unsaved);
-    unsaved.into_iter().partition(|p| ubuntu.contains(p))
 }
 
 /// Which of these packages Ubuntu's own archive has (the rest come only from a maker's
@@ -489,11 +464,7 @@ struct Found<'a> {
     /// Each fix's ✘ lines, shown before it's offered.
     why: BTreeMap<Fix, Vec<String>>,
     missing_tools: Vec<String>,
-    unsaved: Vec<String>,
-    unsaved_other: Vec<String>,
     brave_missing: Vec<(String, String)>,
-    /// Removed on purpose on another computer, but still here: apt packages, Flatpak apps.
-    removed_here: (Vec<String>, Vec<String>),
     app_tag: String,
     /// For a kernel without the NVIDIA module: the newest other kernel with one, and
     /// whether Ubuntu has published this one's.
@@ -563,8 +534,6 @@ impl Found<'_> {
             Fix::Install => "dot install".into(),
             Fix::Ssh => "dot ssh".into(),
             Fix::Sources => "dot upgrade --sources-only".into(),
-            Fix::AddApt => "add them to setup/apt-packages.txt (or as -name to keep them off new computers)".into(),
-            Fix::AddOther => "add each to dot apps with its source, like ChatGPT (docs/apps.md); or write -name in setup/apt-packages.txt to keep it off new computers".into(),
             Fix::App => format!("bash {}/scripts/install-app.sh", self.paths.tilde(&self.paths.dotfiles)),
             Fix::Backups => "open Backups: connect where to back up (Google Drive), turn on Back Up Automatically, then dot push".into(),
             Fix::Save | Fix::Push => "dot push".into(),
@@ -581,17 +550,6 @@ impl Found<'_> {
             }
             Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
             Fix::BraveExt => "the fixes open their Chrome Web Store pages in Brave, to add them".into(),
-            Fix::Removed => {
-                let (debs, paks) = &self.removed_here;
-                let mut how = vec!["remove them in the window's Apps page (it shows what goes with them first)".to_owned()];
-                if !debs.is_empty() {
-                    how.push(format!("sudo apt remove {}", debs.join(" ")));
-                }
-                if !paks.is_empty() {
-                    how.push(format!("flatpak uninstall {}", paks.join(" ")));
-                }
-                how.join("; or: ")
-            }
         }
     }
 
@@ -793,15 +751,7 @@ fn check_apps(f: &mut Found, choices: &Choices) {
         return;
     };
     let a = Apps::new(&ctx, &root, tmp.path().into());
-    let removed = applist::Lists::read(f.paths).removed();
     for e in apps::entries() {
-        if removed.contains(e.choice) {
-            f.info(format!(
-                "{}: removed on purpose (setup/apps-removed.txt)",
-                e.name
-            ));
-            continue;
-        }
         if !chosen_entry(choices, e.choice) {
             f.info(format!("{}: not chosen", e.name));
             continue;
@@ -1069,52 +1019,9 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     }
 }
 
-fn check_saved(
-    f: &mut Found,
-    choices: &Choices,
-    repos: &[PathBuf],
-    (unsaved, other): (Vec<String>, Vec<String>),
-    stale: Vec<String>,
-) {
+fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<String>) {
     f.section("Saved settings");
     let paths = f.paths;
-    f.unsaved = unsaved;
-    f.unsaved_other = other;
-    if !f.unsaved_other.is_empty() {
-        f.bad(
-            format!(
-                "Apps from their makers' own sources that a new computer wouldn't get: {}",
-                f.unsaved_other.join(" ")
-            ),
-            Some(Fix::AddOther),
-        );
-    }
-    let (words, debs, paks) = applist::removed_here(paths);
-    if !words.is_empty() {
-        f.removed_here = (debs, paks);
-        let names: Vec<&str> = words
-            .iter()
-            .map(|w| w.split_once(':').map_or(w.as_str(), |(_, id)| id))
-            .collect();
-        f.bad(
-            format!(
-                "Removed on another computer, but still here: {}",
-                names.join(" ")
-            ),
-            Some(Fix::Removed),
-        );
-    }
-    if f.unsaved.is_empty() {
-        f.ok("every Ubuntu app you installed is in setup/apt-packages.txt");
-    } else {
-        f.bad(
-            format!(
-                "Ubuntu apps you installed that a new computer wouldn't get: {}",
-                f.unsaved.join(" ")
-            ),
-            Some(Fix::AddApt),
-        );
-    }
     // Extensions and themes saved from Brave (setup/apps/brave-settings.json) that this
     // computer's Brave doesn't have: they aren't installed for you, so the fix opens their
     // pages.
@@ -1188,29 +1095,12 @@ fn notify(paths: &Paths, ui: &dyn Ui) -> u8 {
         let repos = repos.clone();
         std::thread::spawn(move || repo::fetch(&repos, 10))
     };
-    // The two slow looks, side by side.
-    let (stale, (unsaved, other)) = std::thread::scope(|scope| {
-        let stale = scope.spawn(|| stale_snapshots(paths));
-        let unsaved = find_unsaved(paths);
-        (stale.join().unwrap_or_default(), unsaved)
-    });
+    let stale = stale_snapshots(paths);
     let mut msgs = Vec::new();
     if !stale.is_empty() {
         msgs.push(format!(
             "Settings changed since your last save ({} files). Run: dot push",
             stale.len()
-        ));
-    }
-    if !unsaved.is_empty() {
-        msgs.push(format!(
-            "Ubuntu apps not in apt-packages.txt: {}",
-            unsaved.join(" ")
-        ));
-    }
-    if !other.is_empty() {
-        msgs.push(format!(
-            "Apps from other sources not saved: {} (add to dot apps, or -name)",
-            other.join(" ")
         ));
     }
     match backups_state() {
@@ -1307,18 +1197,14 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         problems: 0,
         why: BTreeMap::new(),
         missing_tools: Vec::new(),
-        unsaved: Vec::new(),
-        unsaved_other: Vec::new(),
         brave_missing: Vec::new(),
-        removed_here: Default::default(),
         app_tag: String::new(),
         nvidia: (String::new(), false),
     };
     std::thread::scope(|scope| {
-        // The slowest looks, which change nothing and ask nothing, started now and taken
-        // at the end: fresh snapshots to compare with setup/, and apt's history.
+        // The slowest look, which changes nothing and asks nothing, started now and taken
+        // at the end: fresh snapshots to compare with setup/.
         let stale = scope.spawn(|| stale_snapshots(paths));
-        let unsaved = scope.spawn(|| find_unsaved(paths));
         // And what's asked once and kept: the graphics cards, VS Code's extensions.
         scope.spawn(apps::has_nvidia);
         let extensions = scope.spawn(|| {
@@ -1333,11 +1219,8 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         let gh = gh.join().ok().flatten();
         check_safety(&mut f, &choices, gh);
         let _ = fetch.join();
-        let (unsaved, stale) = (
-            unsaved.join().unwrap_or_default(),
-            stale.join().unwrap_or_default(),
-        );
-        check_saved(&mut f, &choices, &repos, unsaved, stale);
+        let stale = stale.join().unwrap_or_default();
+        check_saved(&mut f, &choices, &repos, stale);
     });
 
     let s = if ui.captures_output() {
@@ -1552,7 +1435,6 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         (Fix::Apps, "Apps, firewall, scheduled jobs"),
         (Fix::Install, "Links, extensions, settings, safety checks"),
         (Fix::Ssh, "SSH key and signed commits"),
-        (Fix::AddApt, "Ubuntu apps not saved"),
         (Fix::BraveExt, "Brave extensions"),
         (Fix::Backups, "Automatic backups"),
         (Fix::GhKeys, "GitHub CLI permissions"),
@@ -1731,40 +1613,6 @@ fn fix(f: &Found, root: &Root, s: &Style) {
                 _ => Err("some of dot ssh didn't work".into()),
             },
         );
-    }
-    if f.has(Fix::AddApt) {
-        let unsaved = f.unsaved.clone();
-        x.step(
-            "Ubuntu apps not saved",
-            &format!("Add {} to setup/apt-packages.txt?", unsaved.join(" ")),
-            "Add",
-            true,
-            |x| x.why(Fix::AddApt),
-            |x| {
-                add_unsaved(paths, &unsaved).map_err(|e| e.to_string())?;
-                x.f.ui.event(Event::Line(format!(
-                    "• added: {} (edit setup/apt-packages.txt to add comments, or -name to keep one off new computers)",
-                    unsaved.join(" ")
-                )));
-                Ok(())
-            },
-        );
-    }
-    // Apps from other sources can't go in apt-packages.txt (a new computer lacks their
-    // source).
-    if f.has(Fix::AddOther) {
-        x.warn(format!(
-            "Not added: {} only come from their makers' own sources. Add each to dot apps with its source (docs/apps.md), or write -name in setup/apt-packages.txt.",
-            f.unsaved_other.join(" ")
-        ));
-    }
-    // Removing apps takes a look at what goes with them: the window's Apps page shows it.
-    if f.has(Fix::Removed) {
-        x.warn(format!(
-            "Not removed: {}. They were removed on another computer: remove them here in the window's Apps page, or: {}.",
-            [f.removed_here.0.clone(), f.removed_here.1.clone()].concat().join(" "),
-            f.hint(Fix::Removed).split_once("; or: ").map_or("", |(_, cmd)| cmd)
-        ));
     }
     if f.has(Fix::BraveExt) {
         let missing = f.brave_missing.clone();
@@ -1978,20 +1826,6 @@ fn preview_push(x: &Fixes, paths: &Paths, refreshed: bool) {
         "    {}(dot push writes the message from what changed, then commits and pushes to GitHub){}",
         s.dim, s.n
     ));
-}
-
-/// Adds the apps to setup/apt-packages.txt, under a dated comment.
-pub fn add_unsaved(paths: &Paths, apps: &[String]) -> std::io::Result<()> {
-    use std::io::Write;
-    let date = output("date", &["+%F"]).unwrap_or_default();
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .open(paths.setup().join("apt-packages.txt"))?;
-    writeln!(f, "\n# Added by dot check on {}", date.trim())?;
-    for a in apps {
-        writeln!(f, "{a}")?;
-    }
-    Ok(())
 }
 
 /// Starts a program on its own (it keeps running after dot check ends).
@@ -2263,10 +2097,7 @@ Package files:
             problems: 2,
             why,
             missing_tools: vec![],
-            unsaved: vec![],
-            unsaved_other: vec![],
             brave_missing: vec![],
-            removed_here: Default::default(),
             app_tag: String::new(),
             nvidia: (String::new(), false),
         };

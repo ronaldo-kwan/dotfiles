@@ -27,7 +27,12 @@ pub fn execute(op: &Op, emit: &mut dyn FnMut(String)) -> i32 {
     let has_chrony = ["/usr/bin/chronyc", "/usr/sbin/chronyc"]
         .iter()
         .any(|p| Path::new(p).exists());
-    let actions = match plan(op, &scratch, has_chrony) {
+    let caller = crate::ops::caller(
+        std::env::var("PKEXEC_UID").ok().as_deref(),
+        std::env::var("SUDO_UID").ok().as_deref(),
+        &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
+    );
+    let actions = match plan(op, &scratch, has_chrony, caller.as_deref()) {
         Ok(a) => a,
         Err(why) => {
             emit(format!("refused: {why}"));

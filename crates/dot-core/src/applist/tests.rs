@@ -9,6 +9,7 @@ const FLATPAK_IDS: [&str; 3] = [
     "md.obsidian.Obsidian",
 ];
 const MAKERS: [&str; 3] = ["app:chrome", "app:steam", "app:protonvpn"];
+const SNAP_IDS: [&str; 2] = ["docker", "spotify"];
 
 /// One Ubuntu package on the made-up computer.
 #[derive(Debug, Clone)]
@@ -18,8 +19,9 @@ struct Deb {
     installed: bool,
     by_hand: bool,
     ubuntus: bool,
-    removed: bool,
     desktop: bool,
+    /// Ubuntu's desktop needs it (only when installed).
+    needed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -27,14 +29,12 @@ struct Pak {
     /// 0 not in the list, 1 saved, 2 "-id".
     listed: u8,
     installed: bool,
-    removed: bool,
 }
 
 #[derive(Debug, Clone)]
 struct Maker {
     /// 0 none of its packages, 1 the first, 2 all.
     installed: u8,
-    removed: bool,
 }
 
 fn deb() -> impl Strategy<Value = Deb> {
@@ -44,31 +44,27 @@ fn deb() -> impl Strategy<Value = Deb> {
         any::<bool>(),
         any::<bool>(),
         any::<bool>(),
-        any::<bool>(),
+        proptest::bool::weighted(0.2),
     )
         .prop_map(
-            |(listed, installed, by_hand, ubuntus, removed, desktop)| Deb {
+            |(listed, installed, by_hand, ubuntus, desktop, needed)| Deb {
                 listed,
                 installed,
                 // Installed by hand means installed.
                 by_hand: by_hand && installed,
                 ubuntus,
-                removed,
                 desktop,
+                needed: needed && installed,
             },
         )
 }
 
 fn pak() -> impl Strategy<Value = Pak> {
-    (0..3u8, any::<bool>(), any::<bool>()).prop_map(|(listed, installed, removed)| Pak {
-        listed,
-        installed,
-        removed,
-    })
+    (0..3u8, any::<bool>()).prop_map(|(listed, installed)| Pak { listed, installed })
 }
 
 fn maker() -> impl Strategy<Value = Maker> {
-    (0..3u8, any::<bool>()).prop_map(|(installed, removed)| Maker { installed, removed })
+    (0..3u8).prop_map(|installed| Maker { installed })
 }
 
 /// Every word an app on the made-up computer can have.
@@ -113,11 +109,11 @@ fn facts() -> impl Strategy<Value = Facts> {
         proptest::collection::vec(pak(), FLATPAK_IDS.len()),
         proptest::collection::vec(maker(), MAKERS.len()),
         choices(),
+        proptest::collection::vec(any::<bool>(), SNAP_IDS.len()),
     )
-        .prop_map(|(debs, paks, makers, choices)| {
+        .prop_map(|(debs, paks, makers, choices, snaps)| {
             let mut f = Facts::default();
             f.lists.ubuntu = "# Apps from Ubuntu\n\n".into();
-            let mut removed = String::new();
             for (id, d) in UBUNTU_IDS.iter().zip(&debs) {
                 match d.listed {
                     1 => f.lists.ubuntu += &format!("{id}\n"),
@@ -134,8 +130,8 @@ fn facts() -> impl Strategy<Value = Facts> {
                 if d.ubuntus {
                     f.ubuntus.insert((*id).into());
                 }
-                if d.removed {
-                    removed = with_removed(&removed, &format!("pkg:{id}"));
+                if d.needed {
+                    f.desktop_needs.insert((*id).into());
                 }
                 if d.desktop {
                     f.desktop.insert(
@@ -153,9 +149,6 @@ fn facts() -> impl Strategy<Value = Facts> {
                 if p.installed {
                     f.flatpaks.insert((*id).into(), format!("{id} app"));
                 }
-                if p.removed {
-                    removed = with_removed(&removed, &format!("flatpak:{id}"));
-                }
             }
             for (word, m) in MAKERS.iter().zip(&makers) {
                 let parts = apps::APP_PARTS.iter().find(|(c, _)| c == word).unwrap().1;
@@ -166,11 +159,12 @@ fn facts() -> impl Strategy<Value = Facts> {
                 };
                 f.packages
                     .extend(parts[..n].iter().map(|p| (*p).to_owned()));
-                if m.removed {
-                    removed = with_removed(&removed, word);
+            }
+            for (id, here) in SNAP_IDS.iter().zip(&snaps) {
+                if *here {
+                    f.snaps.insert((*id).into(), (format!("The {id}"), None));
                 }
             }
-            f.lists.removed = removed;
             f.lists.choices = choices;
             f
         })
@@ -179,25 +173,16 @@ fn facts() -> impl Strategy<Value = Facts> {
 /// Where each app should stand, worked out the long way.
 fn expected(f: &Facts) -> BTreeMap<String, State> {
     let choices = f.lists.choices();
-    let removed = words(&f.lists.removed);
     let mut out = BTreeMap::new();
-    let mut put = |word: String, saved: bool, off: bool, installed: bool, shown: bool| {
-        let s = if removed.contains(&word) {
-            if installed {
-                State::RemovedElsewhere
-            } else {
-                State::Removed
-            }
-        } else if saved && installed {
+    let mut put = |word: String, saved: bool, installed: bool, shown: bool| {
+        let s = if saved && installed {
             State::Installed
         } else if saved && choices.chosen(&word) {
             State::Missing
         } else if saved {
-            State::LeftOffHere
-        } else if off {
-            State::NotForNew
+            State::UninstalledHere
         } else if installed && shown {
-            State::NotSaved
+            State::OnlyHere
         } else {
             return;
         };
@@ -207,29 +192,31 @@ fn expected(f: &Facts) -> BTreeMap<String, State> {
         let saved = lines(&f.lists.ubuntu).any(|l| l.id == id && !l.off);
         let off = lines(&f.lists.ubuntu).any(|l| l.id == id && l.off);
         let installed = f.packages.contains(id);
-        // An installed package nobody listed shows only if you installed it yourself.
+        // An installed package that isn't saved shows if you installed it yourself, or its
+        // list names it as "-name".
         put(
             format!("pkg:{id}"),
             saved,
-            off,
             installed,
-            f.by_hand.contains(id),
+            f.by_hand.contains(id) || off,
         );
     }
     for id in FLATPAK_IDS {
         let saved = lines(&f.lists.flatpaks).any(|l| l.id == id && !l.off);
-        let off = lines(&f.lists.flatpaks).any(|l| l.id == id && l.off);
         put(
             format!("flatpak:{id}"),
             saved,
-            off,
             f.flatpaks.contains_key(id),
             true,
         );
     }
     for (word, parts) in apps::APP_PARTS {
         let installed = parts.iter().any(|p| f.packages.contains(*p));
-        put((*word).to_owned(), true, false, installed, true);
+        put((*word).to_owned(), true, installed, true);
+    }
+    // A snap shows while it's here, never saved.
+    for id in SNAP_IDS {
+        put(format!("snap:{id}"), false, f.snaps.contains_key(id), true);
     }
     out
 }
@@ -239,8 +226,8 @@ fn states(f: &Facts) -> BTreeMap<String, State> {
 }
 
 /// The made-up computer after a button: its lists changed, the app installed or removed.
-fn after(f: &Facts, app: &App, action: Action, everywhere: bool) -> Facts {
-    let p = plan(app, action, everywhere);
+fn after(f: &Facts, app: &App, action: Action) -> Facts {
+    let p = plan(app, action);
     let mut g = f.clone();
     for c in &p.changes {
         g.lists = edited(&g.lists, app, *c);
@@ -257,6 +244,9 @@ fn after(f: &Facts, app: &App, action: Action, everywhere: bool) -> Facts {
                 g.packages.insert(app.id.clone());
                 g.by_hand.insert(app.id.clone());
             }
+            Source::Snap => {
+                g.snaps.insert(app.id.clone(), (app.name.clone(), None));
+            }
         }
     }
     if p.uninstall {
@@ -264,6 +254,7 @@ fn after(f: &Facts, app: &App, action: Action, everywhere: bool) -> Facts {
             g.packages.remove(pkg);
             g.by_hand.remove(pkg);
             g.flatpaks.remove(pkg);
+            g.snaps.remove(pkg);
         }
     }
     g
@@ -273,8 +264,7 @@ proptest! {
     #![proptest_config(crate::cases(256))]
 
     /// Every app shows once, where it stands as its lists, the choices and the computer
-    /// say: removed on purpose before anything else, then saved, then kept off new
-    /// computers, then installed and in no list.
+    /// say: saved (installed, not yet, or uninstalled here), or only on this computer.
     #[test]
     fn each_app_shows_once_where_it_stands(f in facts()) {
         let apps = list(&f);
@@ -292,148 +282,77 @@ proptest! {
             if a.source != Source::Maker {
                 prop_assert_eq!(a.word.clone(), format!("{}{}", a.source.prefix(), a.id));
             }
-            prop_assert_eq!(a.installed, matches!(a.state, State::Installed | State::NotSaved | State::RemovedElsewhere) || (a.state == State::NotForNew && a.installed));
-            // Removing takes what's there: never a package that isn't installed.
-            if a.installed && a.source != Source::Flathub {
-                prop_assert!(a.packages.iter().all(|p| f.packages.contains(p)), "{:?}", a);
+            prop_assert_eq!(a.installed, matches!(a.state, State::Installed | State::OnlyHere));
+            // Ubuntu's desktop needs it when it needs one of its installed packages.
+            let needs = a.installed && matches!(a.source, Source::Maker | Source::Ubuntu | Source::Other)
+                && a.packages.iter().any(|p| f.desktop_needs.contains(p));
+            prop_assert_eq!(a.desktop_needs, needs, "{:?}", a);
+            // Uninstalling takes what's there: never a package that isn't installed.
+            match a.source {
+                Source::Flathub => {}
+                Source::Snap => prop_assert!(a.packages.iter().all(|p| f.snaps.contains_key(p)), "{:?}", a),
+                _ if a.installed => prop_assert!(a.packages.iter().all(|p| f.packages.contains(p)), "{:?}", a),
+                _ => {}
             }
-            // Only Ubuntu's own can be saved in a list from apt (a new computer has no other source).
-            if a.state == State::NotSaved && a.source == Source::Ubuntu {
-                prop_assert!(f.ubuntus.contains(&a.id), "{:?}", a);
+            // Ubuntu's own, or one its list names: else it came from elsewhere.
+            if a.state == State::OnlyHere && a.source == Source::Ubuntu {
+                prop_assert!(
+                    f.ubuntus.contains(&a.id) || lines(&f.lists.ubuntu).any(|l| l.id == a.id),
+                    "{:?}", a
+                );
             }
         }
     }
 
-    /// Each button leaves its app where it says, and every other app where it was:
-    /// Install → installed; Remove → left off this computer (if saved) or removed from every
-    /// computer; Save → saved; Don't save → kept off new computers; and so on.
+    /// Each app has one button, Install when it isn't here and Uninstall when it is (none
+    /// for one Ubuntu's desktop needs), and it leaves the app where it says and every other
+    /// app where it was. Only this computer
+    /// changes: the saved lists never do, so a saved app uninstalled here stays saved.
     #[test]
     fn every_button_does_what_it_says(f in facts()) {
         let before = states(&f);
         for app in list(&f) {
             let offered = actions(&app);
-            // Nothing offered that can't be done.
-            for a in &offered {
-                match a {
-                    Action::Install => prop_assert!(!app.installed, "{:?}", app),
-                    Action::Remove => prop_assert!(app.installed, "{:?}", app),
-                    Action::Save | Action::KeepOff => {
-                        prop_assert!(app.source != Source::Maker, "{:?}", app);
-                        if *a == Action::Save {
-                            prop_assert!(app.source != Source::Other, "{:?}", app);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let want_offered = if !app.installed {
+                vec![Action::Install]
+            } else if app.desktop_needs {
+                vec![]
+            } else {
+                vec![Action::Uninstall]
+            };
+            prop_assert_eq!(offered.clone(), want_offered, "{:?}", app);
             for action in offered {
-                for everywhere in [false, true] {
-                    if action != Action::Remove && everywhere {
-                        continue;
-                    }
-                    let g = after(&f, &app, action, everywhere);
-                    let now = states(&g);
-                    let chosen = g.lists.choices().chosen(&app.word);
-                    let want = match (action, app.state) {
-                        (Action::Install, State::NotForNew) => Some(State::NotForNew),
-                        (Action::Install | Action::Keep, _) => Some(State::Installed),
-                        (Action::Remove, State::RemovedElsewhere) => Some(State::Removed),
-                        (Action::Remove, _) if everywhere => Some(State::Removed),
-                        (Action::Remove, State::Installed) => Some(State::LeftOffHere),
-                        (Action::Remove, State::NotForNew) => Some(State::NotForNew),
-                        (Action::Remove, _) => None, // in no list, and gone
-                        (Action::Save, _) if app.installed => Some(State::Installed),
-                        (Action::Save, _) if chosen => Some(State::Missing),
-                        (Action::Save, _) => Some(State::LeftOffHere),
-                        (Action::KeepOff, _) => Some(State::NotForNew),
-                        (Action::LeaveOffHere, _) => Some(State::LeftOffHere),
-                        (Action::Forget, _) => Some(State::Removed),
-                    };
-                    prop_assert_eq!(now.get(&app.word).copied(), want, "{:?} {:?} on {:?}\n{:?}", action, everywhere, app, g.lists);
-                    for (w, s) in &before {
-                        if *w != app.word {
-                            prop_assert_eq!(now.get(w), Some(s), "{:?} on {} moved {}\n{:?}", action, app.word, w, g.lists);
-                        }
-                    }
-                    // A second press of the same changes nothing more (the lists are as they were).
-                    if !matches!(action, Action::Install | Action::Remove) {
-                        let p = plan(&app, action, everywhere);
-                        let mut again = g.lists.clone();
-                        for c in &p.changes {
-                            again = edited(&again, &app, *c);
-                        }
-                        prop_assert_eq!(again, g.lists.clone(), "{:?} on {:?}", action, app);
+                let g = after(&f, &app, action);
+                let now = states(&g);
+                let want = match (action, app.state) {
+                    (Action::Install, _) => Some(State::Installed),
+                    (Action::Uninstall, State::Installed) => Some(State::UninstalledHere),
+                    (Action::Uninstall, _) => None, // only here, and gone
+                };
+                prop_assert_eq!(now.get(&app.word).copied(), want, "{:?} on {:?}\n{:?}", action, app, g.lists);
+                for (w, s) in &before {
+                    if *w != app.word {
+                        prop_assert_eq!(now.get(w), Some(s), "{:?} on {} moved {}\n{:?}", action, app.word, w, g.lists);
                     }
                 }
+                prop_assert_eq!(&g.lists.ubuntu, &f.lists.ubuntu);
+                prop_assert_eq!(&g.lists.flatpaks, &f.lists.flatpaks);
+                // A second press of the same changes nothing more.
+                let mut again = g.lists.clone();
+                for c in &plan(&app, action).changes {
+                    again = edited(&again, &app, *c);
+                }
+                prop_assert_eq!(again, g.lists.clone(), "{:?} on {:?}", action, app);
             }
         }
     }
-}
-
-/// A list as people write them: comments, blank lines, entries with and without comments,
-/// "-name" lines, and an ID that's on more than one line.
-fn list_text() -> impl Strategy<Value = String> {
-    proptest::collection::vec(
-        prop_oneof![
-            Just("# a comment\n".to_owned()),
-            Just("\n".to_owned()),
-            "[a-z][a-z0-9.-]{0,8}".prop_map(|id| format!("{id}\n")),
-            ("[a-z][a-z0-9.-]{0,8}", "[A-Za-z ()]{0,12}")
-                .prop_map(|(id, c)| format!("{id:<30} # {c}\n")),
-            "[a-z][a-z0-9.-]{0,8}".prop_map(|id| format!("-{id}\n")),
-            Just("vlc\n".to_owned()),
-            Just("-vlc   # not here\n".to_owned()),
-        ],
-        0..10,
-    )
-    .prop_map(|v| v.concat())
-}
-
-/// The lines that aren't this ID's, as they were.
-fn others(text: &str, id: &str) -> Vec<String> {
-    text.lines()
-        .filter(|l| entry_of(l).is_none_or(|e| e.id != id))
-        .map(str::to_owned)
-        .collect()
 }
 
 proptest! {
     #![proptest_config(crate::cases(256))]
 
-    /// Saving, keeping off and removing an ID change only its own lines, and leave it saved,
-    /// kept off, or gone, as list_of (what dot install and dot apps read) sees it.
-    #[test]
-    fn list_edits_touch_only_their_own_line(
-        text in list_text(),
-        id in prop_oneof![Just("vlc".to_owned()), "[a-z][a-z0-9.-]{0,8}"],
-        comment in "[A-Za-z ]{0,10}",
-        sorted in any::<bool>(),
-    ) {
-        let s = saved(&text, &id, &comment, sorted);
-        prop_assert!(crate::choices::list_of(&s).contains(&id));
-        prop_assert!(!lines(&s).any(|l| l.id == id && l.off));
-        prop_assert_eq!(others(&s, &id), others(&text, &id));
-        if lines(&text).any(|l| l.id == id && !l.off) && !lines(&text).any(|l| l.id == id && l.off) {
-            prop_assert_eq!(&s, &text, "already saved: left as it was");
-        }
-
-        let k = kept_off(&text, &id, &comment);
-        prop_assert!(!crate::choices::list_of(&k).contains(&id));
-        prop_assert_eq!(lines(&k).filter(|l| l.id == id).count(), 1);
-        prop_assert!(lines(&k).any(|l| l.id == id && l.off));
-        prop_assert_eq!(others(&k, &id), others(&text, &id));
-
-        let w = without_id(&text, &id);
-        prop_assert!(!lines(&w).any(|l| l.id == id));
-        prop_assert_eq!(others(&w, &id), others(&text, &id));
-
-        let r = with_removed(&text, &id);
-        prop_assert!(words(&r).contains(&id));
-        prop_assert_eq!(with_removed(&r, &id), r.clone());
-    }
-
-    /// The choices file: left off here, it isn't chosen; chosen here, it is; nothing else
-    /// changes either way.
+    /// The choices file: uninstalled here, it isn't chosen; installed here, it is; nothing
+    /// else changes either way.
     #[test]
     fn choices_edits_change_only_their_word(
         text in choices(),
@@ -460,13 +379,12 @@ proptest! {
     #![proptest_config(crate::cases(256))]
 
     /// dot push's flatpaks.txt: the apps installed here and the saved ones this computer
-    /// doesn't take, the "-id" lines kept, and never an app removed on purpose or kept off
-    /// new computers as a saved one; written again from itself, the same.
+    /// doesn't take, the "-id" lines kept, and never an app kept off new computers as a
+    /// saved one; written again from itself, the same.
     #[test]
-    fn dot_push_never_saves_a_removed_flatpak(
+    fn dot_push_keeps_saved_flatpaks_and_kept_off_ones(
         installed in proptest::sample::subsequence(FLATPAK_IDS.to_vec(), 0..=3),
         listed in proptest::collection::vec(0..3u8, FLATPAK_IDS.len()),
-        removed in proptest::sample::subsequence(FLATPAK_IDS.to_vec(), 0..=3),
         text in choices(),
     ) {
         let saved: String = FLATPAK_IDS.iter().zip(&listed).map(|(id, l)| match l {
@@ -474,23 +392,21 @@ proptest! {
             2 => format!("-{id}\n"),
             _ => String::new(),
         }).collect();
-        let removed: BTreeSet<String> = removed.iter().map(|r| format!("flatpak:{r}")).collect();
         let choices = Choices::from("", "", text);
         let installed = installed.join("\n");
-        let out = crate::snapshot::flatpak_lines(&installed, &saved, &choices, &removed);
+        let out = crate::snapshot::flatpak_lines(&installed, &saved, &choices);
         let got: BTreeSet<String> = out.lines().map(str::to_owned).collect();
         for (id, l) in FLATPAK_IDS.iter().zip(&listed) {
-            let gone = removed.contains(&format!("flatpak:{id}"));
             let here = installed.lines().any(|i| i == *id);
             let kept_off = *l == 2;
-            let want_saved = !gone && !kept_off
+            let want_saved = !kept_off
                 && (here || (*l == 1 && !choices.chosen(&format!("flatpak:{id}"))));
             prop_assert_eq!(got.contains(*id), want_saved, "{} in {:?}", id, got);
-            prop_assert_eq!(got.contains(&format!("-{id}")), kept_off && !gone, "{} in {:?}", id, got);
+            prop_assert_eq!(got.contains(&format!("-{id}")), kept_off, "{} in {:?}", id, got);
         }
         let mut sorted: Vec<&str> = got.iter().map(String::as_str).collect();
         sorted.sort();
-        let again = crate::snapshot::flatpak_lines(&installed, &(sorted.join("\n") + "\n"), &choices, &removed);
+        let again = crate::snapshot::flatpak_lines(&installed, &(sorted.join("\n") + "\n"), &choices);
         prop_assert_eq!(again.lines().map(str::to_owned).collect::<BTreeSet<_>>(), got);
     }
 }
@@ -530,31 +446,194 @@ fn what_apt_would_remove() {
 }
 
 #[test]
-fn a_saved_ubuntu_app_keeps_its_name_as_a_comment() {
+fn uninstalling_a_saved_app_here_keeps_it_saved() {
     let app = App {
         word: "pkg:vlc".into(),
         id: "vlc".into(),
         name: "VLC media player".into(),
         about: String::new(),
         source: Source::Ubuntu,
-        state: State::NotSaved,
+        state: State::Installed,
         installed: true,
         packages: vec!["vlc".into()],
         icon: None,
+        desktop_needs: false,
     };
     let lists = Lists {
-        ubuntu: "deja-dup                       # Backups\n".into(),
+        ubuntu: "vlc                            # VLC media player\n".into(),
         ..Lists::default()
     };
+    let p = plan(&app, Action::Uninstall);
+    assert!(p.uninstall && !p.install);
+    let mut after = lists.clone();
+    for c in &p.changes {
+        after = edited(&after, &app, *c);
+    }
+    assert_eq!(after.ubuntu, lists.ubuntu);
+    assert_eq!(after.choices.as_deref(), Some("-pkg:vlc\n"));
+}
+
+/// apt-cache's tree: a package needs what it depends on with no other installed choice,
+/// all the way down; "a | b" needs neither, and a virtual package with one provider needs it.
+#[test]
+fn what_ubuntus_desktop_needs() {
+    let tree = "\
+ubuntu-desktop-minimal
+  Depends: gnome-shell
+  Depends: libcanberra0:amd64
+ |Depends: pipewire-pulse
+  Depends: pulseaudio
+  Depends: <default-dbus-session-bus>
+    dbus-user-session
+  PreDepends: base-files
+gnome-shell
+  Depends: gnome-backgrounds
+ |Depends: fonts-cantarell
+  Depends: fonts-roboto
+libcanberra0
+  Depends: sound-theme-freedesktop
+sound-theme-freedesktop
+pipewire-pulse
+pulseaudio
+dbus-user-session
+base-files
+gnome-backgrounds
+fonts-cantarell
+fonts-roboto
+vlc
+  Depends: libvlc5
+libvlc5
+";
+    let needed = needed_by(tree, &["ubuntu-desktop-minimal", "gdm3"]);
+    let want: BTreeSet<String> = [
+        "ubuntu-desktop-minimal",
+        "gnome-shell",
+        "libcanberra0",
+        "sound-theme-freedesktop",
+        "dbus-user-session",
+        "base-files",
+        "gnome-backgrounds",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(needed, want);
+    assert!(needed_by("", &["gnome-shell"]).is_empty());
+}
+
+#[test]
+fn which_removals_take_the_desktop() {
+    let goes: Vec<String> = [
+        "sound-theme-freedesktop",
+        "gdm3",
+        "gnome-shell:amd64",
+        "libcanberra0",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(takes_desktop(&goes), ["gdm3", "gnome-shell"]);
+    assert!(takes_desktop(&["vlc".to_owned()]).is_empty());
+}
+
+/// Against this computer's own apt, when asked: GNOME's sounds are the desktop's, VLC isn't.
+#[test]
+#[ignore]
+fn this_computers_desktop() {
+    let f = read(&crate::paths::Paths::discover().unwrap());
+    eprintln!("{} packages", f.desktop_needs.len());
+    eprintln!("your snaps: {:?}", f.snaps.keys().collect::<Vec<_>>());
+    for a in list(&f).iter().filter(|a| a.desktop_needs) {
+        eprintln!("needed: {} ({})", a.name, a.packages.join(" "));
+    }
+    assert!(f.desktop_needs.contains("sound-theme-freedesktop") || f.desktop_needs.is_empty());
+    assert!(!f.desktop_needs.contains("vlc"));
+    let c = containers();
+    for p in ["docker.io", "nvidia-container-toolkit", "docker-compose-v2"] {
+        if let Ok(goes) = removal_preview(&[p.to_owned()]) {
+            eprintln!("{p}: {:?}", removal_warnings(&goes, &c));
+        }
+    }
+}
+
+/// Docker's containers: running or not, and on the GPU through the nvidia runtime or a GPU
+/// request.
+#[test]
+fn docker_containers() {
+    let inspected = "\
+/storyteller|true|nvidia|[{\"Driver\":\"nvidia\",\"Count\":-1,\"Capabilities\":[[\"gpu\"]]}]
+/db|true|runc|null
+/old|false|runc|[{\"Driver\":\"\",\"Count\":-1,\"Capabilities\":[[\"gpu\"]]}]
+";
+    let c = containers_from(inspected);
+    let got: Vec<(&str, bool, bool)> = c
+        .iter()
+        .map(|c| (c.name.as_str(), c.running, c.gpu))
+        .collect();
     assert_eq!(
-        edited(&lists, &app, Change::Save).ubuntu,
-        "deja-dup                       # Backups\nvlc                            # VLC media player\n"
+        got,
+        [
+            ("storyteller", true, true),
+            ("db", true, false),
+            ("old", false, true)
+        ]
     );
-    assert_eq!(
-        edited(&lists, &app, Change::KeepOff).ubuntu,
-        "deja-dup                       # Backups\n-vlc                           # VLC media player\n"
+    assert!(containers_from("").is_empty());
+}
+
+/// Removing Docker names what's running; removing the toolkit, what's on the GPU; anything
+/// else, nothing.
+#[test]
+fn what_a_removal_would_stop() {
+    let c = containers_from(
+        "/storyteller|true|nvidia|null\n/db|true|runc|null\n/old|false|runc|null\n",
     );
-    let removed = edited(&lists, &app, Change::Forget).removed;
-    assert!(removed.starts_with("# Apps removed on purpose"));
-    assert!(removed.ends_with("\npkg:vlc\n"));
+    let goes = |p: &[&str]| p.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let docker = removal_warnings(&goes(&["docker.io", "containerd"]), &c);
+    assert_eq!(docker.len(), 1);
+    assert!(
+        docker[0].starts_with("Running in Docker now: storyteller, db. They stop"),
+        "{docker:?}"
+    );
+    let gpu = removal_warnings(&goes(&["nvidia-container-toolkit"]), &c);
+    assert_eq!(gpu.len(), 1);
+    assert!(
+        gpu[0].starts_with("Using the NVIDIA GPU in Docker: storyteller. It keeps running"),
+        "{gpu:?}"
+    );
+    assert!(removal_warnings(&goes(&["vlc"]), &c).is_empty());
+    assert!(removal_warnings(&goes(&["docker.io"]), &[]).is_empty());
+}
+
+/// Ubuntu's own snaps aren't yours: those in its seed, the base and system snaps, and
+/// Livepatch. The rest are.
+#[test]
+fn which_snaps_are_yours() {
+    let seed = "snaps:\n  -\n    name: core24\n    channel: latest/stable\n  -\n    name: snap-store\n    file: snap-store_1.snap\n";
+    assert_eq!(seeded(seed), ["core24", "snap-store"]);
+    let list = "\
+Name                 Version   Rev   Tracking       Publisher    Notes
+bare                 1.0       5     latest/stable  canonical**  base
+canonical-livepatch  v11.1.3   428   latest/stable  canonical**  -
+core22               20250923  2139  latest/stable  canonical**  base
+docker               28.4.0    3265  latest/stable  canonical**  -
+snap-store           0+git     1270  2/stable       canonical**  -
+snapd                2.72      25202 latest/stable  canonical**  snapd
+spotify              1.2.74    88    latest/stable  spotify**    -
+";
+    assert_eq!(your_snaps(list, &seeded(seed)), ["docker", "spotify"]);
+    assert!(your_snaps("", &[]).is_empty());
+}
+
+/// Removing Docker's snap warns like removing its .deb.
+#[test]
+fn removing_dockers_snap_warns_too() {
+    let c = containers_from("/storyteller|true|nvidia|null\n");
+    let w = removal_warnings(&["snap:docker".to_owned()], &c);
+    assert_eq!(w.len(), 1);
+    assert!(
+        w[0].starts_with("Running in Docker now: storyteller"),
+        "{w:?}"
+    );
+    assert!(removal_warnings(&["snap:spotify".to_owned()], &c).is_empty());
 }

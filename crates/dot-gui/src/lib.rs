@@ -1,6 +1,6 @@
 //! The dot app's window: a sidebar (a search over everything, then Overview, Apps and
-//! Health, each with a count of what needs you, and the app's version at the foot) beside
-//! the page it picks. The Overview says in one sentence where the dotfiles and the notes
+//! Health, each with a count of what needs you, Apps' views under it while it's the page,
+//! and the app's version at the foot) beside the page it picks. The Overview says in one sentence where the dotfiles and the notes
 //! stand against GitHub, with the one button that fits; Apps lists every app by where it
 //! comes from; Health is the health check, a row for each thing it looks at. Commands open
 //! pages of their own over the page (push, pull, install, apps and the fixes are Rust; ssh
@@ -85,6 +85,12 @@ const CSS: &str = "
   padding: 0;
 }
 .round-label { font-size: 13px; }
+.status-chip { border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: bold; }
+.status-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
+.status-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
+.status-chip.neutral { background-color: alpha(currentColor, 0.08); }
+.sidebar-subrow { margin-left: 28px; }
+.sidebar-subheading { margin: 8px 0 0 34px; }
 .sidebar-footer { border-top: 1px solid alpha(currentColor, 0.08); padding: 10px 10px 12px 8px; }
 .version-button { font-size: 13px; font-weight: normal; min-height: 36px; padding: 0 8px; }
 @media (prefers-color-scheme: dark) {
@@ -276,12 +282,26 @@ impl Ui {
             line.append(&self.badge(name));
             let row = gtk::ListBoxRow::builder().child(&line).name(name).build();
             self.sidebar.append(&row);
+            // Apps' views go under it (shown while it's the page).
+            if name == "apps"
+                && let Some(apps) = self.apps_page.borrow().as_ref()
+            {
+                for r in apps.sidebar_rows() {
+                    self.sidebar.append(&r);
+                }
+            }
         }
         self.sidebar.connect_row_activated(glib::clone!(
             #[weak(rename_to = ui)]
             self,
             move |_, row| {
-                if let Some(name) = PAGES.iter().map(|p| p.0).find(|n| *n == row.widget_name()) {
+                let name = row.widget_name();
+                if name.starts_with("apps:") {
+                    if let Some(apps) = ui.apps_page.borrow().as_ref() {
+                        apps.pick(&name);
+                    }
+                    ui.show_page("apps");
+                } else if let Some(name) = PAGES.iter().map(|p| p.0).find(|n| *n == name) {
                     ui.show_page(name);
                 }
             }
@@ -374,12 +394,31 @@ impl Ui {
         if !shown {
             self.nav.replace(&[page]);
         }
-        if let Some(i) = PAGES.iter().position(|p| p.0 == name)
-            && let Some(row) = self.sidebar.row_at_index(i as i32)
-        {
+        // The page's row, or for Apps its view's row (its views show under it).
+        let apps = self.apps_page.borrow();
+        if let Some(apps) = apps.as_ref() {
+            apps.show_views(name == "apps");
+        }
+        let row = match apps.as_ref() {
+            Some(apps) if name == "apps" => apps.current_row(),
+            _ => self.sidebar_row(name),
+        };
+        if let Some(row) = row {
             self.sidebar.select_row(Some(&row));
         }
         self.split.set_show_content(true);
+    }
+
+    /// The sidebar's row for a page.
+    fn sidebar_row(&self, name: &str) -> Option<gtk::ListBoxRow> {
+        let mut i = 0;
+        while let Some(row) = self.sidebar.row_at_index(i) {
+            if row.widget_name() == name {
+                return Some(row);
+            }
+            i += 1;
+        }
+        None
     }
 
     /// After a command's page closes: where things stand now.

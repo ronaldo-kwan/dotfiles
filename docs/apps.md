@@ -33,27 +33,24 @@ It first asks whether to answer Yes to everything. Choose **Let me choose** to g
 
 ## The Apps page
 
-In the window, **Apps** in the sidebar lists every app the dotfiles know of, and the ones you installed yourself that they don't. The ones that need something come first, under **Needs a Look**; then all of them, grouped by where they come from: their makers, Ubuntu, Flathub, or elsewhere (a PPA or a downloaded `.deb`). A group of more than five shows three, with **Show All** for the rest. Each shows its icon and name, a tag saying where it stands, and a button for what makes sense. A search box and filters (**Installed**, **Not installed**, **Not saved**) help in a long list, and show everything they find. The **GNOME Extensions** from `setup/gnome-extensions.txt` come last, each installed and on, or with **Install** or **Turn On** (both run `dot install`). The setup jobs (the NVIDIA driver, Steam on the NVIDIA card, the weekly updates, the login screen, the firewall) are on the **Health** page, with the rest of the health check. **Set Up All…** runs `dot apps` for everything still to do, as a checklist.
+In the window, **Apps** in the sidebar lists every app the dotfiles know of, the ones you installed yourself that they don't, and the **GNOME Extensions** from `setup/gnome-extensions.txt`. While it's open, its views show under it in the sidebar, each with a count: **Not Installed** (saved, but not on this computer yet: it opens there when something is), **All Apps**, **Installed Here**, **Only on This Computer**, **Uninstalled Here** and **GNOME Extensions**, then under **From**, where they come from: **Their Makers**, **Ubuntu's Repositories** (packaged and shipped by Ubuntu; each app's own developers write it), **Flathub**, **The Snap Store** and **Elsewhere** (a PPA or a downloaded `.deb`). **The Snap Store** lists the snaps you installed yourself (shown only when there are some): not Ubuntu's own, which are those it installed with the system (listed in `/var/lib/snapd/seed/seed.yaml`), the base and system snaps, Livepatch, and the themes and libraries other snaps use. No list saves snaps, so they're only on this computer; **Uninstall…** runs `snap remove`, and snap keeps a copy of the snap's data for 31 days (`snap saved`). The page says what the view shows; most list the apps grouped by where they come from, and in **All Apps** a group of more than five shows three, with **Show All** for the rest. Each app shows its icon and name, a coloured tag saying where it stands, and one button: **Install** or **Uninstall…**. Extensions are installed and on, or have **Install** or **Turn On** (both run `dot install`). A search box searches the view. The setup jobs (the NVIDIA driver, Steam and Docker on the NVIDIA card, Docker without sudo, the weekly updates, the login screen, the firewall) are on the **Health** page, with the rest of the health check. **Set Up All…** (in **Not Installed**, when a saved app is missing) runs `dot apps` for everything still to do, as a checklist.
 
-| Tag | Means | Buttons (the rest under ⋮) |
+| Tag | Means | Button |
 |---|---|---|
-| **Installed** | Saved, and on this computer | **Remove…** |
-| **Not on this computer** | Saved, not installed here yet | **Install**, Leave off this computer, Remove from every computer |
-| **Left off this computer** | Saved, but this computer leaves it off | **Install**, Remove from every computer |
-| **Not saved** | Installed here, but a new computer wouldn't get it | **Save**, Don't save, Remove… |
-| **Not for new computers** | Kept off new computers on purpose (`-name` in its list) | **Save**, Remove… |
-| **Removed on another computer** | Removed on purpose elsewhere, still here | **Remove…**, Keep it |
-| **Removed** | Removed on purpose, not here either | **Install** |
+| **Installed** | Saved, and on this computer | **Uninstall…** |
+| **Not installed** | Saved, not on this computer yet | **Install** |
+| **Uninstalled here** | Saved, but you uninstalled it on this computer | **Install** |
+| **Only on this computer** | Installed here, not saved: new computers don't get it, and it stays that way | **Uninstall…** |
+
+The buttons only change this computer:
 
 - **Install** goes through `dot apps` for that one app (its maker's source is checked as usual), or Flathub for a Flatpak app.
-- **Remove…** first shows what apt would remove with it, then asks: **Only This Computer** (it stays saved, and this computer leaves it off), or **Every Computer**. A Flatpak app's own files in `~/.var/app` stay.
-- **Save** adds it to `setup/apt-packages.txt` (with its name as the comment) or `setup/flatpaks.txt`. **Don't save** writes it as `-name` there. Apps from elsewhere can't be saved in a list, since a new computer lacks their source.
+- **Uninstall…** first shows what apt would remove with it, and asks. A Flatpak app's own files in `~/.var/app` stay.
+- When what apt would remove includes Docker (`docker.io`), the question names the containers running in it, which stop; when it includes the NVIDIA Container Toolkit, it names the containers on the GPU, which won't start again without it. Their images and volumes stay in `/var/lib/docker`.
+- Nothing Ubuntu's own desktop needs can be uninstalled here: removing it would also remove the login screen and the desktop (`gdm3`, `gnome-shell`, `ubuntu-desktop-minimal`), and Ubuntu's release upgrade goes by those packages to tell which Ubuntu this is. Such an app (GNOME's sounds, `sound-theme-freedesktop`, on a standard install) has no button, only an **Ubuntu Needs It** tag. The page works this out from apt's dependency tree when it opens; Uninstall itself asks apt again first and refuses if the desktop would go.
+- A saved app you uninstall stays saved, so new computers still get it. This computer remembers that you uninstalled it, in its own `~/.config/dotfiles/choices`, as a `-pkg:vlc` line (the same file the website's choices go in). `dot install`, `dot apps` and `dot check` then leave it off this computer. **Install** takes the line out again.
 
-The buttons change files in the dotfiles; `dot push` shares them with your other computers, as with any change.
-
-**Removed on every computer** is kept in [`setup/apps-removed.txt`](../setup/), by the words the website's choices use: `pkg:vlc`, `flatpak:org.gnome.Boxes`, `app:steam`. No list puts such an app on a new computer, and `dot push` doesn't save it again from a computer that still has it. A computer that still has it shows it as **Removed on another computer** here, and `dot check` lists it (✘) with the commands to remove it. To have it back, choose **Keep it** or **Install**.
-
-**Left off one computer** is kept in that computer's own `~/.config/dotfiles/choices`, as a `-pkg:vlc` line (the same file the website's choices go in). `dot install`, `dot apps` and `dot check` then skip it there, and it stays saved for the others.
+What new computers get is `setup/apt-packages.txt`, `setup/flatpaks.txt` and dot apps' own list: edit those to change it (see [Keeping things up to date](maintenance.md)). Nothing asks you to save an app that's only on this computer.
 
 ## Where each app comes from
 
@@ -130,6 +127,8 @@ Brave rewrites its settings file while it's open and when it closes, so `dot ins
 |---|---|
 | **NVIDIA graphics driver** | Only on computers with an NVIDIA card. Runs Ubuntu's `sudo ubuntu-drivers install`, which picks the right driver for the card and works with Secure Boot. Restart afterwards |
 | **Steam on the NVIDIA card** | Installs the 32-bit NVIDIA library that matches the driver (many games need it), and a copy of Steam's shortcut that asks for the NVIDIA card (and is named Steam, not Ubuntu's "Install Steam"). Quit Steam fully first if it's open |
+| **Docker on the NVIDIA card** | Only on computers with an NVIDIA card and Docker (`docker.io` is in the Ubuntu apps list). Installs NVIDIA's Container Toolkit from NVIDIA's own update source (`nvidia.github.io/libnvidia-container`, the same `nvidia-container-toolkit.list` NVIDIA's install steps write; its key is checked against a fixed fingerprint, and the source's list must be signed with it), then adds its runtime to Docker's settings (`sudo nvidia-ctk runtime configure --runtime=docker`, which writes `/etc/docker/daemon.json`) and restarts Docker, which restarts its containers. Containers then use the card with `docker run --gpus all …`. Skipped when Docker already has the runtime |
+| **Docker without sudo** | When Docker (`docker.io`) is installed or in the Ubuntu apps list: adds you to the `docker` group (`sudo usermod -aG docker $USER`), so `docker` works without sudo from your next login. Being in that group is as good as root on this computer, as Docker's own docs say |
 | **Codecs** | `ubuntu-restricted-extras` (in the Ubuntu apps list) includes Microsoft's fonts, whose licence normally stops the install with a full-screen prompt. The script asks about it as a normal question instead (Yes to everything accepts it) |
 | **Firewall** | Turns on Ubuntu's firewall (`ufw`) so other devices can't connect in. Everything you start yourself (browsing, Steam, updates) works as before, and qBittorrent's listening port stays open |
 | **Snap Firefox removal** | Removes the Snap Firefox and Ubuntu's `firefox` package (which would bring the Snap back), because this setup uses the Flathub Firefox. Only if the Flathub Firefox is installed |

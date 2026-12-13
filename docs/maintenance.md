@@ -27,8 +27,7 @@ It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles`
 
 **The snapshots.** The files in `setup/` are snapshots of extensions, apps, shortcuts, the dock, desktop settings like the theme and app settings (Claude Code's `~/.claude/settings.json` among them), so they don't update themselves: `dot push` refreshes them first. To see what changed without committing anything, run `dot push --dry-run`.
 
-- `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer, or use the window's [Apps page](apps.md#the-apps-page) (**Save**, **Remove…**).
-- An app removed from every computer on the Apps page (`setup/apps-removed.txt`) isn't saved again by `dot push`, even from a computer that still has it.
+- `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer. (The window's [Apps page](apps.md#the-apps-page) only installs and uninstalls on this computer.)
 - Things GNOME remembers by itself (window sizes, last-used folders, timestamps) are left out of the snapshots on purpose.
 - On a computer set up with only some parts chosen on the website, only those parts are refreshed; the rest stays as saved, so a partial setup never overwrites the full one.
 
@@ -81,19 +80,11 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 - Signed commits, as optional: unsigned commits are no problem (saving goes over HTTPS), so they don't count, but the line says `dot ssh` sets them up
 - Automatic backups: switched on, and actually running (✘ if none has run yet, or the last one is more than twice their interval ago)
 - Whether the snapshots are out of date
-- Ubuntu apps you installed that aren't in `setup/apt-packages.txt`
-- Apps removed on another computer (on the window's [Apps page](apps.md#the-apps-page)) that this one still has
 - Whether anything isn't committed or pushed, and whether GitHub has commits from another computer
 
 </details>
 
-**Apps you installed yourself** (with apt, App Center or a `.deb`) are read from apt's history; Ubuntu's own installs are left out. Add each Ubuntu app it lists to `setup/apt-packages.txt` so a new computer gets it, or write it as `-name` to keep it off new computers and stop the reminder (the window's [Apps page](apps.md#the-apps-page) does either with a button, **Save** or **Don't save**):
-
-```text
--cowsay   # just trying it
-```
-
-Apps that only come from their maker's own update source, a PPA or a downloaded `.deb` are listed separately: `setup/apt-packages.txt` can't install them, because a new computer doesn't have that source. To keep one, add it to `dot apps` with its source (see how ChatGPT is done: an `APPS` entry, its `APP_PARTS` line and its install function); otherwise write it as `-name`. `dot check` never adds these to the list.
+**Apps you installed yourself** that aren't saved stay only on this computer: the health check doesn't ask about them. To have one on new computers too, add it to `setup/apt-packages.txt` (an Ubuntu app), or to `dot apps` with its source if it only comes from its maker, a PPA or a downloaded `.deb` (see how ChatGPT is done: an `APPS` entry, its `APP_PARTS` line and its install function). The window's [Apps page](apps.md#the-apps-page) shows them under **Only on This Computer**.
 
 **Automatic backups** count as part of the setup: `dot check` shows ✘ while Backups' "Back Up Automatically" is off, and also while it's on but no backup has run yet, or the last one is more than twice their interval ago. A new computer gets it switched on from `setup/`, but not where to back up to: there it says "haven't run yet" until you connect Google Drive in Backups. Turn it on there, then run `dot push`, so new computers get it switched on too.
 
@@ -112,10 +103,9 @@ The fixes, in order:
 2. Missing tools
 3. The apps' update sources, switched back on after an Ubuntu upgrade (the first step of `dot upgrade`)
 4. `dot apps`, `dot install`
-5. Adding unsaved Ubuntu apps to `setup/apt-packages.txt`
-6. Opening the Chrome Web Store pages of Brave extensions you saved but haven't added on this computer, and opening Backups
-7. Refreshing the snapshots in `setup/` from this computer: only files here change
-8. Saving to GitHub (`dot push`: commit and push, your notes too), asked on its own. **Enter means no** for this one, since it publishes; type <kbd>y</kbd> to save. If you said no to the snapshots, it saves without refreshing them
+5. Opening the Chrome Web Store pages of Brave extensions you saved but haven't added on this computer, and opening Backups
+6. Refreshing the snapshots in `setup/` from this computer: only files here change
+7. Saving to GitHub (`dot push`: commit and push, your notes too), asked on its own. **Enter means no** for this one, since it publishes; type <kbd>y</kbd> to save. If you said no to the snapshots, it saves without refreshing them
 
 A summary shows what was fixed. Run `dot check` again to confirm.
 
@@ -124,7 +114,6 @@ A summary shows what was fixed. Run `dot check` again to confirm.
 A systemd user timer runs `dot check --notify` (the app's `/usr/bin/dotfiles`) on Sunday at 19:00, or at your next login if the computer was off. It shows a notification only if:
 
 - settings changed since your last `dot push`,
-- you installed Ubuntu apps that aren't in `setup/apt-packages.txt`,
 - automatic backups are off, haven't run yet, or are behind,
 - `~/code/github/dotfiles` or your notes have changes that aren't committed or pushed, or
 - GitHub has commits from another computer (run `dot pull`).
@@ -405,7 +394,7 @@ bash scripts/test-rust.sh          # the tests (also run before a push that chan
 
 To see the window without touching this desktop (to check a change to it, or for Claude to look at it), [`scripts/see-window.sh`](../scripts/see-window.sh) builds the app and shows the window in a web browser at `http://127.0.0.1:8085`, through GTK's Broadway backend (`gtk4-broadwayd`, from `sudo apt install libgtk-4-bin`). It runs with a scratch home and a scratch clone of the dotfiles (what's committed), on a D-Bus of its own, with settings kept in memory; Ctrl+C stops it and removes them. Reload the page before each click: Broadway drops the input after the page changes.
 
-**The root helper** (`crates/dot-helper`, its list in `crates/dot-privileged/src/ops.rs`) does only a fixed list of things, each checked before it runs: apt-get update, install and remove (package names only, never an option, and it waits while Ubuntu's own updates run); installing or removing a file at one of a few places (apt's update sources and keys, Brave's policies, the weekly and monthly jobs, the login screen's look); the two debconf answers (VS Code's update source, the Microsoft fonts' licence); `dconf update`; the firewall's rules; removing the Snap Firefox; the NVIDIA driver; 32-bit packages for Steam; OBS's PPA; Proton's setup package; and putting the clock right. There's no "run this command". Programs run from the system's own folders, with the helper's environment, not yours. As you, it answers a ping and refuses the rest. `dot helper-ping --apt-update` checks the whole way: GNOME asks for your password, then `apt-get update` runs as root.
+**The root helper** (`crates/dot-helper`, its list in `crates/dot-privileged/src/ops.rs`) does only a fixed list of things, each checked before it runs: apt-get update, install and remove (package names only, never an option, and it waits while Ubuntu's own updates run); installing or removing a file at one of a few places (apt's update sources and keys, Brave's policies, the weekly and monthly jobs, the login screen's look); the two debconf answers (VS Code's update source, the Microsoft fonts' licence); `dconf update`; the firewall's rules; removing the Snap Firefox; the NVIDIA driver; Docker's NVIDIA runtime (`nvidia-ctk runtime configure`, then Docker restarted); adding you to the docker group (only the user who started the helper, as pkexec or sudo names them: the request names nobody); 32-bit packages for Steam; OBS's PPA; Proton's setup package; and putting the clock right. There's no "run this command". Programs run from the system's own folders, with the helper's environment, not yours. As you, it answers a ping and refuses the rest. `dot helper-ping --apt-update` checks the whole way: GNOME asks for your password, then `apt-get update` runs as root.
 
 The helper only runs as root once it's installed, because `pkexec` only starts the copy in `/usr/libexec/dotfiles`, which nothing running as you can swap. So after changing the helper or `packaging/`, build and install the .deb, then check that it answers:
 

@@ -29,6 +29,11 @@ const GDM_SETTINGS: &str = "/etc/dconf/db/gdm.d/90-dotfiles";
 const UBUNTU_GDM_PROFILE: &str = "/usr/share/dconf/profile/gdm";
 /// Anthropic signs Claude Desktop's and Claude Code's update sources with this key.
 const ANTHROPIC_KEY: &str = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE";
+/// NVIDIA signs its Container Toolkit's source with this key (the one in the key file it
+/// publishes; its signing subkey is 2041629BF5352FAC178A9B1F6ED91CA3AC1160CD).
+const NVIDIA_CONTAINER_KEY: &str = "C95B321B61E88C1809C4F759DDCAE044F796ECB0";
+/// Docker's settings, where the NVIDIA runtime is added.
+const DOCKER_SETTINGS: &str = "/etc/docker/daemon.json";
 /// Brave signs its release source with these keys, all three in the keyring file it
 /// publishes: the 2022 key, which signs it now, and two from 2025 for when it moves on.
 const BRAVE_KEYS: &str = "DBF1A116C220B8C7164F98230686B78420038257 47D32A74E9A9E013A4B4926C68D513D36A73CD96 B2A3DCA350E67256740DF904DE4EC67BE4B0DCA0";
@@ -110,6 +115,7 @@ pub fn own_packages() -> Vec<&'static str> {
         .flat_map(|(_, p)| p.iter().copied())
         .collect();
     out.extend([
+        "nvidia-container-toolkit",
         "nvidia-driver-*",
         "libnvidia-gl-*",
         "linux-modules-nvidia-*",
@@ -210,6 +216,20 @@ pub fn entries() -> Vec<Entry> {
             "Set up"
         ),
         entry!(
+            "nvidia",
+            "Docker on the NVIDIA card (NVIDIA Container Toolkit)",
+            Check::By(|a| Apps::check_docker_nvidia(a)),
+            Apps::setup_docker_nvidia,
+            "Set up"
+        ),
+        entry!(
+            "pkg:docker.io",
+            "Docker without sudo (you in the docker group)",
+            Check::By(|a| Apps::check_docker_group(a)),
+            Apps::setup_docker_group,
+            "Set up"
+        ),
+        entry!(
             "updates",
             "weekly automatic updates (/etc/cron.weekly/system-update)",
             Check::By(|a| a.check_job("cron.weekly/system-update")),
@@ -251,6 +271,12 @@ pub fn entries() -> Vec<Entry> {
             "Remove"
         ),
     ]
+}
+
+/// An app (app:, pkg:) rather than a setup job: its packages install with the other apps',
+/// before the setup jobs run (Docker without sudo needs Docker installed first).
+pub fn is_app(e: &Entry) -> bool {
+    (e.choice.starts_with("app:") || e.choice.starts_with("pkg:")) && e.verb == "Install"
 }
 
 /// A step's title: "Install: Google Chrome", "Set up: the login screen…".
@@ -547,6 +573,46 @@ impl<'a> Apps<'a> {
         (done_if(done), vec![])
     }
 
+    /// Docker is here, or comes with the other apps in this run.
+    fn wants_docker(&self) -> bool {
+        installed("docker.io")
+            || installed("docker-ce")
+            || self.ubuntu_apps().iter().any(|p| p == "docker.io")
+    }
+
+    fn check_docker_group(&self) -> (Status, Vec<String>) {
+        if !self.wants_docker() {
+            return (
+                Status::NotNeeded,
+                vec!["not needed: Docker isn't installed".into()],
+            );
+        }
+        let groups = std::fs::read_to_string("/etc/group").unwrap_or_default();
+        (done_if(in_group(&groups, "docker", &user_name())), vec![])
+    }
+
+    fn setup_docker_group(&self) -> Result<(), String> {
+        self.root(Op::DockerGroup {})?;
+        self.line("from your next login, docker works without sudo (log out and back in)");
+        Ok(())
+    }
+
+    fn check_docker_nvidia(&self) -> (Status, Vec<String>) {
+        if !has_nvidia() || !self.wants_docker() {
+            let why = if self.wants_docker() {
+                "no NVIDIA graphics card"
+            } else {
+                "Docker isn't installed"
+            };
+            return (Status::NotNeeded, vec![format!("not needed: {why}")]);
+        }
+        let settings = std::fs::read_to_string(DOCKER_SETTINGS).unwrap_or_default();
+        (
+            done_if(installed("nvidia-container-toolkit") && docker_has_nvidia(&settings)),
+            vec![],
+        )
+    }
+
     fn check_firewall(&self) -> (Status, Vec<String>) {
         let on = std::fs::read_to_string("/etc/ufw/ufw.conf")
             .is_ok_and(|c| c.lines().any(|l| l == "ENABLED=yes"));
@@ -634,7 +700,7 @@ impl<'a> Apps<'a> {
         if !self.ctx.run_quiet_ok(dearmor) {
             return Err("couldn't read the signing key".into());
         }
-        let dists = format!("{}/dists/{suite}", repo.trim_end_matches('/'));
+        let dists = release_dir(repo, suite, deb_arch());
         let mut signed = false;
         if fetch(&format!("{dists}/InRelease"), &t("InRelease")).is_ok() {
             let mut v = Command::new("gpgv");
@@ -991,6 +1057,33 @@ impl<'a> Apps<'a> {
         Ok(())
     }
 
+    fn setup_docker_nvidia(&self) -> Result<(), String> {
+        // 1. The NVIDIA Container Toolkit, from NVIDIA's own update source (the same file
+        // NVIDIA's install steps write), its key checked. Installed now: Docker's settings
+        // need it. (A dry run checks the key and source even when it's installed.)
+        if !installed("nvidia-container-toolkit") || self.ctx.dry_run {
+            self.add_source(
+                "nvidia-container-toolkit.list",
+                "nvidia-container-toolkit-keyring.gpg",
+                "https://nvidia.github.io/libnvidia-container/gpgkey",
+                NVIDIA_CONTAINER_KEY,
+                &format!("deb [signed-by={APT_KEYS}/nvidia-container-toolkit-keyring.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /"),
+            )?;
+            self.apt(AptAction::Update, &[])?;
+            self.apt(AptAction::Install, &["nvidia-container-toolkit"])?;
+        }
+        // 2. Docker told about NVIDIA's runtime. Docker restarts for it, and its containers
+        // with it, so only when it isn't there yet.
+        let settings = std::fs::read_to_string(DOCKER_SETTINGS).unwrap_or_default();
+        if !docker_has_nvidia(&settings) {
+            self.root(Op::NvidiaDocker {})?;
+            self.line(
+                "Docker restarted: containers can use the NVIDIA card (docker run --gpus all …)",
+            );
+        }
+        Ok(())
+    }
+
     fn setup_firewall(&self) -> Result<(), String> {
         if !installed("ufw") {
             self.apt(AptAction::Install, &["ufw"])?;
@@ -1210,6 +1303,44 @@ fn without_running(
             Some(Outcome::Skipped("not chosen".into()))
         }
         _ => None,
+    }
+}
+
+/// Is `user` in `group`, by /etc/group's text ("docker:x:117:alice,bob")?
+pub fn in_group(group_file: &str, group: &str, user: &str) -> bool {
+    group_file.lines().any(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        f.len() >= 4 && f[0] == group && f[3].split(',').any(|m| m.trim() == user)
+    })
+}
+
+/// Do Docker's settings (/etc/docker/daemon.json) have NVIDIA's runtime?
+pub fn docker_has_nvidia(settings: &str) -> bool {
+    settings.contains("nvidia-container-runtime")
+}
+
+/// This computer's architecture as apt names it (for a source's $(ARCH)).
+fn deb_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        _ => "amd64",
+    }
+}
+
+/// Where a source's signed list (InRelease, Release) is: dists/<suite> under the URI, or, for
+/// a flat source (suite "/" or "path/"), right under it. $(ARCH) becomes `arch`.
+pub fn release_dir(repo: &str, suite: &str, arch: &str) -> String {
+    let repo = repo.replace("$(ARCH)", arch);
+    let repo = repo.trim_end_matches('/');
+    if suite.ends_with('/') {
+        let sub = suite.trim_matches('/');
+        if sub.is_empty() {
+            repo.to_owned()
+        } else {
+            format!("{repo}/{sub}")
+        }
+    } else {
+        format!("{repo}/dists/{suite}")
     }
 }
 
@@ -1806,6 +1937,60 @@ mod tests {
             ))
         );
         assert_eq!(repo_and_suite("nothing"), None);
+        // NVIDIA's flat source: no dists/, and its architecture in the address.
+        assert_eq!(
+            repo_and_suite(
+                "deb [signed-by=/usr/share/keyrings/n.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /"
+            ),
+            Some((
+                "https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH)".into(),
+                "/".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn where_a_source_signs_its_list() {
+        assert_eq!(
+            release_dir(
+                "https://packages.microsoft.com/repos/code/",
+                "stable",
+                "amd64"
+            ),
+            "https://packages.microsoft.com/repos/code/dists/stable"
+        );
+        assert_eq!(
+            release_dir(
+                "https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH)",
+                "/",
+                "amd64"
+            ),
+            "https://nvidia.github.io/libnvidia-container/stable/deb/amd64"
+        );
+        assert_eq!(
+            release_dir("https://x.org/repo", "sub/", "arm64"),
+            "https://x.org/repo/sub"
+        );
+    }
+
+    #[test]
+    fn who_is_in_a_group() {
+        let g = "sudo:x:27:azuretc\ndocker:x:117:alice,azuretc\nusers:x:100:\n";
+        assert!(in_group(g, "docker", "azuretc"));
+        assert!(in_group(g, "docker", "alice"));
+        assert!(!in_group(g, "docker", "bob"));
+        assert!(!in_group(g, "users", "azuretc"));
+        assert!(!in_group("", "docker", "azuretc"));
+        assert!(!in_group(g, "docker", ""));
+    }
+
+    #[test]
+    fn docker_knows_nvidia_from_its_settings() {
+        assert!(docker_has_nvidia(
+            r#"{"runtimes":{"nvidia":{"args":[],"path":"nvidia-container-runtime"}}}"#
+        ));
+        assert!(!docker_has_nvidia(""));
+        assert!(!docker_has_nvidia(r#"{"log-driver":"json-file"}"#));
     }
 
     #[test]
@@ -1859,11 +2044,6 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
     let choices = match &o.only {
         Some(only) => crate::choices::Choices::from(only, "", None),
         None => crate::choices::Choices::load(&paths.choices_file()),
-    };
-    // Removed on purpose (the window's Apps page): not put back, unless it's asked for.
-    let removed = match &o.only {
-        Some(_) => Default::default(),
-        None => crate::applist::Lists::read(paths).removed(),
     };
     let ctx = Ctx {
         paths,
@@ -1920,10 +2100,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
     // What's already done, not needed, or still to do (quietly, before anything runs).
     let status: Vec<Option<Status>> = entries
         .iter()
-        .map(|e| {
-            (entry_chosen(&choices, e.choice) && !removed.contains(e.choice))
-                .then(|| apps.check(e).0)
-        })
+        .map(|e| entry_chosen(&choices, e.choice).then(|| apps.check(e).0))
         .collect();
 
     // One checklist of what's left, all ticked: untick what you don't want.
@@ -1977,7 +2154,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
     // The apps (app:, pkg:) come first; their packages install together right before the
     // first entry that isn't one (the NVIDIA driver), which may need them installed.
     // (None when there are no apps: only setup jobs were asked for.)
-    let is_app = |e: &Entry| e.choice.starts_with("app:") || e.choice.starts_with("pkg:");
+    let is_app = |e: &Entry| is_app(e);
     let queue_at = entries.iter().any(is_app).then(|| {
         entries
             .iter()
@@ -2015,9 +2192,6 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         let label = title(e);
         let b = begin(&label);
         let outcome = match &status[i] {
-            None if removed.contains(e.choice) => {
-                Outcome::Skipped("removed on purpose (setup/apps-removed.txt)".into())
-            }
             None => Outcome::Skipped("not chosen".into()),
             Some(at_start) => {
                 let (now, notes) = apps.check(e);

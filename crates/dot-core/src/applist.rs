@@ -1,17 +1,15 @@
 //! The window's Apps page: every app the dotfiles know of, and the ones you installed that
 //! they don't, each with where it comes from and where it stands on this computer; and what
-//! its buttons change.
+//! its two buttons, Install and Uninstall, change. Each computer's apps change only when you
+//! press one there.
 //!
 //! Where an app's place is written down:
 //! - setup/apt-packages.txt (Ubuntu apps) and setup/flatpaks.txt (Flathub): saved, for every
 //!   computer. A line "-name" keeps one off new computers on purpose (it stays where it is).
 //! - The apps from their makers are dot apps' own ([`apps::APP_PARTS`]): saved by being there.
-//! - setup/apps-removed.txt: removed on purpose, on every computer, by the words the choices
-//!   use (pkg:vlc, flatpak:org.gnome.Boxes, app:steam). A computer that still has one is told
-//!   so (here and by dot check), no list puts it on a new computer, and dot push doesn't save
-//!   it again from a computer that still has it.
-//! - ~/.config/dotfiles/choices, this computer's own: a line "-pkg:vlc" leaves one off this
-//!   computer only (dot install, dot apps and dot check skip it here).
+//! - ~/.config/dotfiles/choices, this computer's own: a line "-pkg:vlc" means it was
+//!   uninstalled here (dot install, dot apps and dot check leave it off this computer; it
+//!   stays saved, so new computers still get it).
 //!
 //! [`list`] and [`plan`] only read and write text, so they're tested on made-up computers;
 //! [`read`] asks this one.
@@ -26,22 +24,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The apps removed on purpose, in setup/.
-pub const REMOVED: &str = "apps-removed.txt";
 const UBUNTU: &str = "apt-packages.txt";
 const FLATPAKS: &str = "flatpaks.txt";
-const REMOVED_HEADER: &str = "\
-# Apps removed on purpose, from every computer (the window's Apps page writes this).
-# A computer that still has one shows it as removed on another computer, and dot check
-# says so; Install or Keep in the Apps page brings it back.
-";
 
 /// The files that say where each app stands, as text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lists {
     pub ubuntu: String,
     pub flatpaks: String,
-    pub removed: String,
     /// ~/.config/dotfiles/choices (None: there's none, so everything is chosen).
     pub choices: Option<String>,
 }
@@ -53,7 +43,6 @@ impl Lists {
         Lists {
             ubuntu: read(&setup.join(UBUNTU)).unwrap_or_default(),
             flatpaks: read(&setup.join(FLATPAKS)).unwrap_or_default(),
-            removed: read(&setup.join(REMOVED)).unwrap_or_default(),
             choices: read(&paths.choices_file()),
         }
     }
@@ -73,9 +62,6 @@ impl Lists {
         if self.flatpaks != before.flatpaks {
             put(&setup.join(FLATPAKS), &self.flatpaks)?;
         }
-        if self.removed != before.removed {
-            put(&setup.join(REMOVED), &self.removed)?;
-        }
         if self.choices != before.choices
             && let Some(text) = &self.choices
         {
@@ -84,21 +70,14 @@ impl Lists {
         Ok(())
     }
 
-    /// The words of the apps removed on purpose.
-    pub fn removed(&self) -> BTreeSet<String> {
-        words(&self.removed)
-    }
-
     /// What this computer takes, from its choices file alone.
     pub fn choices(&self) -> Choices {
         Choices::from("", "", self.choices.clone())
     }
 
-    /// Does setup/apt-packages.txt have this package (saved, or kept off new computers), or
-    /// was it removed on purpose?
+    /// Does setup/apt-packages.txt have this package (saved, or kept off new computers)?
     pub fn knows_package(&self, package: &str) -> bool {
         lines(&self.ubuntu).any(|l| l.id == package)
-            || self.removed().contains(&format!("pkg:{package}"))
     }
 }
 
@@ -137,73 +116,7 @@ pub fn words(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The text without any line for this ID, saved or kept off (every line ends in a newline).
-fn without_id(text: &str, id: &str) -> String {
-    text.lines()
-        .filter(|l| entry_of(l).is_none_or(|e| e.id != id))
-        .map(|l| format!("{l}\n"))
-        .collect()
-}
-
-/// An entry's line, its comment lined up as in setup/apt-packages.txt.
-fn entry_line(id: &str, off: bool, comment: &str) -> String {
-    let word = if off { format!("-{id}") } else { id.to_owned() };
-    let comment = comment.replace(['\n', '\r'], " ");
-    let comment = comment.trim();
-    if comment.is_empty() {
-        format!("{word}\n")
-    } else {
-        format!("{word:<30} # {comment}\n")
-    }
-}
-
-/// Saved for every computer: its line (in its place by name if `sorted`, else at the end),
-/// instead of a "-id" one. A line that's there already stays as it is.
-pub fn saved(text: &str, id: &str, comment: &str, sorted: bool) -> String {
-    if lines(text).any(|l| l.id == id && !l.off) && !lines(text).any(|l| l.id == id && l.off) {
-        return text.to_owned();
-    }
-    let rest = without_id(text, id);
-    let line = entry_line(id, false, comment);
-    if !sorted {
-        return rest + &line;
-    }
-    let mut out = String::new();
-    let mut placed = false;
-    for l in rest.lines() {
-        if !placed && entry_of(l).is_some_and(|e| e.id > id) {
-            out += &line;
-            placed = true;
-        }
-        out += l;
-        out += "\n";
-    }
-    if !placed {
-        out += &line;
-    }
-    out
-}
-
-/// Kept off new computers: a "-id" line instead of its line.
-pub fn kept_off(text: &str, id: &str, comment: &str) -> String {
-    without_id(text, id) + &entry_line(id, true, comment)
-}
-
-/// In the list of apps removed on purpose (which starts with what it is, when new).
-pub fn with_removed(text: &str, word: &str) -> String {
-    if words(text).contains(word) {
-        return text.to_owned();
-    }
-    let mut out = if text.trim().is_empty() {
-        REMOVED_HEADER.to_owned()
-    } else {
-        without_id(text, word)
-    };
-    out += &entry_line(word, false, "");
-    out
-}
-
-/// This computer leaves it off: a "-word" line in its choices file.
+/// Uninstalled here, so this computer leaves it off: a "-word" line in its choices file.
 pub fn left_off_here(choices: Option<&str>, word: &str) -> Option<String> {
     let text = choices.unwrap_or_default();
     if Choices::from("", "", Some(text.to_owned()))
@@ -253,19 +166,24 @@ pub fn chosen_here(choices: Option<&str>, word: &str) -> Option<String> {
 pub enum Source {
     /// Its maker's own update source, which dot apps adds (Chrome, VS Code, Steam…).
     Maker,
-    /// Ubuntu's own archive: setup/apt-packages.txt.
+    /// Ubuntu's repositories, which package and ship them (their own developers write them):
+    /// setup/apt-packages.txt.
     Ubuntu,
     /// Flathub: setup/flatpaks.txt.
     Flathub,
+    /// The Snap Store: snaps you installed yourself (Ubuntu's own aren't listed). No list
+    /// holds them.
+    Snap,
     /// Installed from a PPA or a downloaded .deb: no list can hold it.
     Other,
 }
 
 impl Source {
-    pub const ALL: [Source; 4] = [
+    pub const ALL: [Source; 5] = [
         Source::Maker,
         Source::Ubuntu,
         Source::Flathub,
+        Source::Snap,
         Source::Other,
     ];
 
@@ -275,14 +193,16 @@ impl Source {
             Source::Maker => "app:",
             Source::Ubuntu | Source::Other => "pkg:",
             Source::Flathub => "flatpak:",
+            Source::Snap => "snap:",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
             Source::Maker => "From their makers",
-            Source::Ubuntu => "From Ubuntu",
+            Source::Ubuntu => "From Ubuntu's repositories",
             Source::Flathub => "From Flathub",
+            Source::Snap => "From the Snap Store",
             Source::Other => "From elsewhere",
         }
     }
@@ -290,8 +210,13 @@ impl Source {
     pub fn about(self) -> &'static str {
         match self {
             Source::Maker => "Each from its maker's own update source, checked before it's added",
-            Source::Ubuntu => "Ubuntu's own apps: setup/apt-packages.txt",
+            Source::Ubuntu => {
+                "Packaged and shipped by Ubuntu (each app's own developers write it): setup/apt-packages.txt"
+            }
             Source::Flathub => "Flatpak apps: setup/flatpaks.txt",
+            Source::Snap => {
+                "Snaps you installed yourself (Ubuntu's own aren't listed): a new computer doesn't get these"
+            }
             Source::Other => {
                 "From a PPA or a downloaded .deb: a new computer can't get these from a list"
             }
@@ -306,37 +231,26 @@ pub enum State {
     Installed,
     /// Saved, and not on this computer yet.
     Missing,
-    /// Saved, but this computer leaves it off.
-    LeftOffHere,
-    /// Kept off new computers on purpose ("-name" in its list).
-    NotForNew,
-    /// On this computer, in no list: a new computer wouldn't get it.
-    NotSaved,
-    /// Removed on purpose, but still on this computer.
-    RemovedElsewhere,
-    /// Removed on purpose, and not here either.
-    Removed,
+    /// Saved, but uninstalled on this computer (new computers still get it).
+    UninstalledHere,
+    /// On this computer, but not saved (or kept off new computers with "-name"): it stays
+    /// that way.
+    OnlyHere,
 }
 
 impl State {
     pub fn text(self) -> &'static str {
         match self {
             State::Installed => "Installed",
-            State::Missing => "Not on this computer",
-            State::LeftOffHere => "Left off this computer",
-            State::NotForNew => "Not for new computers",
-            State::NotSaved => "Not saved",
-            State::RemovedElsewhere => "Removed on another computer",
-            State::Removed => "Removed",
+            State::Missing => "Not installed",
+            State::UninstalledHere => "Uninstalled here",
+            State::OnlyHere => "Only on this computer",
         }
     }
 
-    /// Something to do about it here?
+    /// Something to do about it here: a saved app that isn't installed yet.
     pub fn wants_attention(self) -> bool {
-        matches!(
-            self,
-            State::Missing | State::NotSaved | State::RemovedElsewhere
-        )
+        self == State::Missing
     }
 }
 
@@ -357,84 +271,58 @@ pub struct App {
     pub packages: Vec<String>,
     /// Its icon's name, from its .desktop file (a Flatpak's is its ID).
     pub icon: Option<String>,
+    /// Ubuntu's desktop needs it: uninstalling it would take the desktop with it, so it has
+    /// no Uninstall.
+    pub desktop_needs: bool,
 }
 
 /// What a button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
-    /// Install it here (and save it again if it was removed on purpose).
+    /// Install it on this computer.
     Install,
-    /// Remove it from this computer, or from every computer (the page asks which).
-    Remove,
-    /// Save it, so new computers get it.
-    Save,
-    /// Keep it here, but not on new computers.
-    KeepOff,
-    /// Saved, but not on this computer.
-    LeaveOffHere,
-    /// Not on this computer anyway: remove it from every computer.
-    Forget,
-    /// Removed on another computer: keep it after all (saved again).
-    Keep,
+    /// Uninstall it from this computer (it stays saved, if it is).
+    Uninstall,
 }
 
 impl Action {
     pub fn label(self) -> &'static str {
         match self {
             Action::Install => "Install",
-            Action::Remove => "Remove…",
-            Action::Save => "Save",
-            Action::KeepOff => "Don't save",
-            Action::LeaveOffHere => "Leave off this computer",
-            Action::Forget => "Remove from every computer",
-            Action::Keep => "Keep it",
+            Action::Uninstall => "Uninstall…",
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
             Action::Install => "Install it on this computer",
-            Action::Remove => "Remove it from this computer, or from every computer",
-            Action::Save => "New computers get it too",
-            Action::KeepOff => "Keep it here, but don't put it on new computers",
-            Action::LeaveOffHere => "Keep it saved, but don't put it on this computer",
-            Action::Forget => "No computer gets it, and any that has it is told to remove it",
-            Action::Keep => "Save it again, so it stays here and new computers get it",
+            Action::Uninstall => "Uninstall it from this computer (it asks first)",
         }
     }
 }
 
-/// What the buttons offer for an app, the main one first.
+/// What the button offers for an app: Install when it isn't here, Uninstall when it is,
+/// and nothing for one Ubuntu's desktop needs.
 pub fn actions(app: &App) -> Vec<Action> {
-    use Action::*;
-    let can_save = matches!(app.source, Source::Ubuntu | Source::Flathub);
-    match app.state {
-        State::Installed => vec![Remove],
-        State::Missing => vec![Install, LeaveOffHere, Forget],
-        State::LeftOffHere => vec![Install, Forget],
-        State::NotForNew if app.installed => vec![Save, Remove],
-        State::NotForNew => vec![Install, Save, Forget],
-        State::NotSaved if can_save => vec![Save, KeepOff, Remove],
-        State::NotSaved => vec![KeepOff, Remove],
-        State::RemovedElsewhere => vec![Remove, Keep],
-        State::Removed if app.source == Source::Other => vec![],
-        State::Removed => vec![Install],
+    if !app.installed {
+        vec![Action::Install]
+    } else if app.desktop_needs {
+        vec![]
+    } else {
+        vec![Action::Uninstall]
     }
 }
 
-/// A change to the lists.
+/// A change to this computer's choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    Save,
-    KeepOff,
-    /// Out of its list, into the removed ones, and not left off here (no need any more).
-    Forget,
-    Unremove,
+    /// Uninstalled here: left off this computer, so nothing puts it back.
     LeaveOffHere,
+    /// Installed here: taken again.
     ChooseHere,
 }
 
-/// What a button does: the changes to the lists, and whether it installs or removes the app.
+/// What a button does: the changes to the choices, and whether it installs or uninstalls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub changes: Vec<Change>,
@@ -442,91 +330,35 @@ pub struct Plan {
     pub uninstall: bool,
 }
 
-/// The plan for an action. `everywhere`: for Remove, from every computer (else this one).
-pub fn plan(app: &App, action: Action, everywhere: bool) -> Plan {
-    let mut p = Plan {
-        changes: vec![],
-        install: false,
-        uninstall: false,
-    };
-    let saves = app.source != Source::Maker;
+/// The plan for an action. Only this computer changes: a saved app stays saved.
+pub fn plan(app: &App, action: Action) -> Plan {
     match action {
-        Action::Install => {
-            p.install = true;
-            p.changes = vec![Change::ChooseHere, Change::Unremove];
-            if app.state == State::Removed && saves {
-                p.changes.push(Change::Save);
-            }
-        }
-        Action::Remove => {
-            p.uninstall = true;
-            // Removed on another computer already: only this one to go.
-            p.changes = match app.state {
-                State::RemovedElsewhere => vec![],
-                _ if everywhere => vec![Change::Forget],
-                // Saved: left off this computer, so nothing puts it back here.
-                State::Installed => vec![Change::LeaveOffHere],
-                _ => vec![],
-            };
-        }
-        Action::Save => p.changes = vec![Change::Save],
-        Action::KeepOff => p.changes = vec![Change::KeepOff],
-        Action::LeaveOffHere => p.changes = vec![Change::LeaveOffHere],
-        Action::Forget => p.changes = vec![Change::Forget],
-        Action::Keep => {
-            p.changes = vec![Change::Unremove];
-            if saves {
-                p.changes.push(Change::Save);
-            }
-        }
+        Action::Install => Plan {
+            changes: vec![Change::ChooseHere],
+            install: true,
+            uninstall: false,
+        },
+        Action::Uninstall => Plan {
+            // Saved: left off this computer, so dot apps doesn't put it back. Only here: it
+            // just goes.
+            changes: if app.state == State::Installed {
+                vec![Change::LeaveOffHere]
+            } else {
+                vec![]
+            },
+            install: false,
+            uninstall: true,
+        },
     }
-    p
 }
 
 /// The lists after a change for this app.
 pub fn edited(lists: &Lists, app: &App, change: Change) -> Lists {
     let mut l = lists.clone();
-    let comment = if app.name != app.id && app.source == Source::Ubuntu {
-        app.name.as_str()
-    } else {
-        ""
+    l.choices = match change {
+        Change::LeaveOffHere => left_off_here(l.choices.as_deref(), &app.word),
+        Change::ChooseHere => chosen_here(l.choices.as_deref(), &app.word),
     };
-    fn list(l: &mut Lists, source: Source) -> Option<&mut String> {
-        match source {
-            Source::Ubuntu | Source::Other => Some(&mut l.ubuntu),
-            Source::Flathub => Some(&mut l.flatpaks),
-            Source::Maker => None,
-        }
-    }
-    // flatpaks.txt is kept sorted, and without comments (dot push writes it from the apps).
-    let sorted = app.source == Source::Flathub;
-    let comment = if sorted { "" } else { comment };
-    match change {
-        Change::Save => {
-            if let Some(t) = list(&mut l, app.source) {
-                *t = saved(t, &app.id, comment, sorted);
-            }
-        }
-        Change::KeepOff => {
-            if let Some(t) = list(&mut l, app.source) {
-                *t = kept_off(t, &app.id, comment);
-            }
-        }
-        Change::Forget => {
-            if let Some(t) = list(&mut l, app.source) {
-                *t = without_id(t, &app.id);
-            }
-            l.removed = with_removed(&l.removed, &app.word);
-            l.choices = not_left_off(l.choices.as_deref(), &app.word);
-        }
-        Change::Unremove => {
-            if words(&l.removed).contains(&app.word) {
-                l.removed = without_id(&l.removed, &app.word);
-            }
-        }
-        Change::LeaveOffHere => l.choices = left_off_here(l.choices.as_deref(), &app.word),
-        Change::ChooseHere => l.choices = chosen_here(l.choices.as_deref(), &app.word),
-    }
     l
 }
 
@@ -544,31 +376,27 @@ pub struct Facts {
     pub flatpaks: BTreeMap<String, String>,
     /// From the .desktop files: package → (name, icon).
     pub desktop: BTreeMap<String, (String, Option<String>)>,
+    /// The installed packages Ubuntu's desktop can't do without ([`DESKTOP`] and what they
+    /// need).
+    pub desktop_needs: BTreeSet<String>,
+    /// The snaps you installed yourself: name → (its app's name, icon).
+    pub snaps: BTreeMap<String, (String, Option<String>)>,
 }
 
 /// Every app, by where it comes from and then by name.
 pub fn list(f: &Facts) -> Vec<App> {
     let choices = f.lists.choices();
-    let removed = f.lists.removed();
-    let state = |word: &str, saved: bool, off: bool, installed: bool| -> Option<State> {
-        if removed.contains(word) {
-            Some(if installed {
-                State::RemovedElsewhere
-            } else {
-                State::Removed
-            })
-        } else if saved {
+    let state = |word: &str, saved: bool, installed: bool| -> Option<State> {
+        if saved {
             Some(if installed {
                 State::Installed
             } else if choices.chosen(word) {
                 State::Missing
             } else {
-                State::LeftOffHere
+                State::UninstalledHere
             })
-        } else if off {
-            Some(State::NotForNew)
         } else {
-            installed.then_some(State::NotSaved)
+            installed.then_some(State::OnlyHere)
         }
     };
     let mut rows: BTreeMap<String, App> = BTreeMap::new();
@@ -589,7 +417,7 @@ pub fn list(f: &Facts) -> Vec<App> {
             .map(|p| (*p).to_owned())
             .collect();
         let installed = !here.is_empty();
-        let Some(st) = state(choice, true, false, installed) else {
+        let Some(st) = state(choice, true, installed) else {
             continue;
         };
         let icon = parts
@@ -606,6 +434,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 source: Source::Maker,
                 state: st,
                 installed,
+                desktop_needs: here.iter().any(|p| f.desktop_needs.contains(p)),
                 packages: if installed {
                     here
                 } else {
@@ -616,7 +445,7 @@ pub fn list(f: &Facts) -> Vec<App> {
         );
     }
 
-    // Ubuntu's: the list, the ones you installed yourself, and the removed ones.
+    // Ubuntu's: the list, and the ones you installed yourself.
     // (id → saved, kept off, comment)
     let mut ubuntu: BTreeMap<String, (bool, bool, String)> = BTreeMap::new();
     for l in lines(&f.lists.ubuntu) {
@@ -633,19 +462,14 @@ pub fn list(f: &Facts) -> Vec<App> {
     for p in &f.by_hand {
         ubuntu.entry(p.clone()).or_default();
     }
-    for w in &removed {
-        if let Some(p) = w.strip_prefix("pkg:") {
-            ubuntu.entry(p.to_owned()).or_default();
-        }
-    }
     for (id, (saved, off, comment)) in ubuntu {
         if maker_parts.contains(id.as_str()) {
             continue; // its maker's app has a row
         }
         let word = format!("pkg:{id}");
         let installed = f.packages.contains(&id);
-        // One you installed yourself counts as not saved only while apt says it's there.
-        let Some(st) = state(&word, saved, off, installed) else {
+        // One you installed yourself shows only while apt says it's there.
+        let Some(st) = state(&word, saved, installed) else {
             continue;
         };
         let source = if saved || off || f.ubuntus.contains(&id) {
@@ -668,6 +492,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 source,
                 state: st,
                 installed,
+                desktop_needs: installed && f.desktop_needs.contains(&id),
                 packages: vec![id],
                 icon,
             },
@@ -687,15 +512,10 @@ pub fn list(f: &Facts) -> Vec<App> {
     for id in f.flatpaks.keys() {
         flathub.entry(id.clone()).or_default();
     }
-    for w in &removed {
-        if let Some(id) = w.strip_prefix("flatpak:") {
-            flathub.entry(id.to_owned()).or_default();
-        }
-    }
-    for (id, (saved, off)) in flathub {
+    for (id, (saved, _)) in flathub {
         let word = format!("flatpak:{id}");
         let installed = f.flatpaks.contains_key(&id);
-        let Some(st) = state(&word, saved, off, installed) else {
+        let Some(st) = state(&word, saved, installed) else {
             continue;
         };
         let name = f
@@ -716,6 +536,27 @@ pub fn list(f: &Facts) -> Vec<App> {
                 installed,
                 packages: vec![id.clone()],
                 icon: installed.then_some(id),
+                desktop_needs: false,
+            },
+        );
+    }
+
+    // The Snap Store's: on this computer only.
+    for (id, (name, icon)) in &f.snaps {
+        let word = format!("snap:{id}");
+        rows.insert(
+            word.clone(),
+            App {
+                word,
+                id: id.clone(),
+                name: name.clone(),
+                about: String::new(),
+                source: Source::Snap,
+                state: State::OnlyHere,
+                installed: true,
+                packages: vec![id.clone()],
+                icon: icon.clone(),
+                desktop_needs: false,
             },
         );
     }
@@ -731,14 +572,8 @@ pub fn list(f: &Facts) -> Vec<App> {
 pub fn read(paths: &Paths) -> Facts {
     let lists = Lists::read(paths);
     let by_hand: BTreeSet<String> = crate::check::by_hand(paths).into_iter().collect();
-    let removed = lists.removed();
-    let removed_pkgs = removed
-        .iter()
-        .filter_map(|w| w.strip_prefix("pkg:"))
-        .map(str::to_owned);
     let mut candidates: BTreeSet<String> = lines(&lists.ubuntu)
         .map(|l| l.id.to_owned())
-        .chain(removed_pkgs.clone())
         .chain(by_hand.iter().cloned())
         .collect();
     candidates.extend(
@@ -754,11 +589,12 @@ pub fn read(paths: &Paths) -> Facts {
         .iter()
         .filter(|p| !lists.knows_package(p))
         .cloned()
-        .chain(removed_pkgs)
         .collect();
     let ubuntus = crate::check::ubuntus_own(&unsure);
     let flatpaks = installed_flatpaks();
     let desktop = desktop_files();
+    let desktop_needs = desktop_needs();
+    let snaps = installed_snaps();
     Facts {
         lists,
         packages,
@@ -766,7 +602,299 @@ pub fn read(paths: &Paths) -> Facts {
         ubuntus,
         flatpaks,
         desktop,
+        desktop_needs,
+        snaps,
     }
+}
+
+/// Snaps that are Ubuntu's own without being in its seed: Livepatch (Ubuntu Pro installs it).
+const UBUNTU_SNAPS: &[&str] = &["canonical-livepatch"];
+const SNAP_DESKTOP: &str = "/var/lib/snapd/desktop/applications";
+
+/// The snaps installed here that you installed yourself, from `snap list`: name → (its app's
+/// name, icon). Not Ubuntu's own: those it installed with the system (its seed), the base
+/// and system snaps, Livepatch, and the ones with no app or command (themes, libraries).
+fn installed_snaps() -> BTreeMap<String, (String, Option<String>)> {
+    let Some(list) = crate::step::output("snap", &["list", "--unicode=never"]) else {
+        return BTreeMap::new();
+    };
+    let seed = std::fs::read_to_string("/var/lib/snapd/seed/seed.yaml").unwrap_or_default();
+    let launchers: Vec<String> = std::fs::read_dir(SNAP_DESKTOP)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let commands: Vec<String> = std::fs::read_dir("/snap/bin")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut out = BTreeMap::new();
+    for name in your_snaps(&list, &seeded(&seed)) {
+        // Its launcher (named <snap>_<app>.desktop): the one named after it, else the first.
+        let mut mine: Vec<&String> = launchers
+            .iter()
+            .filter(|f| f.starts_with(&format!("{name}_")) && f.ends_with(".desktop"))
+            .collect();
+        mine.sort_by_key(|f| **f != format!("{name}_{name}.desktop"));
+        let entry = mine.iter().find_map(|f| {
+            std::fs::read_to_string(Path::new(SNAP_DESKTOP).join(f))
+                .ok()
+                .and_then(|t| desktop_entry(&t))
+        });
+        let has_command = commands
+            .iter()
+            .any(|c| *c == name || c.starts_with(&format!("{name}.")));
+        match entry {
+            Some((title, icon)) => {
+                out.insert(name, (title, icon));
+            }
+            None if has_command => {
+                out.insert(name.clone(), (name, None));
+            }
+            None => {} // a theme or library other snaps use
+        }
+    }
+    out
+}
+
+/// The snaps Ubuntu installed with the system, from its seed.yaml's "name:" lines.
+pub fn seeded(seed_yaml: &str) -> Vec<String> {
+    seed_yaml
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("name:"))
+        .map(|n| n.trim().to_owned())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// The snaps in `snap list --unicode=never` that aren't Ubuntu's own: not seeded, not a base,
+/// core, snapd, kernel or gadget snap (its Notes), and not [`UBUNTU_SNAPS`].
+pub fn your_snaps(list: &str, seeded: &[String]) -> Vec<String> {
+    list.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let cols: Vec<&str> = l.split_whitespace().collect();
+            let (name, notes) = (cols.first()?, cols.last()?);
+            let system = notes
+                .split(',')
+                .any(|n| ["base", "core", "snapd", "kernel", "gadget"].contains(&n));
+            (cols.len() >= 6
+                && !system
+                && !seeded.iter().any(|s| s == name)
+                && !UBUNTU_SNAPS.contains(name))
+            .then(|| (*name).to_owned())
+        })
+        .collect()
+}
+
+/// The packages that are Ubuntu's desktop: removing one leaves no login screen or desktop,
+/// and the release upgrade goes by the first ones to tell which Ubuntu this is.
+pub const DESKTOP: &[&str] = &[
+    "ubuntu-desktop",
+    "ubuntu-desktop-minimal",
+    "ubuntu-minimal",
+    "ubuntu-standard",
+    "ubuntu-session",
+    "gdm3",
+    "gnome-shell",
+];
+
+/// The installed packages Ubuntu's desktop can't do without, from apt's dependency tree.
+fn desktop_needs() -> BTreeSet<String> {
+    let roots: Vec<&str> = DESKTOP
+        .iter()
+        .copied()
+        .filter(|p| apps::installed(p))
+        .collect();
+    if roots.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut args = vec![
+        "depends",
+        "--recurse",
+        "--installed",
+        "--no-recommends",
+        "--no-suggests",
+        "--no-conflicts",
+        "--no-breaks",
+        "--no-replaces",
+        "--no-enhances",
+    ];
+    args.extend(&roots);
+    let tree = crate::step::output("apt-cache", &args).unwrap_or_default();
+    needed_by(&tree, &roots)
+}
+
+/// What `roots` can't do without, from `apt-cache depends --recurse --installed`: the roots,
+/// and through them every dependency with no other installed choice ("a | b" with both
+/// installed needs neither; a virtual package with one provider installed needs that one).
+pub fn needed_by(tree: &str, roots: &[&str]) -> BTreeSet<String> {
+    type Deps<'a> = BTreeMap<&'a str, Vec<Vec<&'a str>>>;
+    fn bare(name: &str) -> &str {
+        name.trim().split(':').next().unwrap_or("")
+    }
+    /// Ends the group of choices being read, adding it to the package's dependencies.
+    fn flush<'a>(deps: &mut Deps<'a>, pkg: Option<&'a str>, group: &mut Vec<&'a str>) {
+        if let (Some(p), false) = (pkg, group.is_empty()) {
+            group.sort_unstable();
+            group.dedup();
+            deps.entry(p).or_default().push(std::mem::take(group));
+        }
+        group.clear();
+    }
+    // package → its dependencies, each a group of installed choices
+    let mut deps: Deps = BTreeMap::new();
+    let mut pkg: Option<&str> = None;
+    let mut group: Vec<&str> = Vec::new();
+    let mut or_next = false;
+    for line in tree.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            flush(&mut deps, pkg, &mut group);
+            pkg = Some(bare(line));
+            or_next = false;
+            continue;
+        }
+        let (alt, rest) = match line.strip_prefix(" |") {
+            Some(r) => (true, r.trim()),
+            None => (false, line.trim()),
+        };
+        match rest.split_once(": ") {
+            Some((kind, name)) => {
+                if !or_next {
+                    flush(&mut deps, pkg, &mut group);
+                }
+                or_next = alt;
+                let name = name.trim();
+                // A virtual package: its providers follow on their own lines.
+                if !(kind == "Depends" || kind == "PreDepends") || name.starts_with('<') {
+                    continue;
+                }
+                group.push(bare(name));
+            }
+            // A provider of the virtual package above.
+            None => group.push(bare(rest)),
+        }
+    }
+    flush(&mut deps, pkg, &mut group);
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<&str> = roots
+        .iter()
+        .copied()
+        .filter(|r| deps.contains_key(r) || tree.lines().any(|l| bare(l) == *r))
+        .collect();
+    while let Some(p) = todo.pop() {
+        if !needed.insert(p.to_owned()) {
+            continue;
+        }
+        for g in deps.get(p).into_iter().flatten() {
+            if let [only] = g.as_slice() {
+                todo.push(only);
+            }
+        }
+    }
+    needed
+}
+
+/// A Docker container, as a removal's warnings need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Container {
+    pub name: String,
+    pub running: bool,
+    /// It uses the NVIDIA GPU (the nvidia runtime, or a GPU request).
+    pub gpu: bool,
+}
+
+/// Docker's containers, from `docker inspect`'s
+/// "{{.Name}}|{{.State.Running}}|{{.HostConfig.Runtime}}|{{json .HostConfig.DeviceRequests}}" lines.
+pub fn containers_from(inspected: &str) -> Vec<Container> {
+    inspected
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '|');
+            let name = f.next()?.trim().trim_start_matches('/');
+            let running = f.next()? == "true";
+            let runtime = f.next().unwrap_or("");
+            let requests = f.next().unwrap_or("");
+            (!name.is_empty()).then(|| Container {
+                name: name.to_owned(),
+                running,
+                gpu: runtime == "nvidia"
+                    || requests.contains("\"nvidia\"")
+                    || requests.contains("\"gpu\""),
+            })
+        })
+        .collect()
+}
+
+/// This computer's Docker containers (none when Docker isn't there or won't say).
+pub fn containers() -> Vec<Container> {
+    let ids = crate::step::output("docker", &["ps", "-a", "-q"]).unwrap_or_default();
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut args = vec![
+        "inspect",
+        "--format",
+        "{{.Name}}|{{.State.Running}}|{{.HostConfig.Runtime}}|{{json .HostConfig.DeviceRequests}}",
+    ];
+    args.extend(ids);
+    containers_from(&crate::step::output("docker", &args).unwrap_or_default())
+}
+
+/// What a removal would stop that you use (`goes` as [`removal_preview`] gives it, or
+/// "snap:<name>" for a snap): the containers running in Docker, when Docker goes; the ones on the NVIDIA GPU, when the NVIDIA Container Toolkit goes.
+pub fn removal_warnings(goes: &[String], containers: &[Container]) -> Vec<String> {
+    let going = |names: &[&str]| {
+        // By name, with or without an architecture (docker.io:amd64); a snap as "snap:<name>".
+        goes.iter().any(|g| {
+            names.contains(&g.as_str()) || names.contains(&g.split(':').next().unwrap_or(g))
+        })
+    };
+    let names = |pick: &dyn Fn(&Container) -> bool| {
+        containers
+            .iter()
+            .filter(|c| pick(c))
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    if going(&["docker.io", "docker-ce", "snap:docker"]) {
+        let running = names(&|c| c.running);
+        if !running.is_empty() {
+            out.push(format!(
+                "Running in Docker now: {}. {} stops, and its images and volumes stay in /var/lib/docker for when you install Docker again.",
+                running.join(", "),
+                if running.len() == 1 { "It" } else { "They" }
+            ));
+        }
+    }
+    if going(&["nvidia-container-toolkit", "nvidia-container-toolkit-base"]) {
+        let gpu = names(&|c| c.gpu);
+        if !gpu.is_empty() {
+            out.push(format!(
+                "Using the NVIDIA GPU in Docker: {}. {} keeps running for now, but won't start again (after a restart, or when you reboot) without the NVIDIA Container Toolkit.",
+                gpu.join(", "),
+                if gpu.len() == 1 { "It" } else { "Each" }
+            ));
+        }
+    }
+    out
+}
+
+/// The packages of Ubuntu's desktop in what a removal would take (by name, as
+/// [`removal_preview`] gives them).
+pub fn takes_desktop(goes: &[String]) -> Vec<&str> {
+    goes.iter()
+        .map(|g| g.split(':').next().unwrap_or(g))
+        .filter(|g| DESKTOP.contains(g))
+        .collect()
 }
 
 /// The Flatpak apps installed: ID → name.
@@ -843,41 +971,6 @@ pub fn desktop_entry(text: &str) -> Option<(String, Option<String>)> {
     name.map(|n| (n, icon))
 }
 
-/// The apps removed on purpose that this computer still has: their words, and what to
-/// remove (apt packages, Flatpak apps).
-pub fn removed_here(paths: &Paths) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let removed = Lists::read(paths).removed();
-    if removed.is_empty() {
-        return Default::default();
-    }
-    let flatpaks = crate::step::flatpak_apps();
-    let (mut words, mut debs, mut paks) = (vec![], vec![], vec![]);
-    for w in removed {
-        if let Some(p) = w.strip_prefix("pkg:") {
-            if apps::installed(p) {
-                debs.push(p.to_owned());
-                words.push(w);
-            }
-        } else if let Some(id) = w.strip_prefix("flatpak:") {
-            if flatpaks.iter().any(|f| f == id) {
-                paks.push(id.to_owned());
-                words.push(w);
-            }
-        } else if let Some((_, parts)) = apps::APP_PARTS.iter().find(|(c, _)| *c == w) {
-            let here: Vec<&str> = parts
-                .iter()
-                .copied()
-                .filter(|p| apps::installed(p))
-                .collect();
-            if !here.is_empty() {
-                debs.extend(here.iter().map(|p| (*p).to_owned()));
-                words.push(w);
-            }
-        }
-    }
-    (words, debs, paks)
-}
-
 /// What removing these packages would remove, as apt works it out (they and whatever needs
 /// them), by name.
 pub fn removal_preview(packages: &[String]) -> Result<Vec<String>, String> {
@@ -909,11 +1002,36 @@ pub fn removals(simulated: &str) -> Vec<String> {
         .collect()
 }
 
-/// Removes the app from this computer: its packages through the root helper, or the
+/// Uninstalls the app from this computer: its packages through the root helper, or the
 /// Flatpak app (its data in ~/.var/app stays).
 pub fn uninstall(app: &App, ui: &dyn Ui, root: &Root) -> Result<(), String> {
     if app.source == Source::Flathub {
         return flatpak(&["uninstall", "-y", "--noninteractive", &app.id]);
+    }
+    if app.source == Source::Snap {
+        let op = Op::RemoveSnap {
+            name: app.id.clone(),
+        };
+        op.check()?;
+        return if root.run(ui, op) {
+            Ok(())
+        } else {
+            Err(format!("couldn't remove the {} snap", app.id))
+        };
+    }
+    // Never Ubuntu's desktop: apt works out what goes with it, and says if that's the desktop.
+    let goes = removal_preview(&app.packages)?;
+    let desktop = takes_desktop(&goes);
+    if app.desktop_needs || !desktop.is_empty() {
+        return Err(format!(
+            "Ubuntu's desktop needs {}: uninstalling it would also remove {}",
+            app.name,
+            if desktop.is_empty() {
+                "the desktop".to_owned()
+            } else {
+                desktop.join(", ")
+            }
+        ));
     }
     let op = Op::AptGet {
         action: AptAction::Remove,
@@ -968,7 +1086,7 @@ pub fn jobs(paths: &Paths) -> Vec<(&'static str, String, &'static str, Option<ap
     let a = apps::Apps::new(&ctx, &root, tmp.path().into());
     apps::entries()
         .iter()
-        .filter(|e| !e.choice.starts_with("app:") && !e.choice.starts_with("pkg:"))
+        .filter(|e| !apps::is_app(e))
         .map(|e| {
             let chosen = apps::entry_chosen(&choices, e.choice);
             let status = chosen.then(|| a.check(e).0);
