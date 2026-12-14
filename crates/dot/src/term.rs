@@ -223,12 +223,23 @@ impl Ui for Terminal {
                 println!();
             }
             Event::Section(title) => println!("\n{}{}{title}{}", s.acc, s.b, s.n),
-            Event::Check { mark, text, fix } => {
+            Event::Check {
+                mark,
+                text,
+                why,
+                fix,
+            } => {
                 let fix = fix.map_or_else(String::new, |f| format!(" {}→ {f}{}", s.dim, s.n));
                 match mark {
                     Mark::Ok => println!("  {}✔{} {text}", s.ok, s.n),
                     Mark::Bad => println!("  {}✘{} {text}{fix}", s.err, s.n),
                     Mark::Info => println!("  {}–{} {text}", s.dim, s.n),
+                }
+                // A problem's why, dim under it.
+                if mark == Mark::Bad
+                    && let Some(why) = why
+                {
+                    println!("    {}{why}{}", s.dim, s.n);
                 }
             }
         }

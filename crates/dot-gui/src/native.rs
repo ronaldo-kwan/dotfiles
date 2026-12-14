@@ -406,7 +406,12 @@ impl Page {
                 self.sections.append(&group);
                 *self.section.borrow_mut() = Some(group);
             }
-            Event::Check { mark, text, fix } => {
+            Event::Check {
+                mark,
+                text,
+                why,
+                fix,
+            } => {
                 let (icon, class) = match mark {
                     Mark::Ok => ("object-select-symbolic", "success"),
                     Mark::Bad => ("dialog-warning-symbolic", "warning"),
@@ -417,7 +422,8 @@ impl Page {
                 }
                 let (title, list) = words::split(&text);
                 let fix = fix.map(|f| format!("Fix: {}", words::commands(&f)));
-                let subtitle: Vec<String> = list.into_iter().chain(fix).collect();
+                // Why it matters first, then what the check listed, then the fix.
+                let subtitle: Vec<String> = why.into_iter().chain(list).chain(fix).collect();
                 let row = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(&title))
                     .title_lines(0)

@@ -3,8 +3,8 @@
 //! the foot) beside the page it picks. The Overview says in one sentence where the dotfiles
 //! and the notes stand against GitHub, with the one button that fits; Apps and Add-ons list
 //! the apps and what has no window of its own, by category or by where they come from;
-//! Health is the health check, a row for each thing it looks at. Commands open
-//! pages of their own over the page (push, pull, install, apps and the fixes are Rust; ssh
+//! Health is the health check, a tile for each of its parts and the picked part's
+//! checks under them. Commands open pages of their own over the page (push, pull, install, apps and the fixes are Rust; ssh
 //! and vm run in a terminal inside the window). When the window is narrow, the sidebar
 //! folds away and the page takes the whole window.
 
@@ -92,6 +92,10 @@ const CSS: &str = "
 .status-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
 .status-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .status-chip.neutral { background-color: alpha(currentColor, 0.08); }
+.health-tile { padding: 16px; border-radius: 14px; }
+.health-tile.on { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
+.health-icon { min-width: 36px; min-height: 36px; border-radius: 9px; background-color: alpha(currentColor, 0.08); }
+.health-icon.bad { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .app-card { padding: 8px 8px 8px 12px; min-height: 44px; }
 .app-card-name { font-weight: 600; }
 .app-action { min-width: 32px; min-height: 32px; padding: 0; border-radius: 9px; }
@@ -485,10 +489,16 @@ impl Ui {
         }
         if let Some(health) = self.health.borrow().as_ref() {
             for title in health.titles() {
+                let t = title.clone();
                 found.push((
                     title,
                     "Health",
-                    Rc::new(|ui: &Rc<Ui>| ui.show_page("health")),
+                    Rc::new(move |ui: &Rc<Ui>| {
+                        ui.show_page("health");
+                        if let Some(health) = ui.health.borrow().as_ref() {
+                            health.reveal(&t);
+                        }
+                    }),
                 ));
             }
         }

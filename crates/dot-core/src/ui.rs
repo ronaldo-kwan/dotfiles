@@ -38,11 +38,12 @@ pub enum Event {
     Summary(Vec<(String, Outcome, u64)>),
     /// A part of a check, with its title: "Config links".
     Section(String),
-    /// One line of a check: what was looked at and how it is; for a problem, what fixes it
-    /// ("dot install").
+    /// One line of a check: what was looked at and how it is; for a problem, why it matters
+    /// in a plain sentence and what fixes it ("dot install").
     Check {
         mark: Mark,
         text: String,
+        why: Option<String>,
         fix: Option<String>,
     },
 }
