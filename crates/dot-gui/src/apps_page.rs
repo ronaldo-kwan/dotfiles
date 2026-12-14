@@ -3,13 +3,14 @@
 //! what has no window of its own (codecs, fonts, command-line tools) with the GNOME
 //! extensions. A Filter lays them out by category or by where they come from, one heading
 //! each. Each row has one button, as an icon: download it, or remove it (it asks first);
-//! dot_core::applist works out what they change, and only this computer changes. Nothing
+//! dot_core::applist works out what they change, and only this computer changes. Clicking
+//! an app opens its details in a dialog (crate::details), with the same button. Nothing
 //! here warns: what needs doing shows on the Health page. Downloading an app from apt goes
 //! through dot apps' own page (one app); removing happens here, with a spinner in the row,
 //! and the list is read again after each.
 
 use crate::native::Kind;
-use crate::{Ui, words};
+use crate::{Ui, details, words};
 use adw::prelude::*;
 use dot_core::applist::{self, Action, App, Category, Lists, Shelf, Source, State};
 use dot_core::root::Root;
@@ -23,6 +24,12 @@ use std::rc::Rc;
 struct Extension {
     uuid: String,
     name: String,
+    /// Its description's first line.
+    about: String,
+    version: Option<String>,
+    url: Option<String>,
+    /// It has a settings window of its own (prefs.js).
+    prefs: bool,
     installed: bool,
     enabled: bool,
 }
@@ -434,11 +441,20 @@ impl AppsPage {
     /// An extension's card: its name, and a download button when it isn't installed and on
     /// (dot install does both).
     fn extension_card(self: &Rc<Self>, e: &Extension) -> gtk::Box {
-        let (card, end) = card(
+        let (card, open, end) = card(
             &icon(None, "application-x-addon-symbolic"),
             &e.name,
             &e.uuid,
+            true,
         );
+        if let Some(open) = open {
+            let e = e.clone();
+            open.connect_clicked(glib::clone!(
+                #[weak(rename_to = p)]
+                self,
+                move |_| p.show_extension_details(&e)
+            ));
+        }
         if !e.ok() {
             let tip = if e.installed {
                 format!("Turn on {}", e.name)
@@ -476,7 +492,12 @@ impl AppsPage {
             Category::Tools => "utilities-terminal-symbolic",
             _ => "application-x-executable",
         };
-        let (card, end) = card(&icon(app.icon.as_deref(), stand_in), &app.name, subtitle);
+        let (card, open, end) = card(
+            &icon(app.icon.as_deref(), stand_in),
+            &app.name,
+            subtitle,
+            true,
+        );
         if app.desktop_needs {
             card.set_tooltip_text(Some(
                 "Ubuntu's desktop needs it: removing it would also remove the login screen and the desktop, so it can't be removed here",
@@ -506,7 +527,251 @@ impl AppsPage {
             buttons.append(&b);
         }
         end.append(&buttons);
+        if let Some(open) = open {
+            let app = app.clone();
+            open.connect_clicked(glib::clone!(
+                #[weak(rename_to = p)]
+                self,
+                #[weak]
+                buttons,
+                #[weak]
+                spinner,
+                move |_| p.show_details(&app, &buttons, &spinner)
+            ));
+        }
         card
+    }
+
+    /// The app's details, in a dialog: its icon and name, what it is and where it's from,
+    /// its button (Open as well, when it has a window), then where it stands here and on
+    /// new computers, its package, version, size and updates, and its website. The
+    /// button does what the card's does, and closes the dialog first.
+    fn show_details(self: &Rc<Self>, app: &App, buttons: &gtk::Box, spinner: &adw::Spinner) {
+        let facts = details::facts(app);
+        let about = if app.about != app.name {
+            app.about.as_str()
+        } else {
+            ""
+        };
+        let (dialog, body, actions) = details_top(
+            &app.name,
+            &icon(app.icon.as_deref(), "application-x-executable"),
+            about,
+            details::chip(app.source),
+        );
+        if let Some(launcher) = details::launcher(app, &self.ui.paths.home) {
+            let open = gtk::Button::builder()
+                .label("Open")
+                .css_classes(["pill"])
+                .build();
+            open.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak(rename_to = p)]
+                self,
+                move |_| {
+                    let started = std::process::Command::new("gio")
+                        .arg("launch")
+                        .arg(&launcher)
+                        .stdin(std::process::Stdio::null())
+                        .spawn();
+                    match started {
+                        Ok(mut child) => {
+                            // gio launch returns once the app has started: wait for it
+                            // elsewhere, so it isn't left behind as a zombie.
+                            std::thread::spawn(move || child.wait());
+                            dialog.close();
+                        }
+                        Err(e) => p.failed("Couldn't open it", &format!("gio launch: {e}")),
+                    }
+                }
+            ));
+            actions.append(&open);
+        }
+        for action in applist::actions(app) {
+            let b = match action {
+                Action::Install => gtk::Button::builder()
+                    .child(
+                        &adw::ButtonContent::builder()
+                            .icon_name("folder-download-symbolic")
+                            .label("Download")
+                            .build(),
+                    )
+                    .css_classes(["pill", "suggested-action"])
+                    .build(),
+                Action::Uninstall => {
+                    let tip = format!("Remove {}", app.name);
+                    let b = icon_button(action, &tip);
+                    b.set_size_request(42, 42);
+                    b
+                }
+            };
+            let app = app.clone();
+            b.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak(rename_to = p)]
+                self,
+                #[weak]
+                buttons,
+                #[weak]
+                spinner,
+                move |_| {
+                    dialog.close();
+                    p.act(&app, action, &buttons, &spinner);
+                }
+            ));
+            actions.append(&b);
+        }
+        let note = app
+            .desktop_needs
+            .then_some("Ubuntu's desktop needs it, so it can't be removed here.");
+        self.details_bottom(
+            &dialog,
+            &body,
+            &actions,
+            note,
+            details::rows(app, &facts),
+            facts.site,
+        );
+    }
+
+    /// A GNOME extension's details: what it is, its version and website, where it stands
+    /// here; **Download** (or **Turn On**) when it isn't installed and on, which runs
+    /// dot install as the card's button does, and **Settings** when it has its own.
+    fn show_extension_details(self: &Rc<Self>, e: &Extension) {
+        let (dialog, body, actions) = details_top(
+            &e.name,
+            &icon(None, "application-x-addon-symbolic"),
+            &e.about,
+            "From extensions.gnome.org",
+        );
+        if !e.ok() {
+            let label = if e.installed { "Turn On" } else { "Download" };
+            let b = gtk::Button::builder()
+                .child(
+                    &adw::ButtonContent::builder()
+                        .icon_name("folder-download-symbolic")
+                        .label(label)
+                        .build(),
+                )
+                .css_classes(["pill", "suggested-action"])
+                .build();
+            b.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak(rename_to = p)]
+                self,
+                move |_| {
+                    dialog.close();
+                    p.ui.start("install");
+                }
+            ));
+            actions.append(&b);
+        } else if e.prefs {
+            let b = gtk::Button::builder()
+                .label("Settings")
+                .css_classes(["pill"])
+                .build();
+            let uuid = e.uuid.clone();
+            b.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak(rename_to = p)]
+                self,
+                move |_| {
+                    let started = std::process::Command::new("gnome-extensions")
+                        .args(["prefs", &uuid])
+                        .stdin(std::process::Stdio::null())
+                        .spawn();
+                    match started {
+                        Ok(mut child) => {
+                            std::thread::spawn(move || child.wait());
+                            dialog.close();
+                        }
+                        Err(e) => p.failed(
+                            "Couldn't open its settings",
+                            &format!("gnome-extensions prefs: {e}"),
+                        ),
+                    }
+                }
+            ));
+            actions.append(&b);
+        }
+        let rows = details::extension_rows(e.installed, e.enabled, e.version.as_deref(), &e.uuid);
+        self.details_bottom(&dialog, &body, &actions, None, rows, e.url.clone());
+    }
+
+    /// The dialog's lower half: its buttons (if any), a note, the details and the website;
+    /// then it opens.
+    fn details_bottom(
+        &self,
+        dialog: &adw::Dialog,
+        body: &gtk::Box,
+        actions: &gtk::Box,
+        note: Option<&str>,
+        rows: Vec<details::Row>,
+        site: Option<String>,
+    ) {
+        if actions.first_child().is_some() {
+            body.append(actions);
+        }
+        if let Some(note) = note {
+            body.append(
+                &gtk::Label::builder()
+                    .label(note)
+                    .wrap(true)
+                    .justify(gtk::Justification::Center)
+                    .margin_bottom(12)
+                    .css_classes(["dim-label", "caption"])
+                    .build(),
+            );
+        }
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        for r in rows {
+            let row = adw::ActionRow::builder()
+                .title(r.what)
+                .subtitle(&r.value)
+                .subtitle_selectable(true)
+                .css_classes(["property"])
+                .build();
+            if r.mono {
+                row.add_css_class("monospace");
+            }
+            list.append(&row);
+        }
+        if let Some(site) = site {
+            let row = adw::ActionRow::builder()
+                .title(
+                    site.trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .trim_end_matches('/'),
+                )
+                .tooltip_text(format!("Open {site}"))
+                .activatable(true)
+                .build();
+            row.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
+            let window = self.ui.window.clone();
+            row.connect_activated(move |_| {
+                gtk::UriLauncher::new(&site).launch(Some(&window), gio::Cancellable::NONE, |_| {})
+            });
+            list.append(&row);
+        }
+        body.append(&list);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+        view.set_content(Some(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(body)
+                .build(),
+        ));
+        dialog.set_child(Some(&view));
+        dialog.present(Some(&self.ui.window));
     }
 
     /// A button: remove asks first (showing what goes with it); downloading an app from apt
@@ -759,6 +1024,64 @@ fn busy(buttons: &gtk::Box, spinner: &adw::Spinner, on: bool) {
     spinner.set_visible(on);
 }
 
+/// The details dialog's upper half: the icon, the name, what it is and where it's from;
+/// and an empty row for its buttons, which the caller fills.
+fn details_top(
+    name: &str,
+    image: &gtk::Image,
+    about: &str,
+    chip: &str,
+) -> (adw::Dialog, gtk::Box, gtk::Box) {
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(24)
+        .margin_end(24)
+        .margin_bottom(24)
+        .build();
+    image.set_pixel_size(64);
+    image.set_halign(gtk::Align::Center);
+    image.add_css_class("details-icon");
+    body.append(image);
+    body.append(
+        &gtk::Label::builder()
+            .label(name)
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .css_classes(["title-2"])
+            .build(),
+    );
+    if !about.is_empty() {
+        body.append(
+            &gtk::Label::builder()
+                .label(about)
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+    }
+    body.append(
+        &gtk::Label::builder()
+            .label(chip)
+            .halign(gtk::Align::Center)
+            .margin_top(4)
+            .css_classes(["details-chip"])
+            .build(),
+    );
+    let dialog = adw::Dialog::builder()
+        .title(name)
+        .content_width(460)
+        .build();
+    let actions = gtk::Box::builder()
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .margin_top(14)
+        .margin_bottom(12)
+        .build();
+    (dialog, body, actions)
+}
+
 /// The app's icon: its theme name, a file, or the stand-in.
 fn icon(name: Option<&str>, stand_in: &str) -> gtk::Image {
     let image = match name {
@@ -798,14 +1121,21 @@ fn icon_button(action: Action, tip: &str) -> gtk::Button {
 }
 
 /// A card: the icon, the name over one line of what it is (both cut short with "…"), and
-/// a box at the end for its button.
-fn card(image: &gtk::Image, name: &str, subtitle: &str) -> (gtk::Box, gtk::Box) {
+/// a box at the end for its button. When `opens`, the icon and words are one flat button
+/// (returned), which opens its details.
+fn card(
+    image: &gtk::Image,
+    name: &str,
+    subtitle: &str,
+    opens: bool,
+) -> (gtk::Box, Option<gtk::Button>, gtk::Box) {
     let card = gtk::Box::builder()
-        .spacing(10)
+        .spacing(6)
         .css_classes(["card", "app-card"])
         .build();
+    let inner = gtk::Box::builder().spacing(10).hexpand(true).build();
     image.set_pixel_size(24);
-    card.append(image);
+    inner.append(image);
     let words = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .valign(gtk::Align::Center)
@@ -832,13 +1162,29 @@ fn card(image: &gtk::Image, name: &str, subtitle: &str) -> (gtk::Box, gtk::Box) 
                 .build(),
         );
     }
-    card.append(&words);
+    inner.append(&words);
+    let open = opens.then(|| {
+        let b = gtk::Button::builder()
+            .child(&inner)
+            .hexpand(true)
+            .tooltip_text(format!("{name}: details"))
+            .css_classes(["flat", "app-open"])
+            .build();
+        b.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{name}: details"
+        ))]);
+        card.append(&b);
+        b
+    });
+    if !opens {
+        card.append(&inner);
+    }
     let end = gtk::Box::builder()
         .spacing(6)
         .valign(gtk::Align::Center)
         .build();
     card.append(&end);
-    (card, end)
+    (card, open, end)
 }
 
 /// An empty page: nothing the search finds, or nothing on this shelf.
@@ -888,16 +1234,19 @@ fn extensions(paths: &dot_core::paths::Paths) -> Vec<Extension> {
     saved
         .into_iter()
         .map(|uuid| {
-            let name = output("gnome-extensions", &["info", &uuid])
-                .and_then(|info| {
-                    info.lines()
-                        .find_map(|l| l.trim().strip_prefix("Name: ").map(str::to_owned))
-                })
-                .unwrap_or_else(|| uuid.split('@').next().unwrap_or(&uuid).to_owned());
+            let info = details::extension_info(
+                &output("gnome-extensions", &["info", &uuid]).unwrap_or_default(),
+            );
             Extension {
                 installed: installed.lines().any(|l| l == uuid),
                 enabled: enabled.lines().any(|l| l == uuid),
-                name,
+                name: info
+                    .name
+                    .unwrap_or_else(|| uuid.split('@').next().unwrap_or(&uuid).to_owned()),
+                about: info.about.unwrap_or_default(),
+                version: info.version,
+                url: info.url,
+                prefs: info.path.is_some_and(|p| p.join("prefs.js").exists()),
                 uuid,
             }
         })

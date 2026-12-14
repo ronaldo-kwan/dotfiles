@@ -29,9 +29,11 @@ static RESTART: AtomicBool = AtomicBool::new(false);
 type AfterButton = (&'static str, fn(&Rc<Ui>));
 
 mod apps_page;
+mod details;
 mod health;
 mod native;
 mod overview;
+mod style;
 mod words;
 
 /// The app's ID: the .desktop file, the icon and GNOME's window grouping use it.
@@ -96,7 +98,7 @@ const CSS: &str = "
 .health-tile.on { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
 .health-icon { min-width: 36px; min-height: 36px; border-radius: 9px; background-color: alpha(currentColor, 0.08); }
 .health-icon.bad { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
-.app-card { padding: 8px 8px 8px 12px; min-height: 44px; }
+.app-card { padding: 4px 8px 4px 4px; min-height: 44px; }
 .app-card-name { font-weight: 600; }
 .app-action { min-width: 32px; min-height: 32px; padding: 0; border-radius: 9px; }
 .app-action.download { background-color: #3584e4; color: #ffffff; }
@@ -107,6 +109,15 @@ const CSS: &str = "
 .app-action.outlined:active { background-color: alpha(currentColor, 0.14); }
 .sidebar-footer { border-top: 1px solid alpha(currentColor, 0.08); padding: 10px 10px 12px 8px; }
 .version-button { font-size: 13px; font-weight: normal; min-height: 36px; padding: 0 8px; }
+.app-open { padding: 0 4px; border-radius: 8px; min-height: 40px; }
+.style-pick { padding: 0; }
+.style-pick radio { min-width: 40px; min-height: 40px; border-radius: 99px; padding: 0; margin: 0; background-image: none; box-shadow: inset 0 0 0 1px alpha(black, 0.18); color: transparent; -gtk-icon-source: none; }
+.style-pick.system radio { background: linear-gradient(135deg, #ffffff 50%, #222226 50%); }
+.style-pick.light radio { background: #ffffff; }
+.style-pick.dark radio { background: #222226; box-shadow: inset 0 0 0 1px alpha(white, 0.25); }
+.style-pick radio:checked { box-shadow: 0 0 0 3px @accent_bg_color; }
+.details-icon { margin-bottom: 4px; }
+.details-chip { padding: 3px 10px; border-radius: 99px; background-color: alpha(currentColor, 0.1); font-size: 12px; font-weight: 600; }
 @media (prefers-color-scheme: dark) {
   .status-icon.behind { color: #93e1ea; background-color: #163a40; }
   .status-icon.unsaved { color: #ffa348; background-color: #4a3519; }
@@ -249,6 +260,7 @@ impl Ui {
         *ui.overview.borrow_mut() = Some(overview::Overview::new(&ui));
         *ui.apps_page.borrow_mut() = Some(apps_page::AppsPage::new(&ui));
         *ui.health.borrow_mut() = Some(health::Health::new(&ui));
+        style::apply(style::read(&ui.paths.home));
         ui.build_sidebar();
         ui.split.set_content(Some(
             &adw::NavigationPage::builder()
@@ -339,8 +351,10 @@ impl Ui {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         body.append(&self.search);
         body.append(&self.sidebar_stack);
+        let header = adw::HeaderBar::new();
+        header.pack_end(&self.main_menu());
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
+        view.add_top_bar(&header);
         view.set_content(Some(&body));
         view.add_bottom_bar(&footer);
         self.split.set_sidebar(Some(
@@ -565,6 +579,28 @@ impl Ui {
             self.window.add_action(&a);
             app.set_accels_for_action(&format!("win.{name}"), keys);
         }
+    }
+
+    /// The main menu: Follow System, Light or Dark at the top, then the shortcuts and About.
+    fn main_menu(&self) -> gtk::MenuButton {
+        let style = gio::MenuItem::new(None, None);
+        style.set_attribute_value("custom", Some(&"style".to_variant()));
+        let top = gio::Menu::new();
+        top.append_item(&style);
+        let rest = gio::Menu::new();
+        rest.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
+        rest.append(Some("About Dotfiles"), Some("win.about"));
+        let menu = gio::Menu::new();
+        menu.append_section(None, &top);
+        menu.append_section(None, &rest);
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.add_child(&style::switcher(&self.paths.home), "style");
+        gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main Menu")
+            .primary(true)
+            .popover(&popover)
+            .build()
     }
 
     fn shortcuts(&self) {
