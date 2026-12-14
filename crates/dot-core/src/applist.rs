@@ -224,6 +224,168 @@ impl Source {
     }
 }
 
+/// Which page lists it: Apps, or Add-ons (what has no window of its own).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shelf {
+    Apps,
+    AddOns,
+}
+
+/// What it's for: its heading when the page lists by category. The last two are add-ons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Category {
+    Ai,
+    Development,
+    Games,
+    Internet,
+    Media,
+    Office,
+    System,
+    Other,
+    /// No window and no command: codecs, fonts, sounds, wallpapers, plugins.
+    Codecs,
+    /// No window, but a command.
+    Tools,
+}
+
+impl Category {
+    /// The apps' categories, in the page's order.
+    pub const APPS: [Category; 8] = [
+        Category::Ai,
+        Category::Development,
+        Category::Games,
+        Category::Internet,
+        Category::Media,
+        Category::Office,
+        Category::System,
+        Category::Other,
+    ];
+    /// The add-ons' (the GNOME extensions come after them).
+    pub const ADD_ONS: [Category; 2] = [Category::Codecs, Category::Tools];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Category::Ai => "AI",
+            Category::Development => "Development",
+            Category::Games => "Games",
+            Category::Internet => "Internet",
+            Category::Media => "Media",
+            Category::Office => "Office and Notes",
+            Category::System => "System",
+            Category::Other => "Other",
+            Category::Codecs => "Codecs, Fonts and Sounds",
+            Category::Tools => "Command-Line Tools",
+        }
+    }
+
+    pub fn shelf(self) -> Shelf {
+        match self {
+            Category::Codecs | Category::Tools => Shelf::AddOns,
+            _ => Shelf::Apps,
+        }
+    }
+
+    /// Its word in the remembered list (~/.cache/dotfiles/app-categories).
+    pub fn word(self) -> &'static str {
+        match self {
+            Category::Ai => "ai",
+            Category::Development => "development",
+            Category::Games => "games",
+            Category::Internet => "internet",
+            Category::Media => "media",
+            Category::Office => "office",
+            Category::System => "system",
+            Category::Other => "other",
+            Category::Codecs => "codecs",
+            Category::Tools => "tools",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Category> {
+        Category::APPS
+            .into_iter()
+            .chain(Category::ADD_ONS)
+            .find(|c| c.word() == word)
+    }
+}
+
+/// The makers' apps' categories: dot apps knows them (some have no launcher to say).
+pub const MAKER_CATEGORIES: &[(&str, Category)] = &[
+    ("app:chrome", Category::Internet),
+    ("app:brave-origin", Category::Internet),
+    ("app:code", Category::Development),
+    ("app:claude", Category::Ai),
+    ("app:claude-code", Category::Development),
+    ("app:chatgpt", Category::Ai),
+    ("app:protonvpn", Category::Internet),
+    ("app:obs", Category::Media),
+    ("app:onlyoffice", Category::Office),
+    ("app:steam", Category::Games),
+];
+
+/// A launcher's Categories (freedesktop's names) as one of the page's: the first that
+/// matches, in this order, so Boxes (System;Development) is Development.
+pub fn from_desktop(categories: &[String]) -> Category {
+    let has = |names: &[&str]| categories.iter().any(|c| names.contains(&c.as_str()));
+    if has(&["Game"]) {
+        Category::Games
+    } else if has(&["Development", "IDE"]) {
+        Category::Development
+    } else if has(&["AudioVideo", "Audio", "Video", "Graphics", "Photography"]) {
+        Category::Media
+    } else if has(&["Network", "WebBrowser", "Email", "Chat", "InstantMessaging"]) {
+        Category::Internet
+    } else if has(&["Office", "Calendar", "Education", "TextEditor", "Viewer"]) {
+        Category::Office
+    } else if has(&["System", "Settings", "Utility", "FileTools", "Archiving"]) {
+        Category::System
+    } else {
+        Category::Other
+    }
+}
+
+/// A Debian section's guess, for a package that isn't installed and was never seen here:
+/// apt says nothing of its launcher or commands then.
+pub fn from_section(section: &str) -> Category {
+    match section.rsplit('/').next().unwrap_or(section) {
+        "fonts" | "sound" | "metapackages" => Category::Codecs,
+        "libs" | "admin" => Category::Tools,
+        "games" => Category::Games,
+        "devel" | "vcs" => Category::Development,
+        "video" | "graphics" => Category::Media,
+        "net" | "web" | "mail" => Category::Internet,
+        "editors" | "text" | "doc" => Category::Office,
+        "gnome" | "utils" | "x11" => Category::System,
+        _ => Category::Other,
+    }
+}
+
+/// An app's category. A maker's app: dot apps' own list. Installed: from its launcher, or
+/// with none it's an add-on (a command-line tool when it has a command). Not installed: as
+/// it was when it was here (remembered), else a guess from its Debian section.
+pub fn category_of(a: &App, f: &Facts) -> Category {
+    if let Some((_, c)) = MAKER_CATEGORIES.iter().find(|(w, _)| *w == a.word) {
+        return *c;
+    }
+    let launcher = f.categories.get(&a.word).map(|c| from_desktop(c));
+    let remembered = f.remembered.get(&a.word).copied();
+    match a.source {
+        Source::Ubuntu | Source::Other if a.installed => {
+            if f.desktop.contains_key(&a.id) {
+                launcher.unwrap_or(Category::Other)
+            } else if f.commands.contains(&a.id) {
+                Category::Tools
+            } else {
+                Category::Codecs
+            }
+        }
+        _ if a.installed => launcher.or(remembered).unwrap_or(Category::Other),
+        _ => remembered
+            .or_else(|| f.sections.get(&a.id).map(|s| from_section(s)))
+            .unwrap_or(Category::Other),
+    }
+}
+
 /// Where an app stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum State {
@@ -274,6 +436,8 @@ pub struct App {
     /// Ubuntu's desktop needs it: uninstalling it would take the desktop with it, so it has
     /// no Uninstall.
     pub desktop_needs: bool,
+    /// What it's for, which also says its page ([`Category::shelf`]).
+    pub category: Category,
 }
 
 /// What a button does.
@@ -381,6 +545,14 @@ pub struct Facts {
     pub desktop_needs: BTreeSet<String>,
     /// The snaps you installed yourself: name → (its app's name, icon).
     pub snaps: BTreeMap<String, (String, Option<String>)>,
+    /// Their launchers' Categories, by the app's word ("pkg:vlc", "flatpak:…", "snap:…").
+    pub categories: BTreeMap<String, Vec<String>>,
+    /// The installed packages without a launcher that have a command (/usr/bin…).
+    pub commands: BTreeSet<String>,
+    /// Each app's category when it was last here: word → category.
+    pub remembered: BTreeMap<String, Category>,
+    /// The Debian sections of saved packages that aren't installed and were never seen here.
+    pub sections: BTreeMap<String, String>,
 }
 
 /// Every app, by where it comes from and then by name.
@@ -435,6 +607,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 state: st,
                 installed,
                 desktop_needs: here.iter().any(|p| f.desktop_needs.contains(p)),
+                category: Category::Other,
                 packages: if installed {
                     here
                 } else {
@@ -495,6 +668,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 desktop_needs: installed && f.desktop_needs.contains(&id),
                 packages: vec![id],
                 icon,
+                category: Category::Other,
             },
         );
     }
@@ -537,6 +711,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 packages: vec![id.clone()],
                 icon: installed.then_some(id),
                 desktop_needs: false,
+                category: Category::Other,
             },
         );
     }
@@ -557,11 +732,15 @@ pub fn list(f: &Facts) -> Vec<App> {
                 packages: vec![id.clone()],
                 icon: icon.clone(),
                 desktop_needs: false,
+                category: Category::Other,
             },
         );
     }
 
     let mut out: Vec<App> = rows.into_values().collect();
+    for a in &mut out {
+        a.category = category_of(a, f);
+    }
     out.sort_by_key(|a| (a.source, a.name.to_lowercase(), a.word.clone()));
     out
 }
@@ -592,10 +771,36 @@ pub fn read(paths: &Paths) -> Facts {
         .collect();
     let ubuntus = crate::check::ubuntus_own(&unsure);
     let flatpaks = installed_flatpaks();
-    let desktop = desktop_files();
+    let (desktop, mut categories) = desktop_files();
     let desktop_needs = desktop_needs();
-    let snaps = installed_snaps();
-    Facts {
+    let snaps = installed_snaps(&mut categories);
+    for id in flatpaks.keys() {
+        if let Some(c) = flatpak_categories(&paths.home, id) {
+            categories.insert(format!("flatpak:{id}"), c);
+        }
+    }
+    // A command-line tool or not: only the installed packages with no launcher matter.
+    let commands = packages
+        .iter()
+        .filter(|p| !desktop.contains_key(*p))
+        .filter(|p| has_command(&dpkg_list(p)))
+        .cloned()
+        .collect();
+    let remembered =
+        remembered(&std::fs::read_to_string(remembered_file(paths)).unwrap_or_default());
+    // Apt's section, only for a saved package that isn't here and was never seen here.
+    let unknown: Vec<String> = lines(&lists.ubuntu)
+        .map(|l| l.id.to_owned())
+        .filter(|id| !packages.contains(id) && !remembered.contains_key(&format!("pkg:{id}")))
+        .collect();
+    let sections = if unknown.is_empty() {
+        BTreeMap::new()
+    } else {
+        let mut args = vec!["show", "--no-all-versions"];
+        args.extend(unknown.iter().map(String::as_str));
+        sections_from(&crate::step::output("apt-cache", &args).unwrap_or_default())
+    };
+    let mut f = Facts {
         lists,
         packages,
         by_hand,
@@ -604,7 +809,131 @@ pub fn read(paths: &Paths) -> Facts {
         desktop,
         desktop_needs,
         snaps,
+        categories,
+        commands,
+        remembered,
+        sections,
+    };
+    remember(paths, &mut f);
+    f
+}
+
+/// Where each app's category is remembered, for when it isn't installed: ~/.cache/dotfiles.
+fn remembered_file(paths: &Paths) -> std::path::PathBuf {
+    paths.home.join(".cache/dotfiles/app-categories")
+}
+
+/// Remembers the installed apps' categories, so an app keeps its place (on Apps or Add-ons)
+/// after it's uninstalled. A cache: if it can't be written, apt's section guesses instead.
+fn remember(paths: &Paths, f: &mut Facts) {
+    let mut now = f.remembered.clone();
+    for a in list(f).iter().filter(|a| a.installed) {
+        now.insert(a.word.clone(), a.category);
     }
+    if now == f.remembered {
+        return;
+    }
+    let file = remembered_file(paths);
+    let text = remembered_text(&now);
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, text));
+    if written.is_ok() {
+        f.remembered = now;
+    }
+}
+
+/// The remembered list's lines: "<word> <category>".
+pub fn remembered(text: &str) -> BTreeMap<String, Category> {
+    text.lines()
+        .filter_map(|l| {
+            let (word, cat) = l.trim().split_once(' ')?;
+            Some((word.to_owned(), Category::from_word(cat.trim())?))
+        })
+        .collect()
+}
+
+pub fn remembered_text(list: &BTreeMap<String, Category>) -> String {
+    list.iter()
+        .map(|(w, c)| format!("{w} {}\n", c.word()))
+        .collect()
+}
+
+/// `apt-cache show`'s packages and their sections.
+pub fn sections_from(shown: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut name = None;
+    for line in shown.lines() {
+        if let Some(n) = line.strip_prefix("Package: ") {
+            name = Some(n.trim().to_owned());
+        } else if let Some(sec) = line.strip_prefix("Section: ")
+            && let Some(n) = name.take()
+        {
+            out.entry(n).or_insert_with(|| sec.trim().to_owned());
+        }
+    }
+    out
+}
+
+/// The files a package installed, as dpkg lists them (empty if it can't say).
+fn dpkg_list(package: &str) -> String {
+    let info = Path::new("/var/lib/dpkg/info");
+    [
+        format!("{package}.list"),
+        format!("{package}:{}.list", apps::deb_arch()),
+    ]
+    .iter()
+    .find_map(|f| std::fs::read_to_string(info.join(f)).ok())
+    .unwrap_or_default()
+}
+
+/// A package's files hold a command: something in /usr/bin, /usr/sbin, /usr/games, or a
+/// docker CLI plugin (docker compose).
+pub fn has_command(files: &str) -> bool {
+    files.lines().any(|l| {
+        [
+            "/usr/bin/",
+            "/usr/sbin/",
+            "/usr/games/",
+            "/usr/libexec/docker/cli-plugins/",
+        ]
+        .iter()
+        .any(|dir| {
+            l.strip_prefix(dir)
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+        })
+    })
+}
+
+/// A Flatpak app's launcher's Categories, from the system's or your exports.
+fn flatpak_categories(home: &Path, id: &str) -> Option<Vec<String>> {
+    [
+        Path::new("/var/lib/flatpak/exports/share/applications").to_path_buf(),
+        home.join(".local/share/flatpak/exports/share/applications"),
+    ]
+    .iter()
+    .find_map(|d| std::fs::read_to_string(d.join(format!("{id}.desktop"))).ok())
+    .map(|t| desktop_categories(&t))
+}
+
+/// A .desktop file's Categories, from its [Desktop Entry].
+pub fn desktop_categories(text: &str) -> Vec<String> {
+    let mut in_entry = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if in_entry && let Some(v) = line.strip_prefix("Categories=") {
+            return v
+                .split(';')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+    Vec::new()
 }
 
 /// Snaps that are Ubuntu's own without being in its seed: Livepatch (Ubuntu Pro installs it).
@@ -614,7 +943,9 @@ const SNAP_DESKTOP: &str = "/var/lib/snapd/desktop/applications";
 /// The snaps installed here that you installed yourself, from `snap list`: name → (its app's
 /// name, icon). Not Ubuntu's own: those it installed with the system (its seed), the base
 /// and system snaps, Livepatch, and the ones with no app or command (themes, libraries).
-fn installed_snaps() -> BTreeMap<String, (String, Option<String>)> {
+fn installed_snaps(
+    categories: &mut BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, (String, Option<String>)> {
     let Some(list) = crate::step::output("snap", &["list", "--unicode=never"]) else {
         return BTreeMap::new();
     };
@@ -640,9 +971,10 @@ fn installed_snaps() -> BTreeMap<String, (String, Option<String>)> {
             .collect();
         mine.sort_by_key(|f| **f != format!("{name}_{name}.desktop"));
         let entry = mine.iter().find_map(|f| {
-            std::fs::read_to_string(Path::new(SNAP_DESKTOP).join(f))
-                .ok()
-                .and_then(|t| desktop_entry(&t))
+            let text = std::fs::read_to_string(Path::new(SNAP_DESKTOP).join(f)).ok()?;
+            let entry = desktop_entry(&text)?;
+            categories.insert(format!("snap:{name}"), desktop_categories(&text));
+            Some(entry)
         });
         let has_command = commands
             .iter()
@@ -913,15 +1245,21 @@ fn installed_flatpaks() -> BTreeMap<String, String> {
 /// The apps' names and icons, from the .desktop files the packages put in
 /// /usr/share/applications: package → (name, icon). For a package with more than one, the
 /// one named after it, else the first.
-fn desktop_files() -> BTreeMap<String, (String, Option<String>)> {
+type Launchers = (
+    BTreeMap<String, (String, Option<String>)>,
+    BTreeMap<String, Vec<String>>,
+);
+
+fn desktop_files() -> Launchers {
     let owners = crate::step::output("dpkg-query", &["-S", "/usr/share/applications/*.desktop"])
         .unwrap_or_default();
     let mut out: BTreeMap<String, (String, Option<String>, bool)> = BTreeMap::new();
+    let mut categories = BTreeMap::new();
     for (packages, path) in owners.lines().filter_map(|l| l.split_once(": ")) {
-        let Some(entry) = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| desktop_entry(&t))
-        else {
+        let Some(text) = std::fs::read_to_string(path).ok() else {
+            continue;
+        };
+        let Some(entry) = desktop_entry(&text) else {
             continue;
         };
         let stem = Path::new(path)
@@ -936,10 +1274,12 @@ fn desktop_files() -> BTreeMap<String, (String, Option<String>)> {
             let better = out.get(p).is_none_or(|old| named && !old.2);
             if better {
                 out.insert(p.to_owned(), (entry.0.clone(), entry.1.clone(), named));
+                categories.insert(format!("pkg:{p}"), desktop_categories(&text));
             }
         }
     }
-    out.into_iter().map(|(p, (n, i, _))| (p, (n, i))).collect()
+    let names = out.into_iter().map(|(p, (n, i, _))| (p, (n, i))).collect();
+    (names, categories)
 }
 
 /// A .desktop file's name and icon, from its [Desktop Entry]; None for one that isn't

@@ -1,13 +1,15 @@
-//! The dot app's window: a sidebar (a search over everything, then Overview, Apps and
-//! Health, each with a count of what needs you, Apps' views under it while it's the page,
-//! and the app's version at the foot) beside the page it picks. The Overview says in one sentence where the dotfiles and the notes
-//! stand against GitHub, with the one button that fits; Apps lists every app by where it
-//! comes from; Health is the health check, a row for each thing it looks at. Commands open
+//! The dot app's window: a sidebar (a search over everything, then Overview, Apps, Add-ons
+//! and Health, Overview and Health with a count of what needs you, and the app's version at
+//! the foot) beside the page it picks. The Overview says in one sentence where the dotfiles
+//! and the notes stand against GitHub, with the one button that fits; Apps and Add-ons list
+//! the apps and what has no window of its own, by category or by where they come from;
+//! Health is the health check, a row for each thing it looks at. Commands open
 //! pages of their own over the page (push, pull, install, apps and the fixes are Rust; ssh
 //! and vm run in a terminal inside the window). When the window is narrow, the sidebar
 //! folds away and the page takes the whole window.
 
 use adw::prelude::*;
+use dot_core::applist::Shelf;
 use dot_core::paths::Paths;
 use dot_core::repo::{self, Status};
 use dot_core::{check, commands};
@@ -48,9 +50,10 @@ type Pick = Rc<dyn Fn(&Rc<Ui>)>;
 const FETCH_TIMEOUT: u32 = 5;
 
 /// The sidebar's pages: (name, title, icon).
-const PAGES: [(&str, &str, &str); 3] = [
+const PAGES: [(&str, &str, &str); 4] = [
     ("overview", "Overview", "dot-overview-symbolic"),
     ("apps", "Apps", "dot-apps-symbolic"),
+    ("addons", "Add-ons", "dot-addons-symbolic"),
     ("health", "Health", "dot-health-symbolic"),
 ];
 
@@ -89,8 +92,15 @@ const CSS: &str = "
 .status-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
 .status-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .status-chip.neutral { background-color: alpha(currentColor, 0.08); }
-.sidebar-subrow { margin-left: 28px; }
-.sidebar-subheading { margin: 8px 0 0 34px; }
+.app-card { padding: 8px 8px 8px 12px; min-height: 44px; }
+.app-card-name { font-weight: 600; }
+.app-action { min-width: 32px; min-height: 32px; padding: 0; border-radius: 9px; }
+.app-action.download { background-color: #3584e4; color: #ffffff; }
+.app-action.download:hover { background-color: #2a7ae0; }
+.app-action.download:active { background-color: #1c71d8; }
+.app-action.outlined { background: none; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.3); }
+.app-action.outlined:hover { background-color: alpha(currentColor, 0.07); }
+.app-action.outlined:active { background-color: alpha(currentColor, 0.14); }
 .sidebar-footer { border-top: 1px solid alpha(currentColor, 0.08); padding: 10px 10px 12px 8px; }
 .version-button { font-size: 13px; font-weight: normal; min-height: 36px; padding: 0 8px; }
 @media (prefers-color-scheme: dark) {
@@ -282,26 +292,13 @@ impl Ui {
             line.append(&self.badge(name));
             let row = gtk::ListBoxRow::builder().child(&line).name(name).build();
             self.sidebar.append(&row);
-            // Apps' views go under it (shown while it's the page).
-            if name == "apps"
-                && let Some(apps) = self.apps_page.borrow().as_ref()
-            {
-                for r in apps.sidebar_rows() {
-                    self.sidebar.append(&r);
-                }
-            }
         }
         self.sidebar.connect_row_activated(glib::clone!(
             #[weak(rename_to = ui)]
             self,
             move |_, row| {
                 let name = row.widget_name();
-                if name.starts_with("apps:") {
-                    if let Some(apps) = ui.apps_page.borrow().as_ref() {
-                        apps.pick(&name);
-                    }
-                    ui.show_page("apps");
-                } else if let Some(name) = PAGES.iter().map(|p| p.0).find(|n| *n == name) {
+                if let Some(name) = PAGES.iter().map(|p| p.0).find(|n| *n == name) {
                     ui.show_page(name);
                 }
             }
@@ -382,8 +379,16 @@ impl Ui {
                 .add_toast(adw::Toast::new("Wait for the command to finish first"));
             return;
         }
+        // Apps and Add-ons are one page, on its two shelves.
+        if let Some(apps) = self.apps_page.borrow().as_ref() {
+            match name {
+                "apps" => apps.set_shelf(Shelf::Apps),
+                "addons" => apps.set_shelf(Shelf::AddOns),
+                _ => {}
+            }
+        }
         let page = match name {
-            "apps" => self.apps_page.borrow().as_ref().map(|p| p.page.clone()),
+            "apps" | "addons" => self.apps_page.borrow().as_ref().map(|p| p.page.clone()),
             "health" => self.health.borrow().as_ref().map(|p| p.page.clone()),
             _ => self.overview.borrow().as_ref().map(|p| p.page.clone()),
         };
@@ -394,16 +399,7 @@ impl Ui {
         if !shown {
             self.nav.replace(&[page]);
         }
-        // The page's row, or for Apps its view's row (its views show under it).
-        let apps = self.apps_page.borrow();
-        if let Some(apps) = apps.as_ref() {
-            apps.show_views(name == "apps");
-        }
-        let row = match apps.as_ref() {
-            Some(apps) if name == "apps" => apps.current_row(),
-            _ => self.sidebar_row(name),
-        };
-        if let Some(row) = row {
+        if let Some(row) = self.sidebar_row(name) {
             self.sidebar.select_row(Some(&row));
         }
         self.split.set_show_content(true);
@@ -473,13 +469,13 @@ impl Ui {
             Rc::new(|ui: &Rc<Ui>| ui.open_github()),
         ));
         if let Some(apps) = self.apps_page.borrow().as_ref() {
-            for (name, about) in apps.names() {
+            for (name, about, page) in apps.names() {
                 let q = name.clone();
                 found.push((
                     name,
                     about,
                     Rc::new(move |ui: &Rc<Ui>| {
-                        ui.show_page("apps");
+                        ui.show_page(page);
                         if let Some(apps) = ui.apps_page.borrow().as_ref() {
                             apps.search_for(&q);
                         }

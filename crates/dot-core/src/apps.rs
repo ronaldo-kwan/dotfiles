@@ -1320,7 +1320,7 @@ pub fn docker_has_nvidia(settings: &str) -> bool {
 }
 
 /// This computer's architecture as apt names it (for a source's $(ARCH)).
-fn deb_arch() -> &'static str {
+pub(crate) fn deb_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         _ => "amd64",

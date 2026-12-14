@@ -458,6 +458,7 @@ fn uninstalling_a_saved_app_here_keeps_it_saved() {
         packages: vec!["vlc".into()],
         icon: None,
         desktop_needs: false,
+        category: Category::Media,
     };
     let lists = Lists {
         ubuntu: "vlc                            # VLC media player\n".into(),
@@ -543,6 +544,15 @@ fn this_computers_desktop() {
     let f = read(&crate::paths::Paths::discover().unwrap());
     eprintln!("{} packages", f.desktop_needs.len());
     eprintln!("your snaps: {:?}", f.snaps.keys().collect::<Vec<_>>());
+    for a in list(&f) {
+        eprintln!(
+            "app: {:?} {:?} {} ({})",
+            a.category.shelf(),
+            a.category,
+            a.name,
+            a.word
+        );
+    }
     for a in list(&f).iter().filter(|a| a.desktop_needs) {
         eprintln!("needed: {} ({})", a.name, a.packages.join(" "));
     }
@@ -636,4 +646,91 @@ fn removing_dockers_snap_warns_too() {
         "{w:?}"
     );
     assert!(removal_warnings(&["snap:spotify".to_owned()], &c).is_empty());
+}
+
+/// A launcher's categories pick the heading, in a fixed order.
+#[test]
+fn categories_from_launchers() {
+    let c = |s: &str| from_desktop(&s.split(';').map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!(
+        c("GNOME;GTK;System;Development;Emulator;"),
+        Category::Development
+    ); // Boxes
+    assert_eq!(c("Network;FileTransfer;Game;"), Category::Games); // Steam
+    assert_eq!(c("Network;InstantMessaging;"), Category::Internet); // Discord
+    assert_eq!(c("AudioVideo;Player;Recorder;"), Category::Media); // VLC
+    assert_eq!(c("Office;"), Category::Office); // Obsidian
+    assert_eq!(c("Utility;Archiving;"), Category::System); // Backups
+    assert_eq!(c(""), Category::Other);
+    let entry = "[Desktop Entry]\nName=VLC\nCategories=AudioVideo;Player;\n[Desktop Action new]\nCategories=Nope;\n";
+    assert_eq!(desktop_categories(entry), ["AudioVideo", "Player"]);
+    assert!(desktop_categories("[Desktop Entry]\nName=x\n").is_empty());
+}
+
+/// Every maker's app has its category.
+#[test]
+fn every_makers_app_has_a_category() {
+    for (word, _) in apps::APP_PARTS {
+        assert!(
+            MAKER_CATEGORIES.iter().any(|(w, _)| w == word),
+            "{word} has no category"
+        );
+    }
+}
+
+/// Installed with no launcher: an add-on, a command-line tool when it has a command. Not
+/// installed: as remembered, else apt's section.
+#[test]
+fn which_apps_are_add_ons() {
+    let mut f = Facts::default();
+    f.lists.ubuntu = "vlc\nrclone\nfonts-roboto\ngnome-backgrounds\nfonts-noto\n".into();
+    for p in ["vlc", "rclone", "fonts-roboto"] {
+        f.packages.insert(p.into());
+    }
+    f.desktop
+        .insert("vlc".into(), ("VLC media player".into(), None));
+    f.categories
+        .insert("pkg:vlc".into(), vec!["AudioVideo".into()]);
+    f.commands.insert("rclone".into());
+    f.remembered
+        .insert("pkg:gnome-backgrounds".into(), Category::Codecs);
+    f.sections
+        .insert("fonts-noto".into(), "universe/fonts".into());
+    let cat = |id: &str| {
+        list(&f)
+            .into_iter()
+            .find(|a| a.id == id)
+            .map(|a| a.category)
+            .unwrap()
+    };
+    assert_eq!(cat("vlc"), Category::Media);
+    assert_eq!(cat("rclone"), Category::Tools);
+    assert_eq!(cat("fonts-roboto"), Category::Codecs);
+    assert_eq!(cat("gnome-backgrounds"), Category::Codecs); // uninstalled, remembered
+    assert_eq!(cat("fonts-noto"), Category::Codecs); // never here: its section
+    assert_eq!(Category::Tools.shelf(), Shelf::AddOns);
+    assert_eq!(Category::Media.shelf(), Shelf::Apps);
+}
+
+/// The remembered list, apt's sections, and what counts as a command.
+#[test]
+fn remembered_sections_and_commands() {
+    let mut r = std::collections::BTreeMap::new();
+    r.insert("pkg:rclone".to_owned(), Category::Tools);
+    r.insert("flatpak:org.gnome.Music".to_owned(), Category::Media);
+    assert_eq!(remembered(&remembered_text(&r)), r);
+    assert!(remembered("pkg:x nonsense\n\ngarbage\n").is_empty());
+    let shown = "Package: rclone\nVersion: 1\nSection: net\n\nPackage: fonts-noto\nSection: universe/fonts\n";
+    let s = sections_from(shown);
+    assert_eq!(s["rclone"], "net");
+    assert_eq!(s["fonts-noto"], "universe/fonts");
+    assert_eq!(from_section("universe/fonts"), Category::Codecs);
+    assert_eq!(from_section("universe/admin"), Category::Tools);
+    assert!(has_command("/.\n/usr\n/usr/bin\n/usr/bin/rclone\n"));
+    assert!(has_command(
+        "/usr/libexec/docker/cli-plugins/docker-compose\n"
+    ));
+    assert!(!has_command(
+        "/usr\n/usr/bin\n/usr/share/fonts/x.ttf\n/usr/bin/sub/x\n"
+    ));
 }

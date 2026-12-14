@@ -5,8 +5,10 @@
   <gresource prefix="/io/github/ronaldo_kwan/Dotfiles/icons/scalable/actions">
     <file>dot-overview-symbolic.svg</file>
     <file>dot-apps-symbolic.svg</file>
+    <file>dot-addons-symbolic.svg</file>
     <file>dot-health-symbolic.svg</file>
     <file>dot-round-apps-symbolic.svg</file>
+    <file>dot-round-addons-symbolic.svg</file>
     <file>dot-round-health-symbolic.svg</file>
     <file>dot-round-code-symbolic.svg</file>
     <file>dot-round-github-symbolic.svg</file>

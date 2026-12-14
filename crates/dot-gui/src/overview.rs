@@ -1,7 +1,7 @@
 //! The Overview: one big icon and one sentence for where the dotfiles and the notes stand
 //! against GitHub, the one button that fits (Get Changes while GitHub has something new,
 //! then Review and Save… while anything is unsaved, none when everything is saved), and
-//! round buttons for Apps, Health, VS Code and GitHub. When GitHub can't be reached, a
+//! round buttons for Apps, Add-ons, Health, VS Code and GitHub. When GitHub can't be reached, a
 //! banner says so: what's shown is what this computer last heard.
 
 use crate::{Ui, words};
@@ -138,9 +138,13 @@ impl Overview {
             move |_| ui.start(o.step.get())
         ));
         type Run = fn(&Rc<Ui>);
-        let buttons: [(&str, &str, Option<&'static str>, Run); 4] = [
-            ("Apps", "dot-round-apps-symbolic", Some("apps"), |ui| {
+        // Apps and Add-ons have no count: what needs doing shows on Health.
+        let buttons: [(&str, &str, Option<&'static str>, Run); 5] = [
+            ("Apps", "dot-round-apps-symbolic", None, |ui| {
                 ui.show_page("apps");
+            }),
+            ("Add-ons", "dot-round-addons-symbolic", None, |ui| {
+                ui.show_page("addons");
             }),
             (
                 "Health",
