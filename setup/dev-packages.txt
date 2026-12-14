@@ -6,7 +6,7 @@ cargo
 rustc
 rustfmt
 rust-clippy
-pkg-config
+pkgconf
 libgtk-4-dev
 libadwaita-1-dev
 libvte-2.91-gtk4-dev

@@ -26,6 +26,7 @@ GROUPS = [
     ("desktop", "Desktop look", "Adwaita dark with a blue accent, Roboto fonts in every app, close-only window buttons, 4 workspaces, GNOME extensions (no Ubuntu Dock), keyboard shortcuts, dock, wallpaper, default apps"),
     ("updates", "Weekly updates and monthly clean-up", "Ubuntu and Flatpak updates every week with a notification if something fails; unused packages removed monthly"),
     ("firewall", "Firewall", "Blocks connections from outside (ufw); everything you start yourself still works"),
+    ("dns", "Cloudflare DNS, encrypted", "Looks up every site through Cloudflare's 1.1.1.1 over an encrypted connection (DNS over TLS), instead of your network's DNS"),
     ("nvidia", "NVIDIA driver", "Only on computers with an NVIDIA card: Ubuntu's driver, plus Steam's 32-bit library and an NVIDIA shortcut for Steam"),
     ("firmware", "Firmware updates", "BIOS, SSD and device firmware with fwupdmgr, only when the charger is plugged in"),
     ("safety", "Safety checks", "A secret check before every git commit, signed commits (dot ssh), and a weekly reminder to save your settings"),

@@ -1,7 +1,7 @@
 //! dot check: is this computer still set up the way ~/code/github/dotfiles describes? It
 //! changes nothing unless you say yes to a fix, and never commits by itself.
 //!
-//! - [`Mode::Full`]: links, tools, apps, firewall, Flatpaks, extensions, signing, backups,
+//! - [`Mode::Full`]: links, tools, apps, firewall, Flatpaks, extensions, typography, signing, backups,
 //!   scheduled jobs, Obsidian, unsaved changes; if anything is wrong, asks whether to fix it,
 //!   then offers each fix in order (asks before each; Enter = yes, except for saving to
 //!   GitHub, the last one: Enter = no).
@@ -28,6 +28,7 @@ use crate::root::Root;
 use crate::snapshot;
 use crate::step::{Ctx, have, output, works};
 use crate::style::Style;
+use crate::typography::{self as ty, Off};
 use crate::ui::{self, Answer, Event, Mark, Outcome, Question, Ui};
 use dot_privileged::{AptAction, Op};
 use std::collections::BTreeMap;
@@ -788,13 +789,20 @@ fn check_apps(f: &mut Found, choices: &Choices) {
             continue;
         }
         let (status, lines) = a.check(&e);
+        // Each note on its own, its spaces tidied: "a; b".
         let said = lines
             .iter()
-            .flat_map(|l| l.split_whitespace())
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join("; ");
         match status {
             Status::Todo if said.is_empty() => f.bad(e.name, APP_WHY, Some(Fix::Apps)),
+            Status::Todo if e.choice == "dev" => f.bad(
+                format!("{}: {said}", e.name),
+                "Building the dot app here may fail, or make a .deb unlike the released one.",
+                Some(Fix::Apps),
+            ),
             Status::Todo => f.bad(format!("{}: {said}", e.name), APP_WHY, Some(Fix::Apps)),
             _ if !said.is_empty() => f.info(format!("{}: {said}", e.name)), // "not needed", or a hint
             _ => f.ok(e.name),
@@ -937,6 +945,265 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
             "VS Code is missing extensions you saved, like its theme.",
             Fix::Install,
             &missing,
+        );
+    }
+}
+
+/// Typography: every app uses the fonts the dotfiles set for it (Roboto for text, Roboto
+/// Mono for monospace, RobotoMono Nerd Font in the terminals and the code editor), each
+/// compared with the dotfiles' own file for it, so the check follows a font you change.
+fn check_typography(f: &mut Found, choices: &Choices) {
+    f.section("Typography");
+    let paths = f.paths;
+    let read = |p: &Path| std::fs::read_to_string(p).ok();
+    let setup = paths.setup();
+    let home_files = paths.config_dir();
+    // An app's row: ✔ with its fonts, or ✘ with what's off and why it matters.
+    let row = |f: &mut Found,
+               app: &str,
+               settings: &[(&str, Option<String>, Option<String>)],
+               why: &str,
+               fix: Option<Fix>| {
+        let offs: Vec<Off> = ty::compare(settings);
+        if offs.is_empty() {
+            let wants: Vec<Option<String>> = settings.iter().map(|s| s.2.clone()).collect();
+            f.ok(ty::fine(app, &wants));
+        } else {
+            f.bad(ty::describe(app, &offs), why, fix);
+        }
+    };
+
+    // The desktop: GNOME's fonts, which GNOME's own apps (and many others) follow.
+    if choices.chosen("desktop") && have("gsettings") {
+        let dconf = read(&setup.join("gnome-desktop.dconf")).unwrap_or_default();
+        let want = |section: &str, key: &str| ty::dconf_value(&dconf, section, key);
+        let get = |schema: &str, key: &str| {
+            output("gsettings", &["get", schema, key]).map(|v| ty::unquote(&v))
+        };
+        let (i, w) = (
+            "org.gnome.desktop.interface",
+            "org.gnome.desktop.wm.preferences",
+        );
+        row(
+            f,
+            "GNOME",
+            &[
+                (
+                    "text",
+                    get(i, "font-name"),
+                    want("desktop/interface", "font-name"),
+                ),
+                (
+                    "documents",
+                    get(i, "document-font-name"),
+                    want("desktop/interface", "document-font-name"),
+                ),
+                (
+                    "monospace",
+                    get(i, "monospace-font-name"),
+                    want("desktop/interface", "monospace-font-name"),
+                ),
+                (
+                    "title bars",
+                    get(w, "titlebar-font"),
+                    want("desktop/wm/preferences", "titlebar-font"),
+                ),
+            ],
+            "Apps that follow the desktop's fonts show different text from the rest.",
+            Some(Fix::Install),
+        );
+    }
+
+    // What fontconfig gives an app or a website that asks for "sans-serif" or "monospace".
+    let fonts_conf = read(&home_files.join("fontconfig/.config/fontconfig/fonts.conf"));
+    if choices.chosen("desktop")
+        && have("fc-match")
+        && let Some(conf) = &fonts_conf
+    {
+        let prefers = ty::fontconfig_prefers(conf);
+        let settings: Vec<(&str, Option<String>, Option<String>)> = prefers
+            .iter()
+            .map(|(generic, want)| {
+                let has =
+                    output("fc-match", &[generic.as_str(), "family"]).map(|v| v.trim().to_owned());
+                (generic.as_str(), has, Some(want.clone()))
+            })
+            .collect();
+        row(
+            f,
+            "apps that don't name a font",
+            &settings,
+            "Apps and websites that don't name a font get a different one from the rest.",
+            Some(Fix::Install),
+        );
+    }
+
+    // Flatpak apps read fontconfig from their own folder: each has a copy of fonts.conf.
+    if choices.chosen("desktop")
+        && have("flatpak")
+        && let Some(conf) = &fonts_conf
+    {
+        let apps = crate::step::flatpak_apps();
+        let off: Vec<String> = apps
+            .iter()
+            .filter(|a| {
+                read(
+                    &paths
+                        .home
+                        .join(format!(".var/app/{a}/config/fontconfig/fonts.conf")),
+                )
+                .as_ref()
+                    != Some(conf)
+            })
+            .cloned()
+            .collect();
+        if !apps.is_empty() {
+            if off.is_empty() {
+                f.ok(format!("{} Flatpak apps use the same fonts", apps.len()));
+            } else {
+                f.bad(
+                    format!("Flatpak apps with other fonts: {}", off.join(", ")),
+                    "These Flatpak apps show their text in a different font from the rest.",
+                    Some(Fix::Install),
+                );
+            }
+        }
+    }
+
+    // The terminals: Ghostty, and GNOME's own (Ptyxis).
+    if choices.chosen("terminal")
+        && let (Some(want), Some(has)) = (
+            read(&home_files.join("ghostty/.config/ghostty/config")),
+            read(&paths.home.join(".config/ghostty/config")),
+        )
+    {
+        row(
+            f,
+            "Ghostty",
+            &[
+                (
+                    "its font",
+                    ty::ghostty_value(&has, "font-family"),
+                    ty::ghostty_value(&want, "font-family"),
+                ),
+                (
+                    "its size",
+                    ty::ghostty_value(&has, "font-size"),
+                    ty::ghostty_value(&want, "font-size"),
+                ),
+            ],
+            "The terminal doesn't match the code editor, and its icons may show as empty boxes.",
+            Some(Fix::Install),
+        );
+    }
+    if choices.chosen("desktop") && have("ptyxis") && have("dconf") {
+        let dconf = read(&setup.join("desktop-settings.dconf")).unwrap_or_default();
+        let dread = |key: &str| {
+            output("dconf", &["read", &format!("/org/gnome/Ptyxis/{key}")]).map(|v| ty::unquote(&v))
+        };
+        let has = if dread("use-system-font").as_deref() == Some("false") {
+            dread("font-name")
+        } else {
+            Some("the desktop's monospace font".into())
+        };
+        row(
+            f,
+            "Ptyxis (GNOME's terminal)",
+            &[(
+                "its font",
+                has,
+                ty::dconf_value(&dconf, "org/gnome/Ptyxis", "font-name"),
+            )],
+            "The terminal doesn't match the code editor, and its icons may show as empty boxes.",
+            Some(Fix::Install),
+        );
+    }
+
+    // VS Code: the editor and its terminal.
+    if choices.chosen("app:code")
+        && let (Some(want), Some(has)) = (
+            read(&home_files.join("vscode/.config/Code/User/settings.json"))
+                .and_then(|t| ty::json(&t)),
+            read(&paths.home.join(".config/Code/User/settings.json")).and_then(|t| ty::json(&t)),
+        )
+    {
+        let pair = |key: &str| (ty::json_str(&has, &[key]), ty::json_str(&want, &[key]));
+        let (editor, terminal) = (
+            pair("editor.fontFamily"),
+            pair("terminal.integrated.fontFamily"),
+        );
+        row(
+            f,
+            "VS Code",
+            &[
+                ("the editor", editor.0, editor.1),
+                ("its terminal", terminal.0, terminal.1),
+            ],
+            "The editor doesn't match the terminal, and its icons may show as empty boxes.",
+            Some(Fix::Install),
+        );
+    }
+
+    // Obsidian: your notes. dot install only adds its settings to a vault without any, so
+    // a font changed there is set back by hand.
+    if choices.chosen("notes")
+        && let (Some(want), Some(has)) = (
+            read(&setup.join("apps/obsidian/appearance.json")).and_then(|t| ty::json(&t)),
+            read(&paths.vault.join(".obsidian/appearance.json")).and_then(|t| ty::json(&t)),
+        )
+    {
+        let pair = |key: &str| (ty::json_str(&has, &[key]), ty::json_str(&want, &[key]));
+        let (ui, text, mono) = (
+            pair("interfaceFontFamily"),
+            pair("textFontFamily"),
+            pair("monospaceFontFamily"),
+        );
+        row(
+            f,
+            "Obsidian",
+            &[
+                ("the interface", ui.0, ui.1),
+                ("your notes", text.0, text.1),
+                ("code", mono.0, mono.1),
+            ],
+            "Your notes don't match the rest. Set them in Obsidian: Settings › Appearance › Font.",
+            None,
+        );
+    }
+
+    // Brave: the fonts for websites that don't choose their own.
+    let prefs = paths
+        .home
+        .join(".config/BraveSoftware/Brave-Origin/Default/Preferences");
+    if choices.chosen("app:brave-origin")
+        && let (Some(want), Some(has)) = (
+            read(&setup.join("apps/brave-settings.json")).and_then(|t| ty::json(&t)),
+            read(&prefs).and_then(|t| ty::json(&t)),
+        )
+    {
+        let pair = |kind: &str| {
+            (
+                ty::json_str(&has, &["webkit", "webprefs", "fonts", kind, "Zyyy"]),
+                ty::json_str(&want, &["webkit.webprefs", "fonts", kind, "Zyyy"]),
+            )
+        };
+        let (standard, sans, serif, fixed) = (
+            pair("standard"),
+            pair("sansserif"),
+            pair("serif"),
+            pair("fixed"),
+        );
+        row(
+            f,
+            "Brave",
+            &[
+                ("its standard font", standard.0, standard.1),
+                ("sans-serif", sans.0, sans.1),
+                ("serif", serif.0, serif.1),
+                ("fixed-width", fixed.0, fixed.1),
+            ],
+            "Websites that don't choose their own fonts look different from the rest.",
+            Some(Fix::Install),
         );
     }
 }
@@ -1293,6 +1560,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         check_tools(&mut f, &choices);
         check_apps(&mut f, &choices);
         check_flatpaks(&mut f, &choices, extensions.join().ok().flatten());
+        check_typography(&mut f, &choices);
         let gh = gh.join().ok().flatten();
         check_safety(&mut f, &choices, gh);
         let _ = fetch.join();

@@ -4,7 +4,6 @@
     "update.showReleaseNotes": false,
     "terminal.integrated.fontFamily": "RobotoMono Nerd Font",
     "editor.fontFamily": "RobotoMono Nerd Font",
-    "editor.fontLigatures": true,
     "security.workspace.trust.untrustedFiles": "newWindow",
     "security.promptForLocalFileProtocolHandling": false
 }

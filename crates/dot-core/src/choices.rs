@@ -4,7 +4,7 @@
 //! chosen_from, list_of and chosen_packages in bin/lib.sh before the app (tests/choices.rs
 //! keeps its answers).
 //!
-//! The words: terminal desktop notes safety updates firewall nvidia firmware claude-md
+//! The words: terminal desktop notes safety updates firewall dns nvidia firmware claude-md
 //! nosnapfirefox dev, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>.
 
 use std::path::Path;

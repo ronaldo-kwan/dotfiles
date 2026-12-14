@@ -1,0 +1,3 @@
+# GitHub's language bar (Linguist) counts bytes: leave out Obsidian's Catppuccin theme,
+# a 2.3 MB generated file the dotfiles only keep a copy of (setup/apps/obsidian/themes/).
+setup/apps/obsidian/themes/** linguist-vendored

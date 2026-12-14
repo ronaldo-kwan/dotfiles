@@ -71,7 +71,7 @@ If a maker changes its download link, update the script; the table shows the man
 | ONLYOFFICE | ONLYOFFICE's update source (key from download.onlyoffice.com/GPG-KEY-ONLYOFFICE) | `onlyoffice-desktopeditors` |
 | Steam | Ubuntu's own package; needs 32-bit support: `sudo dpkg --add-architecture i386` | `steam-installer` |
 | Ubuntu apps | `sudo apt install` the packages in [`setup/apt-packages.txt`](../setup/apt-packages.txt) | see the file |
-| Development tools (the **dev** choice: off on the website, on with no choices) | `sudo apt install` the packages in [`setup/dev-packages.txt`](../setup/dev-packages.txt): Rust and GTK 4's development files, to build the dot app itself | see the file |
+| Development tools (the **dev** choice: off on the website, on with no choices) | `sudo apt install` the packages in [`setup/dev-packages.txt`](../setup/dev-packages.txt): Rust and GTK 4's development files, to build the dot app itself. Then `cargo install` puts cargo-deb in `~/.cargo/bin`, at the version the release build uses (`CARGO_DEB_VERSION` in `.github/workflows/release.yml`). The health check also says if Ubuntu's Rust is older than the `rust-version` in `Cargo.toml`: only Ubuntu's updates bring a newer one, so the dot app doesn't install another Rust | see the file |
 
 ## Brave Origin's settings
 
@@ -131,6 +131,7 @@ Brave rewrites its settings file while it's open and when it closes, so `dot ins
 | **Docker without sudo** | When Docker (`docker.io`) is installed or in the Ubuntu apps list: adds you to the `docker` group (`sudo usermod -aG docker $USER`), so `docker` works without sudo from your next login. Being in that group is as good as root on this computer, as Docker's own docs say |
 | **Codecs** | `ubuntu-restricted-extras` (in the Ubuntu apps list) includes Microsoft's fonts, whose licence normally stops the install with a full-screen prompt. The script asks about it as a normal question instead (Yes to everything accepts it) |
 | **Firewall** | Turns on Ubuntu's firewall (`ufw`) so other devices can't connect in. Everything you start yourself (browsing, Steam, updates) works as before, and qBittorrent's listening port stays open |
+| **Cloudflare DNS** | Looks up every name through Cloudflare's DNS (`1.1.1.1`, `1.0.0.1` and their IPv6 addresses) instead of the network's own, encrypted with DNS over TLS so the network and your internet provider can't see or change the lookups. It's a drop-in for Ubuntu's DNS service, systemd-resolved: `/etc/systemd/resolved.conf.d/dotfiles-dns.conf`, with `Domains=~.` so it's used for every name. Strict: on a network that blocks encrypted DNS (some hotels and offices), lookups fail until you delete that file and run `sudo systemctl restart systemd-resolved`. Proton VPN, while it's on, uses its own DNS as well |
 | **Snap Firefox removal** | Removes the Snap Firefox and Ubuntu's `firefox` package (which would bring the Snap back), because this setup uses the Flathub Firefox. Only if the Flathub Firefox is installed |
 | **Login screen** | The same look as the desktop: a blurred, darkened copy of the wallpaper ([`setup/wallpaper/login-blurred.jpg`](../setup/wallpaper/login-blurred.jpg), copied to `/usr/share/backgrounds/dotfiles/`, since the login screen can't read your home folder), the dark theme, blue accent and Roboto (taken from `setup/gnome-desktop.dconf`). GNOME's usual way, using Ubuntu's own login-screen settings: `/etc/dconf/db/gdm.d/90-dotfiles`, and `/etc/dconf/profile/gdm` (Ubuntu's profile plus `system-db:gdm`). Shows from the next login screen. |
 | **Weekly updates and monthly clean-up** | See [Keeping things up to date](maintenance.md#weekly-updates-and-monthly-clean-up) |
@@ -139,6 +140,7 @@ Handy commands:
 
 ```bash
 sudo ufw status verbose                        # firewall rules
+resolvectl status                              # which DNS servers are used, and if encrypted (+DNSOverTLS)
 sudo ufw allow <port>                          # open another port
 sudo ufw disable                               # firewall off
 sudo snap remove firefox && sudo apt remove firefox   # Snap Firefox removal, by hand

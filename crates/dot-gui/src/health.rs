@@ -129,6 +129,8 @@ fn icon(title: &str) -> &'static str {
         "dot-addons-symbolic"
     } else if t.contains("safety") || t.contains("backup") {
         "security-high-symbolic"
+    } else if t.contains("typography") {
+        "font-x-generic-symbolic"
     } else if t.contains("saved") {
         "dot-cloud-up-symbolic"
     } else {

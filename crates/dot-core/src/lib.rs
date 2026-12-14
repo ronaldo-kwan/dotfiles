@@ -23,6 +23,7 @@ pub mod snapshot;
 pub mod ssh;
 pub mod step;
 pub mod style;
+pub mod typography;
 pub mod ui;
 pub mod upgrade;
 

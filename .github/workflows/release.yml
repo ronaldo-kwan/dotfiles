@@ -34,7 +34,7 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            git ca-certificates cargo rustc pkg-config dpkg-dev gh \
+            git ca-certificates cargo rustc pkgconf dpkg-dev gh \
             libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev desktop-file-utils >/dev/null
           git config --system --add safe.directory '*'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

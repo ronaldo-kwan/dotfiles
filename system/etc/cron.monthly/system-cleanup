@@ -1,9 +1,9 @@
 #!/bin/sh
 # Monthly clean-up: remove packages and Flatpak runtimes that nothing uses any more.
-# Notifies if it fails. Installed by install-apps.sh (with DESKTOP_USER filled in).
+# Notifies if it fails. Installed by dot apps (with DESKTOP_USER filled in).
 export DEBIAN_FRONTEND=noninteractive
 LOG=/var/log/system-cleanup.log
-DESKTOP_USER=@USER@   # filled in by install-apps.sh
+DESKTOP_USER=@USER@   # filled in by dot apps
 USER_ID=$(id -u "$DESKTOP_USER")
 
 notify() {

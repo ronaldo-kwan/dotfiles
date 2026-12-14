@@ -68,6 +68,9 @@ pub enum Op {
     DockerGroup {},
     /// Removes a snap you installed (never snapd, or a base or core snap).
     RemoveSnap { name: String },
+    /// Restarts the DNS service (systemd-resolved), so it reads its settings again (the
+    /// DNS servers in /etc/systemd/resolved.conf.d/dotfiles-dns.conf).
+    RestartResolved {},
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +125,7 @@ const ALLOWED_FILES: &[&str] = &[
     "/usr/share/backgrounds/dotfiles/login-blurred.jpg",
     "/etc/dconf/profile/gdm",
     "/etc/dconf/db/gdm.d/90-dotfiles",
+    "/etc/systemd/resolved.conf.d/dotfiles-dns.conf",
 ];
 /// The weekly and monthly jobs are programs (mode 755); every other file is 644.
 const PROGRAMS: &[&str] = &[
@@ -300,6 +304,7 @@ impl Op {
             }
             Op::DockerGroup {} => "sudo usermod -aG docker $USER".into(),
             Op::RemoveSnap { name } => format!("sudo snap remove {name}"),
+            Op::RestartResolved {} => "sudo systemctl restart systemd-resolved".into(),
         }
     }
 }
@@ -515,6 +520,7 @@ pub fn plan(
             run("systemctl", &["restart", "docker"]),
         ],
         Op::RemoveSnap { name } => vec![run("snap", &["remove", name])],
+        Op::RestartResolved {} => vec![run("systemctl", &["restart", "systemd-resolved"])],
         Op::DockerGroup {} => match caller {
             Some(user) if user_name(user) => vec![run("usermod", &["-aG", "docker", user])],
             _ => return Err(
@@ -789,6 +795,7 @@ mod tests {
             Op::RemoveSnap {
                 name: "docker".into(),
             },
+            Op::RestartResolved {},
         ]
     }
     fn variant_number(op: &Op) -> usize {
@@ -814,6 +821,7 @@ mod tests {
             Op::NvidiaDocker {} => 18,
             Op::DockerGroup {} => 19,
             Op::RemoveSnap { .. } => 20,
+            Op::RestartResolved {} => 21,
         }
     }
 

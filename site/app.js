@@ -15,7 +15,7 @@ const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 const PRESETS = {
   everything: (item) => item.default !== false,
   essentials: (item) =>
-    ["terminal", "desktop", "updates", "firewall", "nvidia", "firmware", "safety", "nosnapfirefox",
+    ["terminal", "desktop", "updates", "firewall", "dns", "nvidia", "firmware", "safety", "nosnapfirefox",
      "app:chrome", "app:code", "flatpak:org.mozilla.firefox", "flatpak:com.github.tchx84.Flatseal"].includes(item.token) ||
     item.token.startsWith("pkg:"),
   terminal: (item) => item.token === "terminal",
