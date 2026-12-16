@@ -77,6 +77,9 @@ application/json=com.microsoft.VSCode.desktop
 text/csv=onlyoffice-desktopeditors.desktop
 application/vnd.openxmlformats-officedocument.wordprocessingml.document=onlyoffice-desktopeditors.desktop
 application/vnd.debian.binary-package=gnome-software-local-file-packagekit.desktop
+text/markdown=md.obsidian.Obsidian.desktop
+text/plain=org.gnome.TextEditor.desktop
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=onlyoffice-desktopeditors.desktop
 
 [Added Associations]
 x-scheme-handler/http=com.brave.Origin.desktop;brave-origin.desktop;com.google.Chrome.desktop;google-chrome.desktop;
@@ -154,3 +157,6 @@ application/json=com.microsoft.VSCode.desktop;
 text/csv=onlyoffice-desktopeditors.desktop;
 application/vnd.openxmlformats-officedocument.wordprocessingml.document=onlyoffice-desktopeditors.desktop;
 application/vnd.debian.binary-package=gnome-software-local-file-packagekit.desktop;
+text/markdown=md.obsidian.Obsidian.desktop;
+text/plain=md.obsidian.Obsidian.desktop;org.gnome.TextEditor.desktop;
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=onlyoffice-desktopeditors.desktop;

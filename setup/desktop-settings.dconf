@@ -64,7 +64,7 @@ sort-order=['org.gnome.Settings.desktop', 'org.gnome.Contacts.desktop', 'org.gno
 [org/gnome/deja-dup]
 backend='google'
 delete-after=90
-exclude-list=['$TRASH', '$DOWNLOAD', '@HOME@/.var/app/org.gnome.Boxes', '@HOME@/.steam', '@HOME@/.cache']
+exclude-list=['$TRASH', '$DOWNLOAD', '@HOME@/.var/app/org.gnome.Boxes', '@HOME@/.steam', '@HOME@/.cache', '$VIDEOS', '$MUSIC', '@HOME@/ntws', '@HOME@/.cargo/registry', '@HOME@/.codex/.tmp', '@HOME@/.config/Claude/claude-code', '@HOME@/.config/Claude/Shared Dictionary', '@HOME@/.config/google-chrome/Default/Service Worker', '@HOME@/.config/BraveSoftware/Brave-Origin/component_crx_cache', '@HOME@/.config/BraveSoftware/Brave-Origin/screen_ai']
 periodic=true
 periodic-period=7
 window-maximized=false
