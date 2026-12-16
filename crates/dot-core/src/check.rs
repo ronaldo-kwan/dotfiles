@@ -29,7 +29,7 @@ use crate::snapshot;
 use crate::step::{Ctx, have, output, works};
 use crate::style::Style;
 use crate::typography::{self as ty, Off};
-use crate::ui::{self, Answer, Event, Mark, Outcome, Question, Ui};
+use crate::ui::{self, Answer, Event, Fixing, Mark, Outcome, Question, Ui};
 use dot_privileged::{AptAction, Op};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -1301,7 +1301,7 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
             "Anything that runs the GitHub CLI could add a key that gets into your account.",
             Some(Fix::GhKeys),
         ),
-        Some(false) => f.ok("the GitHub CLI can't add SSH keys to your account"),
+        Some(false) => f.ok("the GitHub CLI isn't allowed to add SSH keys to your account"),
         None => {}
     }
     let period = || {
@@ -1639,12 +1639,17 @@ impl Fixes<'_> {
         (self.next - 1).to_string()
     }
 
-    /// The ✘ lines a fix fixes. (Not in the window: its rows above say so already.)
+    /// The ✘ lines a fix fixes. The window gets them with the step's question in plain
+    /// words, which it asks in their place.
     fn why(&self, fix: Fix) {
-        let Some(lines) = self.f.why.get(&fix) else {
-            return;
-        };
+        let lines = self.f.why.get(&fix).cloned().unwrap_or_default();
         if self.f.ui.captures_output() {
+            self.f
+                .ui
+                .event(Event::Fixing(plain(fix, lines, self.f.hint(fix))));
+            return;
+        }
+        if lines.is_empty() {
             return;
         }
         let s = self.s;
@@ -1698,7 +1703,7 @@ impl Fixes<'_> {
 
     /// A fix that needs a terminal (a browser sign-in, or sudo's password), in the window:
     /// skipped, saying where to do it instead. True if it was.
-    fn terminal_only(&mut self, title: &str, instead: &str) -> bool {
+    fn terminal_only(&mut self, fix: Fix, title: &str, instead: &str) -> bool {
         let ui = self.f.ui;
         if !ui.captures_output() {
             return false;
@@ -1708,6 +1713,7 @@ impl Fixes<'_> {
             id: id.clone(),
             label: title.into(),
         });
+        self.why(fix);
         let outcome = Outcome::Skipped(format!("it needs a terminal: {instead}"));
         ui.event(Event::End {
             id: id.clone(),
@@ -1727,6 +1733,97 @@ impl Fixes<'_> {
 
     fn warn(&self, text: impl Into<String>) {
         self.f.ui.event(Event::Warn(text.into()));
+    }
+}
+
+/// A fix step as the window asks it: in plain words, what it does, what it shows while it
+/// runs, and what's left to you after (when it only opens something).
+fn plain(fix: Fix, fixes: Vec<String>, hint: String) -> Fixing {
+    let (ask, does, busy, yours) = match fix {
+        Fix::Pull => (
+            "Get the changes from GitHub?",
+            "Runs dot pull: brings in what your other computers saved.",
+            "Getting the changes…",
+            None,
+        ),
+        Fix::Tools => (
+            "Install the missing terminal tools?",
+            "Installs them with apt: it asks for your password.",
+            "Installing the terminal tools…",
+            None,
+        ),
+        Fix::Sources => (
+            "Switch the apps' update sources back on?",
+            "An Ubuntu upgrade switched them off, so those apps stopped getting updates.",
+            "Switching them back on…",
+            None,
+        ),
+        Fix::App => (
+            "Update the dot app?",
+            "Its installer asks for your password, so it runs in a terminal.",
+            "",
+            None,
+        ),
+        Fix::Apps => (
+            "Set up the missing apps?",
+            "Runs dot apps: installs what your dotfiles list that this computer doesn't \
+             have, and sets up the firewall and scheduled jobs.",
+            "Setting up the apps…",
+            None,
+        ),
+        Fix::Install => (
+            "Set up the links, extensions and settings?",
+            "Runs dot install: links your configs, adds the Flatpak apps and GNOME \
+             extensions you saved, and applies your saved settings.",
+            "Setting things up…",
+            None,
+        ),
+        Fix::Ssh => (
+            "Set up your SSH key and signed commits?",
+            "GitHub asks you to sign in, so it runs in a terminal.",
+            "",
+            None,
+        ),
+        Fix::BraveExt => (
+            "Open the missing extensions' pages in Brave?",
+            "Brave opens a Chrome Web Store page for each one.",
+            "Opening Brave…",
+            Some("Click Add to Brave on each page"),
+        ),
+        Fix::Backups => (
+            "Open Backups to turn them on?",
+            "Opens Backups. Switching on Back Up Automatically is up to you.",
+            "Opening Backups…",
+            Some("Turn on Back Up Automatically in Backups"),
+        ),
+        Fix::GhKeys => (
+            "Take back the GitHub CLI's permission to add SSH keys?",
+            "You approve it in the browser, so it runs in a terminal.",
+            "",
+            None,
+        ),
+        Fix::Save => (
+            "Copy this computer's settings into setup/?",
+            "Only setup/ on this computer changes: nothing is saved to GitHub yet.",
+            "Refreshing the snapshots…",
+            None,
+        ),
+        Fix::Push => (
+            "Save your changes to GitHub?",
+            "Commits and pushes your dotfiles and notes, so your other computers get them.",
+            "Saving to GitHub…",
+            None,
+        ),
+        // Not steps of their own: the fixes say these as warnings.
+        Fix::Restart | Fix::NvidiaKernel => ("", "", "", None),
+    };
+    Fixing {
+        ask: ask.into(),
+        does: does.into(),
+        busy: busy.into(),
+        fixes,
+        yours: yours.map(Into::into),
+        hint,
     }
 }
 
@@ -1761,6 +1858,13 @@ fn preview_pull(paths: &Paths, s: &Style) -> Vec<String> {
     out
 }
 
+/// The fixes the window can't do (a browser sign-in, or sudo's password): it says where to
+/// do them instead, without asking.
+const APP_STEP: &str = "The dot app";
+const SSH_STEP: &str = "SSH key and signed commits";
+const GH_KEYS_STEP: &str = "GitHub CLI permissions";
+pub const NEEDS_TERMINAL: [&str; 3] = [APP_STEP, SSH_STEP, GH_KEYS_STEP];
+
 fn fix(f: &Found, root: &Root, s: &Style) {
     let ui = f.ui;
     let paths = f.paths;
@@ -1776,13 +1880,13 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         (Fix::Pull, "Changes from GitHub"),
         (Fix::Tools, "Terminal tools"),
         (Fix::Sources, "Apps' update sources"),
-        (Fix::App, "The dot app"),
+        (Fix::App, APP_STEP),
         (Fix::Apps, "Apps, firewall, scheduled jobs"),
         (Fix::Install, "Links, extensions, settings, safety checks"),
-        (Fix::Ssh, "SSH key and signed commits"),
+        (Fix::Ssh, SSH_STEP),
         (Fix::BraveExt, "Brave extensions"),
         (Fix::Backups, "Automatic backups"),
-        (Fix::GhKeys, "GitHub CLI permissions"),
+        (Fix::GhKeys, GH_KEYS_STEP),
         (Fix::Save, "Snapshots"),
     ];
     for (fix, title) in all {
@@ -1896,7 +2000,8 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     }
     if f.has(Fix::App)
         && !x.terminal_only(
-            "The dot app",
+            Fix::App,
+            APP_STEP,
             &format!(
                 "bash {}/scripts/install-app.sh",
                 paths.tilde(&paths.dotfiles)
@@ -1909,7 +2014,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             &f.app_tag
         };
         x.step(
-            "The dot app",
+            APP_STEP,
             &format!("Install the pinned dot app ({tag})?"),
             "Install",
             true,
@@ -1925,7 +2030,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Apps, firewall, scheduled jobs",
             "Run dot apps?",
-            "Run",
+            "Set Up",
             true,
             |x| x.why(Fix::Apps),
             |x| apps_here(paths, x.f.ui, root),
@@ -1935,20 +2040,16 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         x.step(
             "Links, extensions, settings, safety checks",
             "Run dot install?",
-            "Run",
+            "Set Up",
             true,
             |x| x.why(Fix::Install),
             |x| install_here(paths, x.f.ui),
         );
     }
-    if f.has(Fix::Ssh)
-        && !x.terminal_only(
-            "SSH key and signed commits",
-            "SSH and signing, on the main page",
-        )
+    if f.has(Fix::Ssh) && !x.terminal_only(Fix::Ssh, SSH_STEP, "SSH and signing, on the main page")
     {
         x.step(
-            "SSH key and signed commits",
+            SSH_STEP,
             "Run dot ssh?",
             "Run",
             true,
@@ -1999,12 +2100,13 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     }
     if f.has(Fix::GhKeys)
         && !x.terminal_only(
-            "GitHub CLI permissions",
+            Fix::GhKeys,
+            GH_KEYS_STEP,
             &format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
         )
     {
         x.step(
-            "GitHub CLI permissions",
+            GH_KEYS_STEP,
             "Remove its permission to add SSH keys (approve in the browser)?",
             "Remove",
             true,
@@ -2189,6 +2291,26 @@ fn open_detached(program: &str, args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every fix the window asks has its question in plain words and says what it does;
+    /// the ones it runs say what they're doing, and the ones that only open something say
+    /// what's left to you.
+    #[test]
+    fn each_fix_asks_in_plain_words() {
+        use Fix::*;
+        for fix in [
+            Pull, Tools, Sources, App, Apps, Install, Ssh, BraveExt, Backups, GhKeys, Save, Push,
+        ] {
+            let p = plain(fix, vec!["a problem".into()], "dot apps".into());
+            assert!(p.ask.ends_with('?'), "{fix:?}: {}", p.ask);
+            assert!(!p.does.is_empty(), "{fix:?}");
+            let terminal = matches!(fix, App | Ssh | GhKeys);
+            assert_eq!(p.busy.is_empty(), terminal, "{fix:?}");
+            assert_eq!(p.fixes, ["a problem"]);
+        }
+        assert!(plain(Backups, Vec::new(), String::new()).yours.is_some());
+        assert!(plain(Apps, Vec::new(), String::new()).yours.is_none());
+    }
 
     mod kernels {
         use super::*;

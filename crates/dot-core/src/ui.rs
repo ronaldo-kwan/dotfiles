@@ -36,6 +36,9 @@ pub enum Event {
     Plan(Vec<String>),
     /// How each step went, with its time in seconds, at the end.
     Summary(Vec<(String, Outcome, u64)>),
+    /// A fix step, for the window, before its question (the terminal prints the ✘ lines
+    /// itself): the question in plain words, what it does, the problems it fixes.
+    Fixing(Fixing),
     /// A part of a check, with its title: "Config links".
     Section(String),
     /// One line of a check: what was looked at and how it is; for a problem, why it matters
@@ -66,6 +69,25 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// What one of the health check's fixes is about, as the window asks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixing {
+    /// "Set up the missing apps?"
+    pub ask: String,
+    /// How: "Runs dot apps: installs what your dotfiles list that this computer doesn't
+    /// have…"
+    pub does: String,
+    /// While it runs: "Setting up the apps…"
+    pub busy: String,
+    /// The check's ✘ lines it fixes.
+    pub fixes: Vec<String>,
+    /// What's still yours to do once it has run ("Turn on Back Up Automatically"): it only
+    /// opens something.
+    pub yours: Option<String>,
+    /// The command that fixes it by hand ("dot apps"): the window's button for it, after.
+    pub hint: String,
+}
+
 /// What a save would commit, in one repo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
@@ -78,6 +100,27 @@ pub struct Preview {
     /// For the dotfiles: the lines that changed (`git diff -U0`), and the command that
     /// shows all of them. (Not for the notes: they can be long.)
     pub diff: Option<(String, String)>,
+    /// Each file it would commit, by name, with its counts (and for the dotfiles, its lines).
+    pub changes: Vec<Change>,
+}
+
+/// One file a save would commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// As git names it: "setup/apps/mimeapps.list", "Projects/Ideas.md".
+    pub path: String,
+    /// As people say it: "Default apps", "Ideas" ([`crate::git::change_name`]).
+    pub name: String,
+    /// New to git (not committed before).
+    pub new: bool,
+    /// Removed.
+    pub gone: bool,
+    /// Lines added and removed (0 and 0 for a binary file).
+    pub added: usize,
+    pub removed: usize,
+    /// The lines that changed, "+…" or "-…", at most [`crate::git::LINES_SHOWN`] (with an
+    /// "… and N more lines" after). Empty for the notes and for new files.
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

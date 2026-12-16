@@ -1,10 +1,12 @@
 //! The Health page: the health check (dot check), run in the background when the window
-//! opens and after each command, without fixing anything. A tile for each of its
-//! sections, with how many of its checks are fine and whether any need you; under them,
-//! the picked section's checks, those that need you first, each with the button that fixes
-//! it (the command it names). It opens on the first section that needs you. Optional
-//! things (signed commits) say so, with a button to set them up, and don't count.
-//! "Fix All N…" runs the fixes, asking before each, on a page of their own.
+//! opens and after each command, without fixing anything. First "Needs You": every problem
+//! from every section in one list, each with its section, why it matters and the button
+//! that fixes it (the command it names), so nothing that needs you is out of sight. Under
+//! it, "All Checks": a small tile for each section, with how many of its checks are fine
+//! and whether any need you; picking one shows all its checks under the tiles (picking it
+//! again hides them). Optional things (signed commits) say so, with a button to set them
+//! up, and don't count. "Fix All N…" runs the fixes, asking before each, on a page of
+//! their own; when one of them only opens an app for you to finish in (Backups), it says so.
 
 use crate::{Ui, words};
 use adw::prelude::*;
@@ -105,13 +107,24 @@ fn sections(events: &[Event]) -> Vec<Section> {
     out
 }
 
-/// The section to show: the one picked before if it's still there, else the first that
-/// needs you, else the first.
+/// The section whose checks show under the tiles: the one picked, if it's still there.
+/// None until a tile is picked: what needs you is already listed above them.
 fn pick(sections: &[Section], before: Option<&str>) -> Option<usize> {
-    before
-        .and_then(|t| sections.iter().position(|s| s.title == t))
-        .or_else(|| sections.iter().position(|s| s.count(Mark::Bad) > 0))
-        .or(if sections.is_empty() { None } else { Some(0) })
+    before.and_then(|t| sections.iter().position(|s| s.title == t))
+}
+
+/// Fix All's note when one of its fixes only opens an app for you to finish in.
+fn fix_note(sections: &[Section]) -> Option<&'static str> {
+    sections
+        .iter()
+        .flat_map(|s| &s.checks)
+        .any(|c| {
+            c.mark == Mark::Bad
+                && c.fix
+                    .as_deref()
+                    .is_some_and(|f| f.starts_with("open Backups"))
+        })
+        .then_some("Backups you turn on yourself")
 }
 
 /// A section's icon, from what it is about.
@@ -147,12 +160,13 @@ fn status(bad: usize) -> String {
     }
 }
 
-/// The page's heading for how many things need you.
-fn headline(bad: usize) -> String {
+/// The page's heading for how many things need you. None when nothing does: then the
+/// page has no heading, and starts with the tiles.
+fn headline(bad: usize) -> Option<String> {
     match bad {
-        0 => "Everything Is Set Up".into(),
-        1 => "1 Thing Needs You".into(),
-        n => format!("{n} Things Need You"),
+        0 => None,
+        1 => Some("1 Thing Needs You".into()),
+        n => Some(format!("{n} Things Need You")),
     }
 }
 
@@ -161,9 +175,16 @@ pub(crate) struct Health {
     pub(crate) page: adw::NavigationPage,
     stack: gtk::Stack,
     spinner: adw::Spinner,
+    /// The heading, how many checks are fine, and Fix All: only when something needs you.
+    top: gtk::Box,
     headline: gtk::Label,
     summary: gtk::Label,
     fix_all: gtk::Button,
+    /// Under Fix All: what it leaves for you to finish.
+    fix_note: gtk::Label,
+    /// Every problem, from every section, with its button.
+    needs_box: gtk::Box,
+    needs: gtk::ListBox,
     tiles: gtk::FlowBox,
     list_title: gtk::Label,
     list: gtk::ListBox,
@@ -201,20 +222,63 @@ impl Health {
         let fix_all = gtk::Button::builder()
             .css_classes(["suggested-action", "pill"])
             .tooltip_text("Fixes everything that needs you, asking before each")
+            .halign(gtk::Align::Center)
+            .build();
+        let fix_note = gtk::Label::builder()
+            .css_classes(["caption", "dim-label"])
+            .justify(gtk::Justification::Center)
+            .build();
+        let fix_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
             .valign(gtk::Align::Center)
             .visible(false)
             .build();
+        fix_box.append(&fix_all);
+        fix_box.append(&fix_note);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         top.append(&words_box);
-        top.append(&fix_all);
+        top.append(&fix_box);
+        let needs = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let needs_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        needs_box.append(
+            &gtk::Label::builder()
+                .label("Needs You")
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build(),
+        );
+        needs_box.append(&needs);
         let tiles = gtk::FlowBox::builder()
             .homogeneous(true)
             .min_children_per_line(2)
-            .max_children_per_line(3)
-            .column_spacing(12)
-            .row_spacing(12)
+            .max_children_per_line(4)
+            .column_spacing(10)
+            .row_spacing(10)
             .selection_mode(gtk::SelectionMode::None)
             .build();
+        let all_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let all_words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        all_words.append(
+            &gtk::Label::builder()
+                .label("All Checks")
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build(),
+        );
+        all_words.append(
+            &gtk::Label::builder()
+                .label("Pick a section to see every check in it.")
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        all_box.append(&all_words);
+        all_box.append(&tiles);
         let list_title = gtk::Label::builder()
             .xalign(0.0)
             .css_classes(["title-4"])
@@ -235,7 +299,8 @@ impl Health {
             .margin_end(12)
             .build();
         body.append(&top);
-        body.append(&tiles);
+        body.append(&needs_box);
+        body.append(&all_box);
         body.append(&picked_box);
         let viewport = gtk::Viewport::builder()
             .scroll_to_focus(true)
@@ -280,9 +345,13 @@ impl Health {
             page,
             stack,
             spinner,
+            top: top.clone(),
             headline,
             summary,
             fix_all,
+            fix_note,
+            needs_box,
+            needs,
             tiles,
             list_title,
             list,
@@ -373,28 +442,49 @@ impl Health {
         let (ok, bad) = found.iter().fold((0, 0), |(ok, bad), s| {
             (ok + s.count(Mark::Ok), bad + s.count(Mark::Bad))
         });
+        let note = fix_note(&found);
         *self.sections.borrow_mut() = found;
-        self.headline.set_label(&headline(bad));
-        self.summary.set_label(&format!(
-            "{ok} of {} checks are fine. Pick a section to see its checks.",
-            ok + bad
-        ));
+        self.top.set_visible(bad > 0);
+        self.headline.set_label(&headline(bad).unwrap_or_default());
+        self.summary
+            .set_label(&format!("{ok} of {} checks are fine.", ok + bad));
         self.fix_all.set_label(&format!("Fix All {bad}…"));
-        self.fix_all.set_visible(bad > 1);
+        self.fix_note.set_label(note.unwrap_or_default());
+        self.fix_note.set_visible(note.is_some());
+        if let Some(fix_box) = self.fix_all.parent() {
+            fix_box.set_visible(bad > 1);
+        }
         self.ui.set_badge("health", bad);
         self.draw();
         self.stack.set_visible_child_name("list");
     }
 
-    /// The tiles and the picked section's checks.
+    /// What needs you, the tiles and the picked section's checks.
     fn draw(self: &Rc<Self>) {
+        for list in [&self.needs, &self.list] {
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+        }
         while let Some(child) = self.tiles.first_child() {
             self.tiles.remove(&child);
         }
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
-        }
         let sections = self.sections.borrow();
+        let mut needs = 0;
+        for s in sections.iter() {
+            for c in s.checks.iter().filter(|c| c.mark == Mark::Bad) {
+                let (row, _) = self.row(
+                    c.mark,
+                    &c.text,
+                    c.why.as_deref(),
+                    c.fix.as_deref(),
+                    Some(&s.title),
+                );
+                self.needs.append(&row);
+                needs += 1;
+            }
+        }
+        self.needs_box.set_visible(needs > 0);
         let picked = pick(&sections, self.picked.borrow().as_deref());
         *self.picked.borrow_mut() = picked.map(|i| sections[i].title.clone());
         for (i, s) in sections.iter().enumerate() {
@@ -404,6 +494,7 @@ impl Health {
                 .build();
             self.tiles.append(&child);
         }
+        self.picked_box.set_visible(picked.is_some());
         let Some(s) = picked.map(|i| &sections[i]) else {
             self.list_title.set_label("");
             return;
@@ -417,7 +508,7 @@ impl Health {
         let mut checks: Vec<&Check> = s.checks.iter().collect();
         checks.sort_by_key(|c| order(c.mark));
         for c in checks {
-            let (row, _) = self.row(c.mark, &c.text, c.why.as_deref(), c.fix.as_deref());
+            let (row, _) = self.row(c.mark, &c.text, c.why.as_deref(), c.fix.as_deref(), None);
             self.list.append(&row);
         }
     }
@@ -459,7 +550,7 @@ impl Health {
     }
 
     /// A section's tile: its icon and name, how many of its checks are fine, and whether
-    /// any need you. Clicking it shows its checks under the tiles.
+    /// any need you. Clicking it shows its checks under the tiles; clicking it again hides them.
     fn tile(self: &Rc<Self>, s: &Section, on: bool) -> gtk::Button {
         let bad = s.count(Mark::Bad);
         let image = gtk::Image::builder()
@@ -469,10 +560,12 @@ impl Health {
         if bad > 0 {
             image.add_css_class("bad");
         }
+        // A short natural width, so four tiles fit on a line; a long name wraps.
         let name = gtk::Label::builder()
             .label(&s.title)
             .xalign(0.0)
             .wrap(true)
+            .max_width_chars(10)
             .hexpand(true)
             .css_classes(["heading"])
             .build();
@@ -487,20 +580,23 @@ impl Health {
                 format!("{} / {counted}", s.count(Mark::Ok))
             })
             .xalign(0.0)
-            .css_classes(["title-2", "numeric"])
+            .css_classes(["heading", "numeric"])
             .build();
         let chip = gtk::Label::builder()
             .label(status(bad))
             .halign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
             .css_classes(["status-chip", if bad > 0 { "warning" } else { "success" }])
             .build();
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        foot.append(&score);
+        foot.append(&chip);
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
+            .spacing(8)
             .build();
         content.append(&head);
-        content.append(&score);
-        content.append(&chip);
+        content.append(&foot);
         let button = gtk::Button::builder()
             .child(&content)
             .css_classes(["card", "health-tile"])
@@ -522,9 +618,12 @@ impl Health {
             #[weak(rename_to = h)]
             self,
             move |_| {
-                *h.picked.borrow_mut() = Some(title.clone());
+                let again = h.picked.borrow().as_deref() == Some(title.as_str());
+                *h.picked.borrow_mut() = (!again).then(|| title.clone());
                 h.draw();
-                h.show_list();
+                if !again {
+                    h.show_list();
+                }
             }
         ));
         button
@@ -532,13 +631,14 @@ impl Health {
 
     /// A row for one thing the check looked at, and its title. A row that needs attention
     /// gets the button for the command that fixes it (else it says how); an optional one
-    /// gets a quiet Set Up… button.
+    /// gets a quiet Set Up… button. `section`: the section it's in, said first (in Needs You).
     fn row(
         self: &Rc<Self>,
         mark: Mark,
         text: &str,
         why: Option<&str>,
         fix: Option<&str>,
+        section: Option<&str>,
     ) -> (adw::ActionRow, String) {
         let (title, list) = words::split(text);
         let button = fix.and_then(fix_button);
@@ -546,13 +646,14 @@ impl Health {
             (Mark::Bad, Some(f), None) => Some(format!("Fix: {}", words::commands(f))),
             _ => None,
         };
-        // Why it matters first, then what the check listed, then how to fix it by hand.
-        let subtitle: Vec<String> = why
-            .map(str::to_owned)
-            .into_iter()
-            .chain(list)
-            .chain(how)
-            .collect();
+        // Its section and why it matters first, then what the check listed, then how to fix
+        // it by hand.
+        let first = match (section, why) {
+            (Some(s), Some(w)) => Some(format!("{s} · {w}")),
+            (Some(s), None) => Some(s.to_owned()),
+            (None, w) => w.map(str::to_owned),
+        };
+        let subtitle: Vec<String> = first.into_iter().chain(list).chain(how).collect();
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&title))
             .title_lines(0)
@@ -594,7 +695,7 @@ impl Health {
 }
 
 /// The button for a fix the check names: (label, command). None for fixes done by hand.
-fn fix_button(fix: &str) -> Option<(&'static str, &'static str)> {
+pub(crate) fn fix_button(fix: &str) -> Option<(&'static str, &'static str)> {
     Some(match fix {
         "dot install" => ("Fix", "install"),
         "dot apps" => ("Fix", "apps-setup"),
@@ -602,6 +703,8 @@ fn fix_button(fix: &str) -> Option<(&'static str, &'static str)> {
         "dot push" => ("Save", "push"),
         "dot pull" => ("Get Changes", "pull"),
         "dot upgrade --sources-only" => ("Switch On", "sources"),
+        // Backups is off: opens it, to switch automatic backups on there.
+        _ if fix.starts_with("open Backups") => ("Open Backups", "backups"),
         // A newer dot app is pinned: installs it (it asks for your password).
         _ if fix.ends_with("scripts/install-app.sh") => ("Update…", "app-update"),
         _ => return None,
@@ -610,7 +713,7 @@ fn fix_button(fix: &str) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mark, fix_button, headline, pick, sections, status};
+    use super::{Mark, fix_button, fix_note, headline, pick, sections, status};
     use dot_core::ui::Event;
 
     fn check(mark: Mark, text: &str) -> Event {
@@ -643,12 +746,26 @@ mod tests {
             "notes don't count"
         );
         assert_eq!((s[1].count(Mark::Bad), s[1].counted()), (1, 2));
-        // It opens on the first section that needs you, and keeps the one you picked.
-        assert_eq!(pick(&s, None), Some(1));
+        // No section is open until you pick one (Needs You lists the problems), and the
+        // one you picked stays picked while it's there.
+        assert_eq!(pick(&s, None), None);
         assert_eq!(pick(&s, Some("Config Links")), Some(0));
-        assert_eq!(pick(&s, Some("Gone")), Some(1));
-        assert_eq!(pick(&s[..1], None), Some(0));
+        assert_eq!(pick(&s, Some("Gone")), None);
         assert_eq!(pick(&[], None), None);
+        assert_eq!(fix_note(&s), None);
+        let backups = vec![
+            Event::Section("Safety".into()),
+            Event::Check {
+                mark: Mark::Bad,
+                text: "automatic backups are off".into(),
+                why: None,
+                fix: Some("open Backups: turn on Back Up Automatically".into()),
+            },
+        ];
+        assert_eq!(
+            fix_note(&sections(&backups)),
+            Some("Backups you turn on yourself")
+        );
     }
 
     #[test]
@@ -656,9 +773,9 @@ mod tests {
         assert_eq!(status(0), "All fine");
         assert_eq!(status(1), "1 needs you");
         assert_eq!(status(3), "3 need you");
-        assert_eq!(headline(0), "Everything Is Set Up");
-        assert_eq!(headline(1), "1 Thing Needs You");
-        assert_eq!(headline(7), "7 Things Need You");
+        assert_eq!(headline(0), None);
+        assert_eq!(headline(1).as_deref(), Some("1 Thing Needs You"));
+        assert_eq!(headline(7).as_deref(), Some("7 Things Need You"));
     }
 
     #[test]
@@ -671,6 +788,10 @@ mod tests {
         assert_eq!(
             fix_button("bash ~/code/github/dotfiles/scripts/install-app.sh"),
             Some(("Update…", "app-update"))
+        );
+        assert_eq!(
+            fix_button("open Backups: connect where to back up (Google Drive), then dot push"),
+            Some(("Open Backups", "backups"))
         );
         assert_eq!(fix_button("restart; with Secure Boot, enrol the key"), None);
     }

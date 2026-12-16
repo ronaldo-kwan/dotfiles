@@ -426,6 +426,9 @@ pub struct App {
     pub name: String,
     /// The list's comment for it, if any.
     pub about: String,
+    /// What kind of app it is, from its launcher: "Web browser", "Media player". Empty
+    /// when it doesn't say, or isn't here.
+    pub kind: String,
     pub source: Source,
     pub state: State,
     pub installed: bool,
@@ -547,6 +550,8 @@ pub struct Facts {
     pub snaps: BTreeMap<String, (String, Option<String>)>,
     /// Their launchers' Categories, by the app's word ("pkg:vlc", "flatpak:…", "snap:…").
     pub categories: BTreeMap<String, Vec<String>>,
+    /// What kind of app each launcher says it is ([`desktop_kind`]), by the app's word.
+    pub kinds: BTreeMap<String, String>,
     /// The installed packages without a launcher that have a command (/usr/bin…).
     pub commands: BTreeSet<String>,
     /// Each app's category when it was last here: word → category.
@@ -603,6 +608,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 id: parts[0].to_owned(),
                 name: names.get(choice).copied().unwrap_or(choice).to_owned(),
                 about: String::new(),
+                kind: String::new(),
                 source: Source::Maker,
                 state: st,
                 installed,
@@ -662,6 +668,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 id: id.clone(),
                 name,
                 about: comment,
+                kind: String::new(),
                 source,
                 state: st,
                 installed,
@@ -705,6 +712,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 id: id.clone(),
                 name,
                 about: String::new(),
+                kind: String::new(),
                 source: Source::Flathub,
                 state: st,
                 installed,
@@ -726,6 +734,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 id: id.clone(),
                 name: name.clone(),
                 about: String::new(),
+                kind: String::new(),
                 source: Source::Snap,
                 state: State::OnlyHere,
                 installed: true,
@@ -740,6 +749,12 @@ pub fn list(f: &Facts) -> Vec<App> {
     let mut out: Vec<App> = rows.into_values().collect();
     for a in &mut out {
         a.category = category_of(a, f);
+        // A maker's app: its packages' launchers.
+        a.kind = std::iter::once(a.word.clone())
+            .chain(a.packages.iter().map(|p| format!("pkg:{p}")))
+            .find_map(|w| f.kinds.get(&w))
+            .cloned()
+            .unwrap_or_default();
     }
     out.sort_by_key(|a| (a.source, a.name.to_lowercase(), a.word.clone()));
     out
@@ -771,12 +786,17 @@ pub fn read(paths: &Paths) -> Facts {
         .collect();
     let ubuntus = crate::check::ubuntus_own(&unsure);
     let flatpaks = installed_flatpaks();
-    let (desktop, mut categories) = desktop_files();
+    let mut kinds = BTreeMap::new();
+    let (desktop, mut categories) = desktop_files(&mut kinds);
     let desktop_needs = desktop_needs();
-    let snaps = installed_snaps(&mut categories);
+    let snaps = installed_snaps(&mut categories, &mut kinds);
     for id in flatpaks.keys() {
-        if let Some(c) = flatpak_categories(&paths.home, id) {
-            categories.insert(format!("flatpak:{id}"), c);
+        if let Some(text) = flatpak_launcher(&paths.home, id) {
+            let word = format!("flatpak:{id}");
+            categories.insert(word.clone(), desktop_categories(&text));
+            if let Some(k) = desktop_kind(&text) {
+                kinds.insert(word, k);
+            }
         }
     }
     // A command-line tool or not: only the installed packages with no launcher matter.
@@ -810,6 +830,7 @@ pub fn read(paths: &Paths) -> Facts {
         desktop_needs,
         snaps,
         categories,
+        kinds,
         commands,
         remembered,
         sections,
@@ -906,15 +927,14 @@ pub fn has_command(files: &str) -> bool {
     })
 }
 
-/// A Flatpak app's launcher's Categories, from the system's or your exports.
-fn flatpak_categories(home: &Path, id: &str) -> Option<Vec<String>> {
+/// A Flatpak app's launcher, from the system's or your exports.
+fn flatpak_launcher(home: &Path, id: &str) -> Option<String> {
     [
         Path::new("/var/lib/flatpak/exports/share/applications").to_path_buf(),
         home.join(".local/share/flatpak/exports/share/applications"),
     ]
     .iter()
     .find_map(|d| std::fs::read_to_string(d.join(format!("{id}.desktop"))).ok())
-    .map(|t| desktop_categories(&t))
 }
 
 /// A .desktop file's Categories, from its [Desktop Entry].
@@ -945,6 +965,7 @@ const SNAP_DESKTOP: &str = "/var/lib/snapd/desktop/applications";
 /// and system snaps, Livepatch, and the ones with no app or command (themes, libraries).
 fn installed_snaps(
     categories: &mut BTreeMap<String, Vec<String>>,
+    kinds: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, (String, Option<String>)> {
     let Some(list) = crate::step::output("snap", &["list", "--unicode=never"]) else {
         return BTreeMap::new();
@@ -974,6 +995,9 @@ fn installed_snaps(
             let text = std::fs::read_to_string(Path::new(SNAP_DESKTOP).join(f)).ok()?;
             let entry = desktop_entry(&text)?;
             categories.insert(format!("snap:{name}"), desktop_categories(&text));
+            if let Some(k) = desktop_kind(&text) {
+                kinds.insert(format!("snap:{name}"), k);
+            }
             Some(entry)
         });
         let has_command = commands
@@ -1250,7 +1274,7 @@ type Launchers = (
     BTreeMap<String, Vec<String>>,
 );
 
-fn desktop_files() -> Launchers {
+fn desktop_files(kinds: &mut BTreeMap<String, String>) -> Launchers {
     let owners = crate::step::output("dpkg-query", &["-S", "/usr/share/applications/*.desktop"])
         .unwrap_or_default();
     let mut out: BTreeMap<String, (String, Option<String>, bool)> = BTreeMap::new();
@@ -1275,11 +1299,71 @@ fn desktop_files() -> Launchers {
             if better {
                 out.insert(p.to_owned(), (entry.0.clone(), entry.1.clone(), named));
                 categories.insert(format!("pkg:{p}"), desktop_categories(&text));
+                match desktop_kind(&text) {
+                    Some(k) => kinds.insert(format!("pkg:{p}"), k),
+                    None => kinds.remove(&format!("pkg:{p}")),
+                };
             }
         }
     }
     let names = out.into_iter().map(|(p, (n, i, _))| (p, (n, i))).collect();
     (names, categories)
+}
+
+/// What kind of app a .desktop file says it is: its [Desktop Entry]'s GenericName, in
+/// sentence case ("Media Player" → "Media player", "AI Assistant" → "AI assistant"). None
+/// without one, or when it's a sentence rather than a kind (over four words), or just the
+/// app's name again.
+pub fn desktop_kind(text: &str) -> Option<String> {
+    let mut in_entry = false;
+    let (mut name, mut generic) = (None, None);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=').filter(|_| in_entry) else {
+            continue;
+        };
+        match k.trim() {
+            "Name" if name.is_none() => name = Some(v.trim()),
+            "GenericName" if generic.is_none() => generic = Some(v.trim()),
+            _ => {}
+        }
+    }
+    let generic = generic.filter(|g| !g.is_empty())?;
+    if generic.split_whitespace().count() > 4
+        || name.is_some_and(|n| n.eq_ignore_ascii_case(generic))
+    {
+        return None;
+    }
+    Some(sentence_case(generic))
+}
+
+/// "Streaming/Recording Software" → "Streaming/recording software": only the first word
+/// keeps its capital; a word with capitals inside it ("BitTorrent") or all capitals ("AI")
+/// keeps them.
+fn sentence_case(text: &str) -> String {
+    let mut first = true;
+    text.split(' ')
+        .map(|word| {
+            word.split('/')
+                .map(|part| {
+                    let keep = std::mem::take(&mut first)
+                        || part.chars().skip(1).any(char::is_uppercase)
+                        || (part.len() > 1 && part.chars().all(|c| !c.is_lowercase()));
+                    if keep {
+                        part.to_owned()
+                    } else {
+                        part.to_lowercase()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A .desktop file's name and icon, from its [Desktop Entry]; None for one that isn't

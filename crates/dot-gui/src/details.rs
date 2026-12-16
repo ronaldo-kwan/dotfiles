@@ -354,6 +354,7 @@ mod tests {
             id: "vlc".into(),
             name: "VLC".into(),
             about: "VLC media player".into(),
+            kind: "Media player".into(),
             source,
             state,
             installed,

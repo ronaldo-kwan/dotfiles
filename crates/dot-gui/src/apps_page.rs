@@ -328,10 +328,13 @@ impl AppsPage {
                 || name.to_lowercase().contains(&query)
                 || id.to_lowercase().contains(&query)
         };
+        // An app is found by its kind too: "browser" finds the web browsers.
         let mut apps: Vec<&App> = shown
             .apps
             .iter()
-            .filter(|a| a.category.shelf() == shelf && found(&a.name, &a.id))
+            .filter(|a| {
+                a.category.shelf() == shelf && (found(&a.name, &a.id) || found(&a.kind, ""))
+            })
             .collect();
         apps.sort_by_key(|a| (a.installed, a.name.to_lowercase()));
         let mut extensions: Vec<&Extension> = shown
@@ -473,12 +476,15 @@ impl AppsPage {
     }
 
     fn app_card(self: &Rc<Self>, app: &App) -> gtk::Box {
-        // Under the name: why it's different (not saved, Ubuntu needs it), else what it is
-        // (the list's comment), else its package when that isn't its name.
+        // Under the name: why it's different (not saved, Ubuntu needs it). Else, for an app,
+        // what kind it is ("Web browser"), or nothing: never its package. An add-on: what it
+        // is (the list's comment), else its package when that isn't its name.
         let subtitle = if app.desktop_needs {
             "Ubuntu needs it"
         } else if app.state == State::OnlyHere {
             "Only on this computer"
+        } else if app.category.shelf() == Shelf::Apps {
+            app.kind.as_str()
         } else if !app.about.is_empty() && app.about != app.name {
             app.about.as_str()
         } else if app.name != app.id {

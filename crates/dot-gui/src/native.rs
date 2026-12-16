@@ -5,7 +5,7 @@
 //! happened, and the commands' own output under Details. The command runs on a thread of
 //! its own and sends its events here; a question waits there until a button answers it.
 
-use crate::{Ui, words};
+use crate::{Ui, fixing, saving, words};
 use adw::prelude::*;
 use dot_core::git;
 use dot_core::pull::{self, Pulled};
@@ -110,6 +110,10 @@ struct Page {
     log_view: gtk::TextView,
     /// Where the preview, the question and the buttons at the end go.
     slot: gtk::Box,
+    /// The health check's fixes: one step to a screen.
+    fix: Option<Rc<fixing::Steps>>,
+    /// Save to GitHub: one summary, the message and buttons in a bar under it.
+    saving: Option<Rc<saving::Saving>>,
 }
 
 impl Ui {
@@ -251,10 +255,35 @@ impl Page {
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
         body.append(&result);
         body.append(&next);
-        body.append(&sections);
-        body.append(&steps);
-        body.append(&slot);
-        body.append(&messages);
+        let fix = matches!(kind, Kind::Fix).then(|| fixing::Steps::new(ui));
+        let saving = matches!(kind, Kind::Push).then(|| saving::Saving::new(ui));
+        if let Some(saving) = &saving {
+            // The summary, the progress and how it ended are the save's own; asking
+            // GitHub and the snapshots are a line in it, not steps.
+            body.append(&saving.top);
+            body.append(&slot);
+            body.append(&messages);
+        } else if let Some(fix) = &fix {
+            // One step to a screen, then what's left and every step; the check's findings
+            // are on Health already, so they're folded away here.
+            steps.set_title("Every Step");
+            fix.end.append(&steps);
+            body.append(&fix.top);
+            body.append(&fix.end);
+            body.append(&slot);
+            body.append(&messages);
+            body.append(
+                &gtk::Expander::builder()
+                    .label("What the Check Found")
+                    .child(&sections)
+                    .build(),
+            );
+        } else {
+            body.append(&sections);
+            body.append(&steps);
+            body.append(&slot);
+            body.append(&messages);
+        }
         body.append(&details);
         let clamp = adw::Clamp::builder().maximum_size(720).child(&body).build();
         let scroll = gtk::ScrolledWindow::builder()
@@ -268,6 +297,10 @@ impl Page {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&scroll));
+        if let Some(saving) = &saving {
+            view.add_bottom_bar(&saving.bar);
+            view.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
+        }
         let page = adw::NavigationPage::builder()
             .title(&title)
             .child(&view)
@@ -292,6 +325,8 @@ impl Page {
             log: log_view.buffer(),
             log_view,
             slot,
+            fix,
+            saving,
         })
     }
 
@@ -304,7 +339,36 @@ impl Page {
     }
 
     fn event(&self, e: Event) {
+        if let Some(s) = &self.saving {
+            match &e {
+                Event::Begin { id, .. } if s.begin(id) => return,
+                Event::End { id, outcome } if s.end(id, outcome) => return,
+                Event::Preview(p) => {
+                    s.preview(p);
+                    return;
+                }
+                Event::Done(m) if s.done(m) => return,
+                // Cancelled: the end says so.
+                Event::Text(t) if t == "Nothing was saved." => return,
+                _ => {}
+            }
+        }
+        if let Some(fix) = &self.fix {
+            match &e {
+                Event::Plan(titles) => fix.plan(titles),
+                Event::Begin { id, label } => fix.begin(id, label),
+                Event::End { id, outcome } => fix.end(id, outcome),
+                Event::Text(t) if fix.text(t) => return,
+                Event::Preview(p) if fix.preview(p) => return,
+                _ => {}
+            }
+        }
         match e {
+            Event::Fixing(f) => {
+                if let Some(fix) = &self.fix {
+                    fix.fixing(f);
+                }
+            }
             // All the steps, before they run: dimmed until their turn.
             Event::Plan(steps) => {
                 self.steps.set_visible(true);
@@ -464,7 +528,10 @@ impl Page {
     fn ask(self: &Rc<Self>, q: Question, reply: mpsc::Sender<Answer>) {
         let reply = Rc::new(RefCell::new(Some(reply)));
         self.spinner.set_visible(false);
-        let before = self.slot.last_child();
+        let before = match &self.fix {
+            Some(fix) => fix.question_slot().last_child(),
+            None => self.slot.last_child(),
+        };
         let page = Rc::downgrade(self);
         let send = move |a: Answer| {
             if let Some(r) = reply.borrow_mut().take() {
@@ -477,85 +544,41 @@ impl Page {
                 let _ = r.send(a);
             }
         };
-        match q {
-            Question::Save { message } => {
-                let entry = adw::EntryRow::builder()
-                    .title("Commit message")
-                    .text(&message)
-                    .build();
-                let group = adw::PreferencesGroup::builder()
-                    .title("Save to GitHub?")
-                    .description(
-                        "Commits what's above and pushes it. The notes get “Update notes”.",
-                    )
-                    .build();
-                group.add(&entry);
-                let cancel = gtk::Button::builder()
-                    .label("Cancel")
-                    .css_classes(["pill"])
-                    .build();
-                let save = gtk::Button::builder()
-                    .label("Save to GitHub")
-                    .css_classes(["pill", "suggested-action"])
-                    .build();
-                let buttons = gtk::Box::builder()
-                    .spacing(12)
-                    .halign(gtk::Align::Center)
-                    .build();
-                buttons.append(&cancel);
-                buttons.append(&save);
-                self.slot.append(&group);
-                self.slot.append(&buttons);
-                let send = Rc::new(send);
-                let done = glib::clone!(
-                    #[weak]
-                    group,
-                    #[weak]
-                    buttons,
-                    move || {
-                        group.set_sensitive(false);
-                        buttons.set_visible(false);
-                    }
-                );
-                let done = Rc::new(done);
-                save.connect_clicked(glib::clone!(
-                    #[strong]
-                    send,
-                    #[strong]
-                    done,
-                    #[weak]
-                    entry,
-                    move |_| {
-                        done();
-                        send(Answer::Save(entry.text().to_string()));
-                    }
-                ));
-                entry.connect_entry_activated(glib::clone!(
-                    #[weak]
-                    save,
-                    move |_| save.emit_clicked()
-                ));
-                cancel.connect_clicked(move |_| {
-                    done();
-                    send(Answer::Cancel);
-                });
-                save.grab_focus();
+        // Fixing: the step's own question is Skip or its button, under what it's about;
+        // what the command asks after goes under its spinner.
+        let slot = match &self.fix {
+            Some(fix) => {
+                if let Question::YesNo { yes, default, .. } = &q
+                    && fix.asks_step()
+                {
+                    fix.ask_step(yes, *default, send);
+                    return;
+                }
+                fix.question_slot()
             }
+            None => self.slot.clone(),
+        };
+        if let (Some(s), Question::Save { message }) = (&self.saving, &q) {
+            s.ask(message, send);
+            return;
+        }
+        match q {
+            Question::Save { message } => ask_save(&slot, &message, send),
             Question::YesNo {
                 text,
                 yes,
                 no,
                 default,
-            } => self.ask_yes_no(&text, yes, no, default, send),
+            } => ask_yes_no(&slot, &text, yes, no, default, send),
             Question::Checklist { title, items, done } => {
-                self.ask_checklist(&title, &items, &done, send)
+                ask_checklist(&slot, &title, &items, &done, send)
             }
-            Question::Identity { name, email } => self.ask_identity(&name, &email, send),
+            Question::Identity { name, email } => ask_identity(&slot, &name, &email, send),
         }
         // The question can be far down the page (under the check's findings): show it.
         let first = match before {
             Some(w) => w.next_sibling(),
-            None => self.slot.first_child(),
+            None => slot.first_child(),
         };
         if let Some(question) = first {
             self.bring_into_view(question);
@@ -571,214 +594,285 @@ impl Page {
             viewport.scroll_to(&widget, None);
         });
     }
+}
 
-    /// A yes-or-no question in the page, under what it's about (a dialog would hide that),
-    /// with buttons that say what each does; the default one has the focus, so Enter
-    /// answers it. Once answered it goes: the step it was about says what you chose.
-    fn ask_yes_no(
-        &self,
-        text: &str,
-        yes: &str,
-        no: &str,
-        default: bool,
-        send: impl Fn(Answer) + 'static,
-    ) {
-        let group = adw::PreferencesGroup::builder()
-            .title(glib::markup_escape_text(&said(text)))
+/// A yes-or-no question in the page, under what it's about (a dialog would hide that),
+/// with buttons that say what each does; the default one has the focus, so Enter
+/// answers it. Once answered it goes: the step it was about says what you chose.
+pub(crate) fn ask_yes_no(
+    slot: &gtk::Box,
+    text: &str,
+    yes: &str,
+    no: &str,
+    default: bool,
+    send: impl Fn(Answer) + 'static,
+) {
+    let group = adw::PreferencesGroup::builder()
+        .title(glib::markup_escape_text(&said(text)))
+        .build();
+    let no_button = gtk::Button::builder()
+        .label(no)
+        .css_classes(["pill"])
+        .build();
+    let yes_button = gtk::Button::builder()
+        .label(yes)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let buttons = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    buttons.append(&no_button);
+    buttons.append(&yes_button);
+    let question = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    question.append(&group);
+    question.append(&buttons);
+    slot.append(&question);
+    // "Cancel" stops the command: nothing changed, and the page says so at the end.
+    let stops = no == "Cancel";
+    let send = Rc::new(move |yes: bool| {
+        send(match (yes, stops) {
+            (true, _) => Answer::Yes,
+            (false, true) => Answer::Cancel,
+            (false, false) => Answer::No,
+        })
+    });
+    for (button, answer) in [(&yes_button, true), (&no_button, false)] {
+        button.connect_clicked(glib::clone!(
+            #[strong]
+            send,
+            #[weak]
+            question,
+            #[weak]
+            slot,
+            move |_| {
+                slot.remove(&question);
+                send(answer);
+            }
+        ));
+    }
+    if default {
+        yes_button.grab_focus();
+    } else {
+        no_button.grab_focus();
+    }
+}
+
+/// Save to GitHub, with the message to change. Into `slot`.
+pub(crate) fn ask_save(slot: &gtk::Box, message: &str, send: impl Fn(Answer) + 'static) {
+    let entry = adw::EntryRow::builder()
+        .title("Commit message")
+        .text(message)
+        .build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Save to GitHub?")
+        .description("Commits what's above and pushes it. The notes get “Update notes”.")
+        .build();
+    group.add(&entry);
+    let cancel = gtk::Button::builder()
+        .label("Cancel")
+        .css_classes(["pill"])
+        .build();
+    let save = gtk::Button::builder()
+        .label("Save to GitHub")
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let buttons = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    buttons.append(&cancel);
+    buttons.append(&save);
+    slot.append(&group);
+    slot.append(&buttons);
+    let send = Rc::new(send);
+    let done = glib::clone!(
+        #[weak]
+        group,
+        #[weak]
+        buttons,
+        move || {
+            group.set_sensitive(false);
+            buttons.set_visible(false);
+        }
+    );
+    let done = Rc::new(done);
+    save.connect_clicked(glib::clone!(
+        #[strong]
+        send,
+        #[strong]
+        done,
+        #[weak]
+        entry,
+        move |_| {
+            done();
+            send(Answer::Save(entry.text().to_string()));
+        }
+    ));
+    entry.connect_entry_activated(glib::clone!(
+        #[weak]
+        save,
+        move |_| save.emit_clicked()
+    ));
+    cancel.connect_clicked(move |_| {
+        done();
+        send(Answer::Cancel);
+    });
+    save.grab_focus();
+}
+
+/// What to set up: a row with a tick box for each, all ticked; Start sends the ticked ones.
+/// Into `slot`.
+pub(crate) fn ask_checklist(
+    slot: &gtk::Box,
+    title: &str,
+    items: &[(String, String)],
+    done: &[String],
+    send: impl Fn(Answer) + 'static,
+) {
+    let description = if done.is_empty() {
+        "Untick what you don't want.".to_owned()
+    } else {
+        format!(
+            "Untick what you don't want. Already done: {}.",
+            done.join(", ")
+        )
+    };
+    let group = adw::PreferencesGroup::builder()
+        .title(glib::markup_escape_text(&words::title(title)))
+        .description(glib::markup_escape_text(&description))
+        .build();
+    let mut boxes = Vec::new();
+    for (id, label) in items {
+        let check = gtk::CheckButton::builder()
+            .active(true)
+            .valign(gtk::Align::Center)
             .build();
-        let no_button = gtk::Button::builder()
-            .label(no)
-            .css_classes(["pill"])
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(label))
+            .title_lines(2)
+            .activatable_widget(&check)
             .build();
-        let yes_button = gtk::Button::builder()
-            .label(yes)
-            .css_classes(["pill", "suggested-action"])
-            .build();
-        let buttons = gtk::Box::builder()
-            .spacing(12)
-            .halign(gtk::Align::Center)
-            .build();
-        buttons.append(&no_button);
-        buttons.append(&yes_button);
-        let question = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        question.append(&group);
-        question.append(&buttons);
-        self.slot.append(&question);
-        // "Cancel" stops the command: nothing changed, and the page says so at the end.
-        let stops = no == "Cancel";
-        let send = Rc::new(move |yes: bool| {
-            send(match (yes, stops) {
-                (true, _) => Answer::Yes,
-                (false, true) => Answer::Cancel,
-                (false, false) => Answer::No,
-            })
-        });
-        for (button, answer) in [(&yes_button, true), (&no_button, false)] {
-            button.connect_clicked(glib::clone!(
-                #[strong]
-                send,
-                #[weak]
-                question,
-                #[weak(rename_to = slot)]
-                self.slot,
-                move |_| {
-                    slot.remove(&question);
-                    send(answer);
-                }
+        row.add_prefix(&check);
+        group.add(&row);
+        boxes.push((id.clone(), check));
+    }
+    let cancel = gtk::Button::builder()
+        .label("Cancel")
+        .css_classes(["pill"])
+        .build();
+    let start = gtk::Button::builder()
+        .label("Start")
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let buttons = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    buttons.append(&cancel);
+    buttons.append(&start);
+    slot.append(&group);
+    slot.append(&buttons);
+    let send = Rc::new(send);
+    let done_ui = Rc::new(glib::clone!(
+        #[weak]
+        group,
+        #[weak]
+        buttons,
+        move || {
+            group.set_sensitive(false);
+            buttons.set_visible(false);
+        }
+    ));
+    start.connect_clicked(glib::clone!(
+        #[strong]
+        send,
+        #[strong]
+        done_ui,
+        move |_| {
+            done_ui();
+            let ticked = boxes
+                .iter()
+                .filter(|(_, c)| c.is_active())
+                .map(|(id, _)| id.clone())
+                .collect();
+            send(Answer::Picked(ticked));
+        }
+    ));
+    cancel.connect_clicked(move |_| {
+        done_ui();
+        send(Answer::Cancel);
+    });
+    start.grab_focus();
+}
+
+/// Your name and email for git commits: asked once on a computer. Into `slot`.
+pub(crate) fn ask_identity(
+    slot: &gtk::Box,
+    name: &str,
+    email: &str,
+    send: impl Fn(Answer) + 'static,
+) {
+    let group = adw::PreferencesGroup::builder()
+        .title("Your Name and Email for Git Commits")
+        .description("Asked once on this computer; kept in ~/.config/git/user.gitconfig.")
+        .build();
+    let name_row = adw::EntryRow::builder().title("Name").text(name).build();
+    let email_row = adw::EntryRow::builder().title("Email").text(email).build();
+    group.add(&name_row);
+    group.add(&email_row);
+    let skip = gtk::Button::builder()
+        .label("Skip")
+        .css_classes(["pill"])
+        .build();
+    let save = gtk::Button::builder()
+        .label("Use These")
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let buttons = gtk::Box::builder()
+        .spacing(12)
+        .halign(gtk::Align::Center)
+        .build();
+    buttons.append(&skip);
+    buttons.append(&save);
+    slot.append(&group);
+    slot.append(&buttons);
+    let send = Rc::new(send);
+    let done = Rc::new(glib::clone!(
+        #[weak]
+        group,
+        #[weak]
+        buttons,
+        move || {
+            group.set_sensitive(false);
+            buttons.set_visible(false);
+        }
+    ));
+    save.connect_clicked(glib::clone!(
+        #[strong]
+        send,
+        #[strong]
+        done,
+        #[weak]
+        name_row,
+        #[weak]
+        email_row,
+        move |_| {
+            done();
+            send(Answer::Identity(
+                name_row.text().to_string(),
+                email_row.text().to_string(),
             ));
         }
-        if default {
-            yes_button.grab_focus();
-        } else {
-            no_button.grab_focus();
-        }
-    }
+    ));
+    skip.connect_clicked(move |_| {
+        done();
+        send(Answer::No);
+    });
+    save.grab_focus();
+}
 
-    /// What to set up: a row with a tick box for each, all ticked; Start sends the ticked ones.
-    fn ask_checklist(
-        &self,
-        title: &str,
-        items: &[(String, String)],
-        done: &[String],
-        send: impl Fn(Answer) + 'static,
-    ) {
-        let description = if done.is_empty() {
-            "Untick what you don't want.".to_owned()
-        } else {
-            format!(
-                "Untick what you don't want. Already done: {}.",
-                done.join(", ")
-            )
-        };
-        let group = adw::PreferencesGroup::builder()
-            .title(glib::markup_escape_text(&words::title(title)))
-            .description(glib::markup_escape_text(&description))
-            .build();
-        let mut boxes = Vec::new();
-        for (id, label) in items {
-            let check = gtk::CheckButton::builder()
-                .active(true)
-                .valign(gtk::Align::Center)
-                .build();
-            let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(label))
-                .title_lines(2)
-                .activatable_widget(&check)
-                .build();
-            row.add_prefix(&check);
-            group.add(&row);
-            boxes.push((id.clone(), check));
-        }
-        let cancel = gtk::Button::builder()
-            .label("Cancel")
-            .css_classes(["pill"])
-            .build();
-        let start = gtk::Button::builder()
-            .label("Start")
-            .css_classes(["pill", "suggested-action"])
-            .build();
-        let buttons = gtk::Box::builder()
-            .spacing(12)
-            .halign(gtk::Align::Center)
-            .build();
-        buttons.append(&cancel);
-        buttons.append(&start);
-        self.slot.append(&group);
-        self.slot.append(&buttons);
-        let send = Rc::new(send);
-        let done_ui = Rc::new(glib::clone!(
-            #[weak]
-            group,
-            #[weak]
-            buttons,
-            move || {
-                group.set_sensitive(false);
-                buttons.set_visible(false);
-            }
-        ));
-        start.connect_clicked(glib::clone!(
-            #[strong]
-            send,
-            #[strong]
-            done_ui,
-            move |_| {
-                done_ui();
-                let ticked = boxes
-                    .iter()
-                    .filter(|(_, c)| c.is_active())
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                send(Answer::Picked(ticked));
-            }
-        ));
-        cancel.connect_clicked(move |_| {
-            done_ui();
-            send(Answer::Cancel);
-        });
-        start.grab_focus();
-    }
-
-    /// Your name and email for git commits: asked once on a computer.
-    fn ask_identity(&self, name: &str, email: &str, send: impl Fn(Answer) + 'static) {
-        let group = adw::PreferencesGroup::builder()
-            .title("Your Name and Email for Git Commits")
-            .description("Asked once on this computer; kept in ~/.config/git/user.gitconfig.")
-            .build();
-        let name_row = adw::EntryRow::builder().title("Name").text(name).build();
-        let email_row = adw::EntryRow::builder().title("Email").text(email).build();
-        group.add(&name_row);
-        group.add(&email_row);
-        let skip = gtk::Button::builder()
-            .label("Skip")
-            .css_classes(["pill"])
-            .build();
-        let save = gtk::Button::builder()
-            .label("Use These")
-            .css_classes(["pill", "suggested-action"])
-            .build();
-        let buttons = gtk::Box::builder()
-            .spacing(12)
-            .halign(gtk::Align::Center)
-            .build();
-        buttons.append(&skip);
-        buttons.append(&save);
-        self.slot.append(&group);
-        self.slot.append(&buttons);
-        let send = Rc::new(send);
-        let done = Rc::new(glib::clone!(
-            #[weak]
-            group,
-            #[weak]
-            buttons,
-            move || {
-                group.set_sensitive(false);
-                buttons.set_visible(false);
-            }
-        ));
-        save.connect_clicked(glib::clone!(
-            #[strong]
-            send,
-            #[strong]
-            done,
-            #[weak]
-            name_row,
-            #[weak]
-            email_row,
-            move |_| {
-                done();
-                send(Answer::Identity(
-                    name_row.text().to_string(),
-                    email_row.text().to_string(),
-                ));
-            }
-        ));
-        skip.connect_clicked(move |_| {
-            done();
-            send(Answer::No);
-        });
-        save.grab_focus();
-    }
-
+impl Page {
     fn finished(self: &Rc<Self>, f: Finished) {
         self.ui.running.set(false);
         self.page.set_can_pop(true);
@@ -802,10 +896,17 @@ impl Page {
     /// How it ended, at the top of the page: an icon, a title, what it means, and for the
     /// check, a button to check again after fixes.
     fn show_result(self: &Rc<Self>, ok: bool) {
+        if let Some(saving) = &self.saving
+            && saving.finish(ok, self.cancelled.get())
+        {
+            return;
+        }
         let s = |n: usize| if n == 1 { "" } else { "s" };
         let problems = self.problems.get();
         let (ended, done) = self.ended.get();
         let check = matches!(self.kind, Kind::Fix);
+        // Fixing: how many of the problems it fixed, and what's left for you, below.
+        let fixed = self.fix.as_ref().and_then(|f| f.finish(problems));
         let (icon, class, title, about): (_, _, String, Option<String>) = if self.cancelled.get() {
             (
                 "action-unavailable-symbolic",
@@ -819,6 +920,18 @@ impl Page {
                 "success",
                 "All Good".into(),
                 Some("Nothing on this computer needs attention.".into()),
+            )
+        } else if let Some((title, about)) = fixed {
+            let all = title == "All Fixed";
+            (
+                if all {
+                    "object-select-symbolic"
+                } else {
+                    "dialog-warning-symbolic"
+                },
+                if all { "success" } else { "warning" },
+                title,
+                Some(about),
             )
         } else if check && ended > 0 {
             (
@@ -956,7 +1069,7 @@ impl Page {
 
 /// What a save would commit in one repo: its files, and for the dotfiles the lines that
 /// changed (under an expander: they can be long).
-fn preview_group(p: &Preview) -> adw::PreferencesGroup {
+pub(crate) fn preview_group(p: &Preview) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title(glib::markup_escape_text(&p.name))
         .description(glib::markup_escape_text(&format!("“{}”", p.message)))
@@ -985,11 +1098,11 @@ fn preview_group(p: &Preview) -> adw::PreferencesGroup {
 
 /// A line from dot as the window says it: a capital to start, and the commands by their
 /// names here.
-fn said(text: &str) -> String {
+pub(crate) fn said(text: &str) -> String {
     words::sentence(&words::commands(text))
 }
 
-fn mono(text: &str) -> gtk::Label {
+pub(crate) fn mono(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)

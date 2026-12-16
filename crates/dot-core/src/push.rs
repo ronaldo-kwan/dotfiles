@@ -5,7 +5,7 @@
 use crate::git;
 use crate::paths::Paths;
 use crate::repo;
-use crate::ui::{self, Answer, Event, Outcome, Preview, Question, Ui};
+use crate::ui::{self, Answer, Change, Event, Outcome, Preview, Question, Ui};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -163,6 +163,13 @@ fn preview(paths: &Paths, dir: &Path, message: &str) -> Preview {
                 format!("git -C {} diff", paths.tilde(dir)),
             )
         }),
+        changes: git::changes(dir, !is_notes)
+            .into_iter()
+            .map(|c| Change {
+                name: git::change_name(&c.path, is_notes),
+                ..c
+            })
+            .collect(),
     }
 }
 
@@ -201,6 +208,7 @@ fn save(paths: &Paths, dir: &Path, message: &str, ui: &dyn Ui) -> bool {
         id,
         outcome: Outcome::Done,
     });
+    // The window finds the commit in this line ("… saved to GitHub: <hash> <subject>").
     ui.event(Event::Done(format!(
         "{name} saved to GitHub: {}",
         last.trim()

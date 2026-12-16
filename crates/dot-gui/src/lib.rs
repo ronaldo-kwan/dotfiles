@@ -30,9 +30,11 @@ type AfterButton = (&'static str, fn(&Rc<Ui>));
 
 mod apps_page;
 mod details;
+mod fixing;
 mod health;
 mod native;
 mod overview;
+mod saving;
 mod style;
 mod words;
 
@@ -94,9 +96,20 @@ const CSS: &str = "
 .status-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
 .status-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .status-chip.neutral { background-color: alpha(currentColor, 0.08); }
-.health-tile { padding: 16px; border-radius: 14px; }
+.health-tile { padding: 12px; border-radius: 14px; }
+.offline-bar { min-height: 46px; padding: 4px 12px; background-color: color-mix(in srgb, var(--warning-color) 18%, transparent); }
+.fix-segment { min-height: 6px; border-radius: 3px; background-color: alpha(currentColor, 0.12); }
+.fix-segment.now { background-color: var(--accent-bg-color); }
+.fix-segment.done { background-color: var(--success-color); }
+.fix-segment.skip { background-color: alpha(currentColor, 0.35); }
+.fix-segment.fail { background-color: var(--error-color); }
+.save-add { color: var(--success-color); background-color: alpha(var(--success-color), 0.1); border-radius: 4px; padding: 1px 6px; }
+.save-del { color: var(--error-color); background-color: alpha(var(--error-color), 0.1); border-radius: 4px; padding: 1px 6px; }
+.save-new { color: var(--accent-color); background-color: alpha(var(--accent-color), 0.15); border-radius: 999px; padding: 1px 8px; }
+.save-offline { padding: 10px 14px; background-color: alpha(var(--warning-color), 0.16); }
+.monospace-subtitle .subtitle { font-family: monospace; }
 .health-tile.on { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
-.health-icon { min-width: 36px; min-height: 36px; border-radius: 9px; background-color: alpha(currentColor, 0.08); }
+.health-icon { min-width: 30px; min-height: 30px; border-radius: 9px; background-color: alpha(currentColor, 0.08); }
 .health-icon.bad { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .app-card { padding: 4px 8px 4px 4px; min-height: 44px; }
 .app-card-name { font-weight: 600; }
@@ -690,8 +703,27 @@ impl Ui {
             "sources" => self.start_native(native::Kind::Sources),
             "fix" => self.start_native(native::Kind::Fix),
             "app-update" => self.update_app(),
+            "backups" => self.open_backups(),
             _ => self.start_terminal(name, Vec::new()),
         }
+    }
+
+    /// Opens Backups (Déjà Dup) to switch automatic backups on, and says what to do there.
+    fn open_backups(&self) {
+        let opened = Command::new("setsid")
+            .arg("deja-dup")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|mut child| std::thread::spawn(move || child.wait()));
+        let text = match opened {
+            Ok(_) => {
+                "Backups is opening: turn on Back Up Automatically, then Check Again".to_owned()
+            }
+            Err(e) => format!("Couldn't open Backups: {e}"),
+        };
+        self.toasts.add_toast(adw::Toast::new(&text));
     }
 
     /// Opens the dotfiles in VS Code (dot edit), and says so.

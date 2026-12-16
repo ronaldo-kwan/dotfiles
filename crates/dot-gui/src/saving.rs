@@ -1,0 +1,596 @@
+//! Save to GitHub as one summary: the question first ("Save 4 Changes to GitHub?"), then
+//! what would be saved, your dotfiles and your notes, a row for each change by its name
+//! with its counts (a row opens to show its lines), and the message and the buttons in a bar
+//! at the bottom. Asking GitHub and refreshing the snapshots are one grey line above it (a
+//! yellow one when GitHub can't be reached). Then a spinner for each repo while it's saved,
+//! and how it ended: everything on GitHub with its commits, saved here but not sent, or
+//! nothing saved, each with its button.
+
+use crate::Ui;
+use crate::native::Kind;
+use adw::prelude::*;
+use dot_core::ui::{Answer, Change, Outcome, Preview};
+use gtk::glib;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// What the window shows for a repo dot saves: "notes" is your notes, the rest your dotfiles.
+fn repo_title(name: &str) -> &'static str {
+    if name == "notes" {
+        "Your Notes"
+    } else {
+        "Your Dotfiles"
+    }
+}
+
+pub(crate) struct Saving {
+    ui: Rc<Ui>,
+    /// Everything this view shows in the page: the line, the summary, the progress and the
+    /// end.
+    pub(crate) top: gtk::Box,
+    /// The message and the buttons, under the page: while it asks.
+    pub(crate) bar: gtk::Box,
+    line: gtk::Box,
+    line_icon: gtk::Image,
+    line_text: gtk::Label,
+    review: gtk::Box,
+    progress: gtk::Box,
+    /// "Saving to GitHub…" and its spinner, over the repos' rows.
+    working: gtk::Box,
+    steps: gtk::ListBox,
+    rows: RefCell<HashMap<String, (adw::ActionRow, adw::Spinner)>>,
+    end: gtk::Box,
+    /// GitHub answered when asked what's new (until it's asked: yes).
+    reached: Cell<bool>,
+    refreshed: Cell<bool>,
+    /// The repos that would be saved: their names ("notes", "~/code/github/dotfiles"), and
+    /// whether they have changes to commit (else only commits to send).
+    previews: RefCell<Vec<(String, bool)>>,
+    /// The commits saved: (repo's name, "<hash> <subject>").
+    saved: RefCell<Vec<(String, String)>>,
+    /// A push failed (GitHub couldn't be reached): the commits wait here.
+    unsent: Cell<bool>,
+}
+
+impl Saving {
+    pub(crate) fn new(ui: &Rc<Ui>) -> Rc<Saving> {
+        let line_icon = gtk::Image::from_icon_name("object-select-symbolic");
+        let line_text = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        let line = gtk::Box::builder().spacing(8).visible(false).build();
+        line.append(&line_icon);
+        line.append(&line_text);
+        let review = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(24)
+            .visible(false)
+            .build();
+        let steps = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let progress = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(18)
+            .visible(false)
+            .build();
+        let working = gtk::Box::builder().spacing(14).build();
+        working.append(
+            &adw::Spinner::builder()
+                .width_request(32)
+                .height_request(32)
+                .build(),
+        );
+        working.append(
+            &gtk::Label::builder()
+                .label("Saving to GitHub…")
+                .xalign(0.0)
+                .css_classes(["title-2"])
+                .build(),
+        );
+        progress.append(&working);
+        progress.append(&steps);
+        let end = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .margin_top(24)
+            .visible(false)
+            .build();
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(18)
+            .build();
+        top.append(&line);
+        top.append(&review);
+        top.append(&progress);
+        top.append(&end);
+        let bar = gtk::Box::builder()
+            .spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(24)
+            .margin_end(24)
+            .visible(false)
+            .build();
+        Rc::new(Saving {
+            ui: ui.clone(),
+            top,
+            bar,
+            line,
+            line_icon,
+            line_text,
+            review,
+            progress,
+            working,
+            steps,
+            rows: RefCell::default(),
+            end,
+            reached: Cell::new(true),
+            refreshed: Cell::new(false),
+            previews: RefCell::default(),
+            saved: RefCell::default(),
+            unsent: Cell::new(false),
+        })
+    }
+
+    /// A step starts. Asking GitHub and the snapshots show as the line when they end; saving
+    /// a repo is a row with a spinner. True: shown here.
+    pub(crate) fn begin(&self, id: &str) -> bool {
+        let Some(name) = id.strip_prefix("save ") else {
+            return matches!(id, "fetch" | "snapshot");
+        };
+        let row = adw::ActionRow::builder()
+            .title(repo_title(name))
+            .subtitle("Committing and sending to GitHub…")
+            .build();
+        let spinner = adw::Spinner::new();
+        row.add_prefix(&spinner);
+        self.steps.append(&row);
+        self.rows
+            .borrow_mut()
+            .insert(name.to_owned(), (row, spinner));
+        self.review.set_visible(false);
+        self.line.set_visible(false);
+        self.progress.set_visible(true);
+        true
+    }
+
+    /// A step ended. True: shown here.
+    pub(crate) fn end(&self, id: &str, outcome: &Outcome) -> bool {
+        match id {
+            "fetch" => {
+                self.reached.set(*outcome == Outcome::Done);
+                self.show_line();
+                true
+            }
+            "snapshot" => {
+                self.refreshed.set(*outcome == Outcome::Done);
+                self.show_line();
+                true
+            }
+            _ => {
+                let Some(name) = id.strip_prefix("save ") else {
+                    return false;
+                };
+                if let Some((row, spinner)) = self.rows.borrow().get(name) {
+                    row.remove(spinner);
+                    let (icon, class) = match outcome {
+                        Outcome::Done => ("object-select-symbolic", "success"),
+                        _ => ("dialog-warning-symbolic", "warning"),
+                    };
+                    let image = gtk::Image::from_icon_name(icon);
+                    image.add_css_class(class);
+                    row.add_prefix(&image);
+                    match outcome {
+                        Outcome::Failed(why) if why.contains("push") => {
+                            self.unsent.set(true);
+                            row.set_subtitle("Committed on this computer; not sent to GitHub");
+                        }
+                        Outcome::Failed(why) => row.set_subtitle(&glib::markup_escape_text(why)),
+                        _ => {}
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// The grey line: asked GitHub, snapshots refreshed. Yellow when GitHub can't be reached.
+    fn show_line(&self) {
+        let refreshed = if self.refreshed.get() {
+            " · snapshots refreshed"
+        } else {
+            ""
+        };
+        if self.reached.get() {
+            self.line_icon.set_icon_name(Some("object-select-symbolic"));
+            self.line_text
+                .set_label(&format!("Asked GitHub just now{refreshed}"));
+            self.line.set_css_classes(&["dim-label", "caption"]);
+        } else {
+            self.line_icon
+                .set_icon_name(Some("network-offline-symbolic"));
+            self.line_text.set_label(
+                "GitHub can't be reached: Save commits here, and Try Again sends it once you're online.",
+            );
+            self.line.set_css_classes(&["card", "save-offline"]);
+        }
+        self.line.set_visible(true);
+    }
+
+    /// What would be saved: the question, then a group for each repo, a row for each change.
+    pub(crate) fn preview(&self, previews: &[Preview]) {
+        let count = |p: &Preview| p.changes.len().max(1);
+        let total: usize = previews.iter().map(count).sum();
+        let what: Vec<String> = previews.iter().map(what_it_saves).collect();
+        let what = what.join(" and ");
+        let mut first = what.chars();
+        let what: String = first
+            .next()
+            .map(|c| c.to_uppercase().chain(first).collect())
+            .unwrap_or_default();
+        let heading = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        heading.append(
+            &gtk::Label::builder()
+                .label(
+                    match previews.iter().map(|p| p.changes.len()).sum::<usize>() {
+                        // Nothing new to commit: only commits saved here before, to send.
+                        0 => "Send Your Commits to GitHub?".to_owned(),
+                        _ => format!(
+                            "Save {total} Change{} to GitHub?",
+                            if total == 1 { "" } else { "s" }
+                        ),
+                    },
+                )
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["title-1"])
+                .build(),
+        );
+        heading.append(
+            &gtk::Label::builder()
+                .label(format!(
+                    "{what}. Nothing goes to GitHub until you press Save."
+                ))
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        self.review.append(&heading);
+        for p in previews {
+            self.previews
+                .borrow_mut()
+                .push((p.name.clone(), !p.changes.is_empty()));
+            let n = p.changes.len();
+            let group = adw::PreferencesGroup::builder()
+                .title(repo_title(&p.name))
+                .description(match (n, p.name == "notes") {
+                    (0, _) => "Commits to send".to_owned(),
+                    (1, true) => "1 note".to_owned(),
+                    (_, true) => format!("{n} notes"),
+                    (1, false) => "1 file".to_owned(),
+                    (_, false) => format!("{n} files"),
+                })
+                .build();
+            for c in &p.changes {
+                group.add(&change_row(c, p.name == "notes"));
+            }
+            if p.changes.is_empty() {
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title("Commits not on GitHub yet")
+                        .subtitle("Saved on this computer before; they're sent now")
+                        .build(),
+                );
+            }
+            self.review.append(&group);
+        }
+        self.review.set_visible(true);
+    }
+
+    /// The question, in the bar under the page: the dotfiles' message (the notes always get
+    /// "Update notes"), Cancel and Save to GitHub.
+    pub(crate) fn ask(&self, message: &str, send: impl Fn(Answer) + 'static) {
+        // The message is the dotfiles' commit's: none to make, no message.
+        let dotfiles = self
+            .previews
+            .borrow()
+            .iter()
+            .any(|(n, changed)| n != "notes" && *changed);
+        let notes = self
+            .previews
+            .borrow()
+            .iter()
+            .any(|(n, changed)| n == "notes" && *changed);
+        let entry = gtk::Entry::builder()
+            .text(message)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .primary_icon_name("document-edit-symbolic")
+            .placeholder_text("Commit message")
+            .tooltip_text("The commit message for your dotfiles")
+            .visible(dotfiles)
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label("Commit message")]);
+        let notes_only = gtk::Label::builder()
+            .label(if notes {
+                "Notes are saved as “Update notes”."
+            } else {
+                "Sends the commits saved on this computer."
+            })
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["dim-label"])
+            .visible(!dotfiles)
+            .build();
+        let cancel = gtk::Button::builder()
+            .label("Cancel")
+            .valign(gtk::Align::Center)
+            .css_classes(["pill"])
+            .build();
+        let save = gtk::Button::builder()
+            .label("Save to GitHub")
+            .valign(gtk::Align::Center)
+            .css_classes(["pill", "suggested-action"])
+            .build();
+        self.bar.append(&entry);
+        self.bar.append(&notes_only);
+        self.bar.append(&cancel);
+        self.bar.append(&save);
+        self.bar.set_visible(true);
+        let send = Rc::new(send);
+        let bar = self.bar.clone();
+        save.connect_clicked(glib::clone!(
+            #[strong]
+            send,
+            #[strong]
+            bar,
+            #[weak]
+            entry,
+            move |_| {
+                bar.set_visible(false);
+                send(Answer::Save(entry.text().to_string()));
+            }
+        ));
+        entry.connect_activate(glib::clone!(
+            #[weak]
+            save,
+            move |_| save.emit_clicked()
+        ));
+        cancel.connect_clicked(move |_| {
+            bar.set_visible(false);
+            send(Answer::Cancel);
+        });
+        save.grab_focus();
+    }
+
+    /// dot's line for a saved repo ("notes saved to GitHub: 7d02f1b Update notes"), or that
+    /// there's nothing to save. True: shown here.
+    pub(crate) fn done(&self, text: &str) -> bool {
+        if let Some((name, commit)) = text.split_once(" saved to GitHub: ") {
+            if let Some((row, _)) = self.rows.borrow().get(name) {
+                row.set_subtitle(&glib::markup_escape_text(commit));
+                row.add_css_class("monospace-subtitle");
+            }
+            self.saved
+                .borrow_mut()
+                .push((name.to_owned(), commit.to_owned()));
+            return true;
+        }
+        text.starts_with("Nothing to save")
+    }
+
+    /// How it ended, in the middle of the page with its button. False: it didn't get as far
+    /// as saving (GitHub had commits first, say): the page's own ending says why.
+    pub(crate) fn finish(&self, ok: bool, cancelled: bool) -> bool {
+        self.bar.set_visible(false);
+        // Not saving any more, however it ended: the repos' rows say how each did.
+        self.working.set_visible(false);
+        let nothing = self.previews.borrow().is_empty();
+        let (icon, class, title, about, button): (_, _, _, _, Option<(&str, bool)>) = if cancelled {
+            (
+                "dot-cloud-up-symbolic",
+                "dim-label",
+                "Nothing Was Saved",
+                "Your changes are still here, not on GitHub.",
+                Some(("Review Again", false)),
+            )
+        } else if ok && nothing {
+            (
+                "object-select-symbolic",
+                "success",
+                "Nothing to Save",
+                "Everything is on GitHub already.",
+                None,
+            )
+        } else if ok {
+            (
+                "object-select-symbolic",
+                "success",
+                "Everything Is on GitHub",
+                "Back on the Overview, it says so too.",
+                None,
+            )
+        } else if self.unsent.get() {
+            (
+                "network-offline-symbolic",
+                "warning",
+                "Saved Here, Not on GitHub Yet",
+                "GitHub couldn't be reached, so the commits wait on this computer. Nothing is \
+                 lost: Try Again sends them once you're online.",
+                Some(("Try Again", true)),
+            )
+        } else {
+            return false;
+        };
+        self.review.set_visible(false);
+        self.line.set_visible(false);
+        self.progress.set_visible(false);
+        let image = gtk::Image::builder()
+            .icon_name(icon)
+            .pixel_size(64)
+            .css_classes([class])
+            .margin_bottom(6)
+            .build();
+        self.end.append(&image);
+        self.end.append(
+            &gtk::Label::builder()
+                .label(title)
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .css_classes(["title-1"])
+                .build(),
+        );
+        self.end.append(
+            &gtk::Label::builder()
+                .label(about)
+                .wrap(true)
+                .max_width_chars(60)
+                .justify(gtk::Justification::Center)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        // The repos and how each ended: its commit, or why it wasn't sent.
+        if !cancelled && self.steps.first_child().is_some() {
+            self.progress.remove(&self.steps);
+            self.steps.set_margin_top(12);
+            self.steps.set_width_request(480);
+            self.end.append(&self.steps);
+        }
+        let (label, suggested) = button.unwrap_or(("Done", false));
+        let b = gtk::Button::builder()
+            .label(label)
+            .halign(gtk::Align::Center)
+            .margin_top(12)
+            .css_classes(if suggested {
+                vec!["pill", "suggested-action"]
+            } else {
+                vec!["pill"]
+            })
+            .build();
+        let again = button.is_some();
+        b.connect_clicked(glib::clone!(
+            #[weak(rename_to = ui)]
+            self.ui,
+            move |_| {
+                // Back to the Overview; Review Again and Try Again save once more from there.
+                ui.nav.pop();
+                if again {
+                    ui.start_native(Kind::Push);
+                }
+            }
+        ));
+        self.end.append(&b);
+        self.end.set_visible(true);
+        b.grab_focus();
+        true
+    }
+}
+
+/// What a repo would save, for the line under the question: "2 notes", "3 files in your
+/// dotfiles", "commits in your dotfiles not on GitHub yet".
+fn what_it_saves(p: &Preview) -> String {
+    let n = p.changes.len();
+    let s = if n == 1 { "" } else { "s" };
+    match (n, p.name == "notes") {
+        (0, true) => "commits in your notes not on GitHub yet".to_owned(),
+        (0, false) => "commits in your dotfiles not on GitHub yet".to_owned(),
+        (_, true) => format!("{n} note{s}"),
+        (_, false) => format!("{n} file{s} in your dotfiles"),
+    }
+}
+
+/// A change: its name, its path, and its counts; a row that opens to show its lines when it
+/// has them.
+fn change_row(c: &Change, note: bool) -> gtk::Widget {
+    let counts = gtk::Box::builder()
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    if c.new {
+        counts.append(
+            &gtk::Label::builder()
+                .label("New")
+                .css_classes(["save-new", "caption-heading"])
+                .build(),
+        );
+    }
+    if c.gone {
+        counts.append(
+            &gtk::Label::builder()
+                .label("Removed")
+                .css_classes(["dim-label", "caption-heading"])
+                .build(),
+        );
+    }
+    for (n, sign, class) in [(c.added, "+", "success"), (c.removed, "−", "error")] {
+        if n > 0 {
+            counts.append(
+                &gtk::Label::builder()
+                    .label(format!("{sign}{n}"))
+                    .css_classes([class, "monospace", "caption-heading"])
+                    .build(),
+            );
+        }
+    }
+    let icon = gtk::Image::from_icon_name(if note {
+        "document-edit-symbolic"
+    } else if c.path.starts_with("setup/") {
+        "preferences-system-symbolic"
+    } else {
+        "text-x-generic-symbolic"
+    });
+    let subtitle = glib::markup_escape_text(&c.path);
+    let title = glib::markup_escape_text(&c.name);
+    if c.lines.is_empty() {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .build();
+        row.add_prefix(&icon);
+        row.add_suffix(&counts);
+        return row.upcast();
+    }
+    let row = adw::ExpanderRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .build();
+    row.add_prefix(&icon);
+    row.add_suffix(&counts);
+    let lines = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    for l in &c.lines {
+        let class = match l.chars().next() {
+            Some('+') => "save-add",
+            Some('-') => "save-del",
+            _ => "dim-label",
+        };
+        lines.append(
+            &gtk::Label::builder()
+                .label(l)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .css_classes(["monospace", "caption", class])
+                .build(),
+        );
+    }
+    row.add_row(&lines);
+    row.upcast()
+}

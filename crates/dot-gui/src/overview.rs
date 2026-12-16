@@ -2,7 +2,9 @@
 //! against GitHub, the one button that fits (Get Changes while GitHub has something new,
 //! then Review and Save… while anything is unsaved, none when everything is saved), and
 //! round buttons for Apps, Add-ons, Health, VS Code and GitHub. When GitHub can't be reached, a
-//! banner says so: what's shown is what this computer last heard.
+//! yellow bar says so (what's shown is what this computer last heard), with a plain Try Again.
+//! A newer dot app pinned is a quiet row under the round buttons: the big button stays the
+//! only blue one.
 
 use crate::{Ui, words};
 use adw::prelude::*;
@@ -13,9 +15,11 @@ use std::rc::Rc;
 
 pub(crate) struct Overview {
     pub(crate) page: adw::NavigationPage,
-    banner: adw::Banner,
-    /// A newer dot app is pinned: offers to install it.
-    update: adw::Banner,
+    /// GitHub couldn't be reached: a yellow bar under the header.
+    offline: gtk::Box,
+    /// A newer dot app is pinned: a row under the round buttons that offers to install it.
+    update: gtk::ListBox,
+    update_row: adw::ActionRow,
     spinner: adw::Spinner,
     icon_box: gtk::Box,
     icon: gtk::Image,
@@ -75,26 +79,65 @@ impl Overview {
         body.append(&about);
         body.append(&button);
         body.append(&round);
+        let update_row = adw::ActionRow::builder()
+            .title_lines(0)
+            .subtitle("Installing it asks for your password.")
+            .build();
+        update_row.add_prefix(&gtk::Image::from_icon_name(
+            "software-update-available-symbolic",
+        ));
+        let update_button = gtk::Button::builder()
+            .label("Update…")
+            .valign(gtk::Align::Center)
+            .build();
+        update_button.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.start("app-update")
+        ));
+        update_row.add_suffix(&update_button);
+        let update = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .margin_top(32)
+            .visible(false)
+            .build();
+        update.append(&update_row);
+        body.append(&update);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&adw::Clamp::builder().maximum_size(560).child(&body).build())
             .vexpand(true)
             .build();
-        let banner = adw::Banner::builder()
-            .title("Couldn't reach GitHub: this is what this computer last heard")
-            .button_label("Try Again")
-            .action_name("win.refresh")
-            .revealed(false)
+        // A problem, so yellow, and its button plain: not news, and not the next step.
+        let offline = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Fill)
+            .css_classes(["offline-bar"])
+            .visible(false)
             .build();
-        let update = adw::Banner::builder()
-            .button_label("Update…")
-            .revealed(false)
+        let offline_text = gtk::Box::builder()
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .hexpand(true)
             .build();
-        update.connect_button_clicked(glib::clone!(
-            #[weak]
-            ui,
-            move |_| ui.start("app-update")
-        ));
+        let offline_icon = gtk::Image::from_icon_name("network-offline-symbolic");
+        offline_icon.add_css_class("warning");
+        offline_text.append(&offline_icon);
+        offline_text.append(
+            &gtk::Label::builder()
+                .label("Couldn't reach GitHub: what you see is what this computer last heard")
+                .wrap(true)
+                .build(),
+        );
+        offline_text.append(
+            &gtk::Button::builder()
+                .label("Try Again")
+                .valign(gtk::Align::Center)
+                .action_name("win.refresh")
+                .build(),
+        );
+        offline.append(&offline_text);
         let spinner = adw::Spinner::builder()
             .tooltip_text("Asking GitHub what's new…")
             .visible(false)
@@ -109,8 +152,7 @@ impl Overview {
         header.pack_end(&spinner);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.add_top_bar(&banner);
-        view.add_top_bar(&update);
+        view.add_top_bar(&offline);
         view.set_content(Some(&scroll));
         let page = adw::NavigationPage::builder()
             .title("Overview")
@@ -119,8 +161,9 @@ impl Overview {
             .build();
         let o = Rc::new(Overview {
             page,
-            banner,
+            offline,
             update,
+            update_row,
             spinner,
             icon_box,
             icon,
@@ -205,14 +248,13 @@ impl Overview {
         o
     }
 
-    /// A newer dot app pinned than this one, (installed, pinned): the banner that offers it.
+    /// A newer dot app pinned than this one, (installed, pinned): the row that offers it.
     pub(crate) fn show_update(&self, update: Option<&(String, String)>) {
         if let Some((installed, pinned)) = update {
-            self.update.set_title(&format!(
-                "Dotfiles {pinned} is ready to install (this is {installed})"
-            ));
+            self.update_row
+                .set_title(&format!("Dotfiles {pinned} is ready (this is {installed})"));
         }
-        self.update.set_revealed(update.is_some());
+        self.update.set_visible(update.is_some());
     }
 
     /// The spinner, while GitHub is asked.
@@ -225,7 +267,7 @@ impl Overview {
     pub(crate) fn show(&self, statuses: &[Status], reached: Option<bool>) {
         self.spinner.set_visible(false);
         if let Some(reached) = reached {
-            self.banner.set_revealed(!reached);
+            self.offline.set_visible(!reached);
         }
         let what = |s: &Status| {
             if s.dir == self.vault {

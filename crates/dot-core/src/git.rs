@@ -3,6 +3,8 @@
 //! they do when you type git yourself.
 
 use crate::style::Style;
+use crate::ui::Change;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -81,6 +83,150 @@ pub fn status_short(dir: &Path) -> Vec<String> {
 /// The lines that changed in files git already has, as a diff with no context.
 pub fn diff_head(dir: &Path) -> String {
     output(dir, &["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"]).unwrap_or_default()
+}
+
+/// How many of a file's changed lines [`changes`] keeps.
+pub const LINES_SHOWN: usize = 40;
+
+/// The files a commit would take (`git status`, each new file on its own), with how many
+/// lines each adds and removes, and with `lines`, the lines themselves (`git diff HEAD`).
+/// Their names are their paths: see [`change_name`].
+pub fn changes(dir: &Path, lines: bool) -> Vec<Change> {
+    let status = output(dir, &["status", "--porcelain=v1", "-z", "-uall"]).unwrap_or_default();
+    let numstat = output(dir, &["diff", "HEAD", "--numstat", "-z"]).unwrap_or_default();
+    let diff = if lines { diff_head(dir) } else { String::new() };
+    let counts = numstat_counts(&numstat);
+    let mut by_file = diff_by_file(&diff);
+    parse_status(&status)
+        .into_iter()
+        .map(|(path, new, gone)| {
+            let (added, removed) = match counts.get(&path) {
+                Some(c) => *c,
+                // Not in git yet: every line is new.
+                None if new => (
+                    std::fs::read_to_string(dir.join(&path)).map_or(0, |t| t.lines().count()),
+                    0,
+                ),
+                None => (0, 0),
+            };
+            Change {
+                lines: by_file.remove(&path).unwrap_or_default(),
+                name: path.clone(),
+                path,
+                new,
+                gone,
+                added,
+                removed,
+            }
+        })
+        .collect()
+}
+
+/// `git status --porcelain=v1 -z`: each file, and whether it's new or removed. A rename is
+/// its new name (its old one follows it, and is skipped).
+fn parse_status(z: &str) -> Vec<(String, bool, bool)> {
+    let mut out = Vec::new();
+    let mut entries = z.split('\0').filter(|e| !e.is_empty());
+    while let Some(e) = entries.next() {
+        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else {
+            continue;
+        };
+        if xy.contains('R') || xy.contains('C') {
+            entries.next();
+        }
+        out.push((
+            path.to_owned(),
+            xy == "??" || xy.starts_with('A'),
+            xy.contains('D'),
+        ));
+    }
+    out
+}
+
+/// `git diff --numstat -z`: path → (added, removed); a binary file's are 0. A rename is
+/// under its new name.
+fn numstat_counts(z: &str) -> BTreeMap<String, (usize, usize)> {
+    let mut out = BTreeMap::new();
+    let mut entries = z.split('\0');
+    while let Some(e) = entries.next() {
+        let mut parts = e.splitn(3, '\t');
+        let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            entries.next(); // the old name
+            entries.next().unwrap_or_default()
+        } else {
+            path
+        };
+        out.insert(
+            path.to_owned(),
+            (a.parse().unwrap_or(0), r.parse().unwrap_or(0)),
+        );
+    }
+    out
+}
+
+/// A diff (`git diff -U0`) as each file's changed lines, "+…" or "-…", each cut to 200
+/// characters, at most [`LINES_SHOWN`] a file.
+fn diff_by_file(diff: &str) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut file: Option<String> = None;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            file = rest.trim_matches('"').strip_prefix("b/").map(str::to_owned);
+            continue;
+        }
+        if line.starts_with("--- ") || line.starts_with("diff ") {
+            continue;
+        }
+        let (Some(f), Some('+' | '-')) = (&file, line.chars().next()) else {
+            continue;
+        };
+        out.entry(f.clone())
+            .or_default()
+            .push(line.chars().take(200).collect());
+    }
+    for lines in out.values_mut() {
+        if lines.len() > LINES_SHOWN {
+            let more = lines.len() - LINES_SHOWN;
+            lines.truncate(LINES_SHOWN);
+            lines.push(format!("… and {more} more lines"));
+        }
+    }
+    out
+}
+
+/// What a changed file is, as people say it: "Default apps" for setup/apps/mimeapps.list,
+/// "Desktop settings", "Dock"; a note by its title ("Ideas" for Projects/Ideas.md); else
+/// its file name ("check.rs").
+pub fn change_name(path: &str, note: bool) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    if note {
+        return file.strip_suffix(".md").unwrap_or(file).to_owned();
+    }
+    let named = match path {
+        "setup/apps/mimeapps.list" => "Default apps",
+        "setup/desktop-settings.dconf" => "Desktop settings",
+        "setup/gnome-desktop.dconf" => "Desktop look",
+        "setup/gnome-shortcuts.dconf" => "Keyboard shortcuts",
+        "setup/gnome-extensions.txt" => "GNOME extensions",
+        "setup/gnome-extension-settings.dconf" => "GNOME extensions' settings",
+        "setup/apt-packages.txt" => "Ubuntu apps",
+        "setup/flatpaks.txt" => "Flathub apps",
+        "setup/dev-packages.txt" => "Tools to build the dot app",
+        "setup/dock-favorites.txt" => "Dock",
+        "setup/vscode-extensions.txt" => "VS Code extensions",
+        "setup/git-identity" => "Name and email for commits",
+        "setup/apps/brave-settings.json" => "Brave settings",
+        "setup/apps/claude-settings.json" => "Claude Code settings",
+        "setup/apps/monitors.xml" => "Displays",
+        p if p.starts_with("setup/apps/obsidian/") => "Obsidian settings",
+        p if p.starts_with("setup/apps/qBittorrent/") => "qBittorrent settings",
+        p if p.starts_with("setup/wallpaper") => "Wallpaper",
+        _ => file,
+    };
+    named.to_owned()
 }
 
 /// A commit message from the changed files: "Update desktop settings and bash config".
@@ -186,6 +332,58 @@ pub fn diff_lines(diff: &str, max: usize, all: &str, s: &Style) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_save_would_commit() {
+        assert_eq!(
+            parse_status(
+                " M setup/x.dconf\0?? Projects/New idea.md\0R  b.txt\0a.txt\0 D gone.txt\0"
+            ),
+            vec![
+                ("setup/x.dconf".into(), false, false),
+                ("Projects/New idea.md".into(), true, false),
+                ("b.txt".into(), false, false),
+                ("gone.txt".into(), false, true),
+            ]
+        );
+        let counts = numstat_counts(
+            "6\t0\tsetup/apps/mimeapps.list\0-\t-\tpic.png\x001\t1\t\0old.txt\0new.txt\0",
+        );
+        assert_eq!(counts.get("setup/apps/mimeapps.list"), Some(&(6, 0)));
+        assert_eq!(counts.get("pic.png"), Some(&(0, 0)));
+        assert_eq!(counts.get("new.txt"), Some(&(1, 1)));
+        let diff = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -0,0 +1,50 @@\n"
+            .to_owned()
+            + &"+line\n".repeat(50);
+        let by = diff_by_file(&diff);
+        assert_eq!(by["x"], vec!["-old", "+new"]);
+        assert_eq!(by["y"].len(), LINES_SHOWN + 1);
+        assert_eq!(
+            by["y"].last().map(String::as_str),
+            Some("… and 10 more lines")
+        );
+    }
+
+    #[test]
+    fn changes_by_their_names() {
+        assert_eq!(
+            change_name("setup/apps/mimeapps.list", false),
+            "Default apps"
+        );
+        assert_eq!(
+            change_name("setup/apps/obsidian/app.json", false),
+            "Obsidian settings"
+        );
+        assert_eq!(
+            change_name("crates/dot-core/src/check.rs", false),
+            "check.rs"
+        );
+        assert_eq!(
+            change_name("Projects/Dotfiles ideas.md", true),
+            "Dotfiles ideas"
+        );
+        assert_eq!(change_name("diagram.png", true), "diagram.png");
+    }
 
     fn msg(files: &[&str]) -> String {
         auto_message(&files.iter().map(|f| f.to_string()).collect::<Vec<_>>())

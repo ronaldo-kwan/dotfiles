@@ -436,6 +436,65 @@ fn desktop_entries() {
     );
 }
 
+/// The kind of app under its name: the launcher's GenericName, in sentence case; nothing
+/// for a sentence, the app's own name again, or another section's.
+#[test]
+fn what_kind_of_app() {
+    let kind = |generic: &str| desktop_kind(&format!("[Desktop Entry]\nName=Thing\n{generic}"));
+    assert_eq!(
+        kind("GenericName=Media Player\n"),
+        Some("Media player".into())
+    );
+    assert_eq!(
+        kind("GenericName=AI Assistant\n"),
+        Some("AI assistant".into())
+    );
+    assert_eq!(
+        kind("GenericName=BitTorrent client\n"),
+        Some("BitTorrent client".into())
+    );
+    assert_eq!(
+        kind("GenericName=Streaming/Recording Software\n"),
+        Some("Streaming/recording software".into())
+    );
+    assert_eq!(
+        kind("GenericName[de]=Medienwiedergabe\nGenericName=Web Browser\n"),
+        Some("Web browser".into())
+    );
+    assert_eq!(
+        kind("GenericName=An open source cross-platform alternative to AirDrop\n"),
+        None
+    );
+    assert_eq!(kind("GenericName=thing\n"), None);
+    assert_eq!(kind("GenericName=\n"), None);
+    assert_eq!(kind("Comment=Play videos\n"), None);
+    assert_eq!(
+        desktop_kind("[Desktop Action x]\nGenericName=Not the entry\n"),
+        None
+    );
+}
+
+/// A maker's app takes the kind its package's launcher says; an app without one has none.
+#[test]
+fn apps_say_their_kind() {
+    let mut f = Facts::default();
+    f.lists.ubuntu = "vlc\nrclone\n".into();
+    for p in ["vlc", "rclone", "code"] {
+        f.packages.insert(p.into());
+    }
+    f.kinds.insert("pkg:vlc".into(), "Media player".into());
+    f.kinds.insert("pkg:code".into(), "Text editor".into());
+    let kind = |word: &str| {
+        list(&f)
+            .into_iter()
+            .find(|a| a.word == word)
+            .map(|a| a.kind)
+    };
+    assert_eq!(kind("pkg:vlc").as_deref(), Some("Media player"));
+    assert_eq!(kind("pkg:rclone").as_deref(), Some(""));
+    assert_eq!(kind("app:code").as_deref(), Some("Text editor"));
+}
+
 #[test]
 fn what_apt_would_remove() {
     let sim = "NOTE: This is only a simulation!\nReading package lists...\nRemv ubuntu-desktop [1.539]\nRemv deja-dup [46.1-1]\nRemv libfoo1:amd64 [2.0]\n";
@@ -452,6 +511,7 @@ fn uninstalling_a_saved_app_here_keeps_it_saved() {
         id: "vlc".into(),
         name: "VLC media player".into(),
         about: String::new(),
+        kind: String::new(),
         source: Source::Ubuntu,
         state: State::Installed,
         installed: true,
