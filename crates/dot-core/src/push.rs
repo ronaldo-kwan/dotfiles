@@ -30,6 +30,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
     ui.event(Event::Begin {
         id: "fetch".into(),
         label: "Ask GitHub what's new".into(),
+        plain: None,
     });
     let reached = repo::fetch(&repos, FETCH_TIMEOUT);
     ui.event(Event::End {
@@ -131,6 +132,7 @@ fn snapshot(paths: &Paths, ui: &dyn Ui) {
     ui.event(Event::Begin {
         id: "snapshot".into(),
         label: "Refresh the snapshots".into(),
+        plain: Some("Gather your latest settings".into()),
     });
     let written = crate::snapshot::write(paths, &paths.setup());
     if let Err(why) = &written {
@@ -180,6 +182,14 @@ fn save(paths: &Paths, dir: &Path, message: &str, ui: &dyn Ui) -> bool {
     ui.event(Event::Begin {
         id: id.clone(),
         label: format!("Save {name}"),
+        plain: Some(
+            if dir == paths.vault {
+                "Save your notes"
+            } else {
+                "Save your settings"
+            }
+            .into(),
+        ),
     });
     let fail = |what: &str| {
         let why = format!("{name}: couldn't {what} (see above)");

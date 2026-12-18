@@ -12,7 +12,7 @@ use crate::install;
 use crate::paths::Paths;
 use crate::root::Root;
 use crate::step::{Ctx, cmd, have};
-use crate::ui::{Answer, Event, Nested, Outcome, Question, Ui};
+use crate::ui::{Answer, Event, Nested, Outcome, Question, StepName, Ui};
 use dot_privileged::{AptAction, Op, ops::to_hex};
 use std::path::{Path, PathBuf};
 
@@ -299,6 +299,27 @@ fn check_nvidia(ctx: &Ctx) -> Outcome {
     }
 }
 
+/// The steps, in order (the first alone for `--sources-only`).
+const STEP_TITLES: [&str; 5] = [
+    "Switch app update sources back on",
+    "Update everything (apt and Flatpak)",
+    "Apps, Snap Firefox, NVIDIA, weekly jobs (dot apps)",
+    "Configs, settings, GNOME extensions (dot install)",
+    "NVIDIA driver",
+];
+
+/// A step's name for the window: its plain words when the title has commands in it.
+fn step_name(title: &str) -> StepName {
+    let plain = [
+        (1, "Update everything"),
+        (2, "Apps, Firefox, the graphics driver and weekly jobs"),
+        (3, "Settings and GNOME extensions"),
+    ]
+    .into_iter()
+    .find_map(|(i, p)| (STEP_TITLES[i] == title).then_some(p));
+    StepName::maybe_plain(title, plain)
+}
+
 /// Runs dot upgrade. The exit code: 0 worked, 1 a step failed.
 pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     let choices = Choices::load(&paths.choices_file());
@@ -309,16 +330,10 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         dry_run: o.dry_run,
     };
     let dir = o.sources_dir.clone().unwrap_or_else(|| SOURCES_DIR.into());
-    let steps: Vec<&str> = if o.sources_only {
-        vec!["Switch app update sources back on"]
+    let steps: &[&str] = if o.sources_only {
+        &STEP_TITLES[..1]
     } else {
-        vec![
-            "Switch app update sources back on",
-            "Update everything (apt and Flatpak)",
-            "Apps, Snap Firefox, NVIDIA, weekly jobs (dot apps)",
-            "Configs, settings, GNOME extensions (dot install)",
-            "NVIDIA driver",
-        ]
+        &STEP_TITLES
     };
     if !o.sources_only {
         let mut title = "After an Ubuntu upgrade".to_owned();
@@ -349,13 +364,14 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
             return 1;
         }
     }
-    ui.event(Event::Plan(steps.iter().map(|s| s.to_string()).collect()));
+    ui.event(Event::Plan(steps.iter().map(|s| step_name(s)).collect()));
     let inside = Nested::new(ui);
     let mut results = Vec::new();
     for (i, label) in steps.iter().enumerate() {
         ui.event(Event::Begin {
             id: i.to_string(),
             label: label.to_string(),
+            plain: step_name(label).plain,
         });
         let t0 = std::time::Instant::now();
         let outcome = match i {
@@ -417,6 +433,16 @@ mod tests {
     use crate::choices::Choices;
     use crate::paths::Paths;
     use crate::ui::Recorder;
+
+    /// Every step the window lists reads in plain words when shown in Plain mode. (The
+    /// steps themselves need root and a real system, so this checks their names.)
+    #[test]
+    fn step_names_are_plain_when_shown() {
+        for label in STEP_TITLES {
+            let n = step_name(label);
+            assert!(crate::plain::is_plain(n.shown(true)), "{n:?}");
+        }
+    }
 
     #[test]
     fn a_source_that_cant_be_switched_on_fails_the_step() {

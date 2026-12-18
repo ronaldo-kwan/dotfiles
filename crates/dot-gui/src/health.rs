@@ -7,7 +7,11 @@
 //! again hides them). Optional things (signed commits) say so, with a button to set them
 //! up, and don't count. "Fix All N…" runs the fixes, asking before each, on a page of
 //! their own; when one of them only opens an app for you to finish in (Backups), it says so.
+//! In Plain mode the words are plain (each section and check has a plain name; the technical
+//! text sits under Details) and the developer tools' checks are left out of the lists, with a
+//! quiet row saying how many problems that hides; every count still includes them.
 
+use crate::mode::Mode;
 use crate::{Ui, words};
 use adw::prelude::*;
 use dot_core::check;
@@ -35,14 +39,20 @@ impl core_ui::Ui for Collect {
 }
 
 /// One thing the check looked at.
-struct Check {
-    mark: Mark,
-    text: String,
+pub(crate) struct Check {
+    pub(crate) mark: Mark,
+    pub(crate) text: String,
     /// For a problem, why it matters.
-    why: Option<String>,
-    fix: Option<String>,
-    /// Its title, as the row and the search show it.
-    title: String,
+    pub(crate) why: Option<String>,
+    /// The same, in plain words, when the sentence has developer's words in it.
+    pub(crate) plain_why: Option<String>,
+    pub(crate) fix: Option<String>,
+    /// Plain mode's title for it ("" when the check gave none).
+    pub(crate) plain: String,
+    /// For a fix with no button: what to do, in plain words.
+    pub(crate) plain_fix: Option<String>,
+    /// One of the developer tools: Plain mode hides it.
+    pub(crate) dev: bool,
 }
 
 /// One of the check's sections and what it found.
@@ -59,6 +69,14 @@ impl Section {
     /// Its checks that count: fine or needing you (notes don't).
     fn counted(&self) -> usize {
         self.count(Mark::Ok) + self.count(Mark::Bad)
+    }
+}
+
+/// The sentence under "Checking This Computer…".
+pub(crate) fn loading_about(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Plain => "Is it still set up the way your settings say?",
+        Mode::Developer => "Is it still set up the way the dotfiles say?",
     }
 }
 
@@ -81,7 +99,11 @@ fn sections(events: &[Event]) -> Vec<Section> {
                 mark,
                 text,
                 why,
+                plain_why,
                 fix,
+                plain,
+                plain_fix,
+                dev,
             } => {
                 if out.is_empty() {
                     out.push(Section {
@@ -89,14 +111,16 @@ fn sections(events: &[Event]) -> Vec<Section> {
                         checks: Vec::new(),
                     });
                 }
-                let title = words::split(text).0;
                 if let Some(s) = out.last_mut() {
                     s.checks.push(Check {
                         mark: *mark,
                         text: text.clone(),
                         why: why.clone(),
+                        plain_why: plain_why.clone(),
                         fix: fix.clone(),
-                        title,
+                        plain: plain.clone(),
+                        plain_fix: plain_fix.clone(),
+                        dev: *dev,
                     });
                 }
             }
@@ -105,6 +129,99 @@ fn sections(events: &[Event]) -> Vec<Section> {
     }
     out.retain(|s| !s.checks.is_empty());
     out
+}
+
+/// What a row says: its title, its subtitle's lines and, in Plain, what goes under Details.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RowText {
+    pub(crate) title: String,
+    pub(crate) subtitle: Vec<String>,
+    pub(crate) details: Option<String>,
+}
+
+/// A check's row words for the mode. Developer is as the row has always been. Plain: the
+/// title is the check's plain one, the subtitle its section and why (a fix with no button
+/// says what to do in plain words), and the technical text goes under Details.
+/// `section`: the section it's in, said first (in Needs You).
+pub(crate) fn row_text(c: &Check, section: Option<&str>, mode: Mode) -> RowText {
+    row_text_for(c, section, mode, false)
+}
+
+/// `row_text`, for a command's page when `all_fixes`: Developer says "Fix: …" for every row
+/// with a fix, optional notes included, as the page always has.
+pub(crate) fn row_text_for(
+    c: &Check,
+    section: Option<&str>,
+    mode: Mode,
+    all_fixes: bool,
+) -> RowText {
+    let section = section.map(|s| words::section_title(s, mode));
+    let (title, list) = words::split(&c.text);
+    let button = c.fix.as_deref().and_then(fix_button);
+    let how = match (c.mark, c.fix.as_deref(), button) {
+        (Mark::Bad, Some(f), None) => Some(f),
+        _ => None,
+    };
+    // Its section and why it matters first, then what the check listed, then how to fix
+    // it by hand.
+    let why = match mode {
+        Mode::Plain => c.plain_why.as_deref().or(c.why.as_deref()),
+        Mode::Developer => c.why.as_deref(),
+    };
+    let first = match (section, why) {
+        (Some(s), Some(w)) => Some(format!("{s} · {w}")),
+        (Some(s), None) => Some(s),
+        (None, w) => w.map(str::to_owned),
+    };
+    if mode == Mode::Plain && !c.plain.is_empty() {
+        let hand = how.and(c.plain_fix.clone());
+        let details = match (how, &hand) {
+            (Some(f), Some(_)) => format!("{}\nFix: {}", c.text, words::commands(f, mode)),
+            _ => c.text.clone(),
+        };
+        return RowText {
+            title: c.plain.clone(),
+            subtitle: first.into_iter().chain(hand).collect(),
+            details: Some(details),
+        };
+    }
+    RowText {
+        title,
+        subtitle: first
+            .into_iter()
+            .chain(list)
+            .chain(
+                how.or(c.fix.as_deref().filter(|_| all_fixes))
+                    .map(|f| format!("Fix: {}", words::commands(f, mode))),
+            )
+            .collect(),
+        details: None,
+    }
+}
+
+/// How many problems Plain mode hides (the developer tools'); none in Developer mode.
+fn hidden_problems(sections: &[Section], mode: Mode) -> usize {
+    if mode == Mode::Developer {
+        return 0;
+    }
+    sections
+        .iter()
+        .flat_map(|s| &s.checks)
+        .filter(|c| c.dev && c.mark == Mark::Bad)
+        .count()
+}
+
+/// The quiet row's title for the problems Plain mode hides.
+pub(crate) fn quiet_title(n: usize) -> String {
+    match n {
+        1 => "1 developer item needs you".into(),
+        n => format!("{n} developer items need you"),
+    }
+}
+
+/// Whether a check shows in the mode: Plain leaves out the developer tools.
+fn shown(c: &Check, mode: Mode) -> bool {
+    mode == Mode::Developer || !c.dev
 }
 
 /// The section whose checks show under the tiles: the one picked, if it's still there.
@@ -195,6 +312,8 @@ pub(crate) struct Health {
     /// The section shown under the tiles, by title.
     picked: RefCell<Option<String>>,
     loading: Cell<bool>,
+    /// The page shown while it checks: its sentence follows the mode.
+    loading_page: adw::StatusPage,
     /// Asked again while it was checking: check once more after.
     again: Cell<bool>,
 }
@@ -313,7 +432,7 @@ impl Health {
             .build();
         let loading = adw::StatusPage::builder()
             .title("Checking This Computer…")
-            .description("Is it still set up the way the dotfiles say?")
+            .description(loading_about(ui.mode()))
             .child(
                 &adw::Spinner::builder()
                     .width_request(32)
@@ -360,6 +479,7 @@ impl Health {
             sections: RefCell::default(),
             picked: RefCell::default(),
             loading: Cell::new(false),
+            loading_page: loading,
             again: Cell::new(false),
         });
         again.connect_clicked(glib::clone!(
@@ -377,20 +497,27 @@ impl Health {
 
     /// The checks' titles, for the sidebar's search.
     pub(crate) fn titles(&self) -> Vec<String> {
+        let mode = self.ui.mode();
         self.sections
             .borrow()
             .iter()
-            .flat_map(|s| s.checks.iter().map(|c| c.title.clone()))
+            .flat_map(|s| s.checks.iter().filter(|c| shown(c, mode)))
+            .map(|c| row_text(c, None, mode).title)
             .collect()
     }
 
     /// Shows the section that holds the check with this title (from the sidebar's search).
     pub(crate) fn reveal(self: &Rc<Self>, title: &str) {
+        let mode = self.ui.mode();
         let found = self
             .sections
             .borrow()
             .iter()
-            .find(|s| s.checks.iter().any(|c| c.title == title))
+            .find(|s| {
+                s.checks
+                    .iter()
+                    .any(|c| shown(c, mode) && row_text(c, None, mode).title == title)
+            })
             .map(|s| s.title.clone());
         if let Some(t) = found {
             *self.picked.borrow_mut() = Some(t);
@@ -406,6 +533,8 @@ impl Health {
             return;
         }
         self.spinner.set_visible(true);
+        self.loading_page
+            .set_description(Some(loading_about(self.ui.mode())));
         let (tx, rx) = async_channel::unbounded();
         let paths = self.ui.paths.clone();
         std::thread::spawn(move || {
@@ -438,12 +567,30 @@ impl Health {
     }
 
     fn render(self: &Rc<Self>, events: &[Event]) {
-        let found = sections(events);
-        let (ok, bad) = found.iter().fold((0, 0), |(ok, bad), s| {
-            (ok + s.count(Mark::Ok), bad + s.count(Mark::Bad))
-        });
-        let note = fix_note(&found);
-        *self.sections.borrow_mut() = found;
+        *self.sections.borrow_mut() = sections(events);
+        self.draw_all();
+    }
+
+    /// Shows the last check again, without checking again: for when the window's mode
+    /// changes. While the first check is still running there's nothing to show again: the
+    /// page that says it's checking just changes its sentence to the mode's.
+    pub(crate) fn redraw(self: &Rc<Self>) {
+        if self.stack.visible_child_name().as_deref() == Some("loading") {
+            self.loading_page
+                .set_description(Some(loading_about(self.ui.mode())));
+            return;
+        }
+        self.draw_all();
+    }
+
+    fn draw_all(self: &Rc<Self>) {
+        let (ok, bad, note) = {
+            let found = self.sections.borrow();
+            let (ok, bad) = found.iter().fold((0, 0), |(ok, bad), s| {
+                (ok + s.count(Mark::Ok), bad + s.count(Mark::Bad))
+            });
+            (ok, bad, fix_note(&found))
+        };
         self.top.set_visible(bad > 0);
         self.headline.set_label(&headline(bad).unwrap_or_default());
         self.summary
@@ -469,28 +616,31 @@ impl Health {
         while let Some(child) = self.tiles.first_child() {
             self.tiles.remove(&child);
         }
+        let mode = self.ui.mode();
         let sections = self.sections.borrow();
         let mut needs = 0;
         for s in sections.iter() {
-            for c in s.checks.iter().filter(|c| c.mark == Mark::Bad) {
-                let (row, _) = self.row(
-                    c.mark,
-                    &c.text,
-                    c.why.as_deref(),
-                    c.fix.as_deref(),
-                    Some(&s.title),
-                );
-                self.needs.append(&row);
+            for c in s
+                .checks
+                .iter()
+                .filter(|c| c.mark == Mark::Bad && shown(c, mode))
+            {
+                self.needs.append(&self.row(c, Some(&s.title), mode));
                 needs += 1;
             }
         }
-        self.needs_box.set_visible(needs > 0);
+        // What Plain hides still shows, as one quiet row.
+        let hidden = hidden_problems(&sections, mode);
+        if hidden > 0 {
+            self.needs.append(&self.quiet_row(hidden));
+        }
+        self.needs_box.set_visible(needs > 0 || hidden > 0);
         let picked = pick(&sections, self.picked.borrow().as_deref());
         *self.picked.borrow_mut() = picked.map(|i| sections[i].title.clone());
         for (i, s) in sections.iter().enumerate() {
             let child = gtk::FlowBoxChild::builder()
                 .focusable(false)
-                .child(&self.tile(s, picked == Some(i)))
+                .child(&self.tile(s, picked == Some(i), mode))
                 .build();
             self.tiles.append(&child);
         }
@@ -499,17 +649,21 @@ impl Health {
             self.list_title.set_label("");
             return;
         };
-        self.list_title.set_label(&s.title);
+        self.list_title
+            .set_label(&words::section_title(&s.title, mode));
         let order = |m: Mark| match m {
             Mark::Bad => 0,
             Mark::Info => 1,
             Mark::Ok => 2,
         };
-        let mut checks: Vec<&Check> = s.checks.iter().collect();
+        let mut checks: Vec<&Check> = s.checks.iter().filter(|c| shown(c, mode)).collect();
         checks.sort_by_key(|c| order(c.mark));
         for c in checks {
-            let (row, _) = self.row(c.mark, &c.text, c.why.as_deref(), c.fix.as_deref(), None);
-            self.list.append(&row);
+            self.list.append(&self.row(c, None, mode));
+        }
+        let hidden = hidden_problems(std::slice::from_ref(s), mode);
+        if hidden > 0 {
+            self.list.append(&self.quiet_row(hidden));
         }
     }
 
@@ -551,7 +705,8 @@ impl Health {
 
     /// A section's tile: its icon and name, how many of its checks are fine, and whether
     /// any need you. Clicking it shows its checks under the tiles; clicking it again hides them.
-    fn tile(self: &Rc<Self>, s: &Section, on: bool) -> gtk::Button {
+    fn tile(self: &Rc<Self>, s: &Section, on: bool, mode: Mode) -> gtk::Button {
+        let name_in_mode = words::section_title(&s.title, mode);
         let bad = s.count(Mark::Bad);
         let image = gtk::Image::builder()
             .icon_name(icon(&s.title))
@@ -562,7 +717,7 @@ impl Health {
         }
         // A short natural width, so four tiles fit on a line; a long name wraps.
         let name = gtk::Label::builder()
-            .label(&s.title)
+            .label(&name_in_mode)
             .xalign(0.0)
             .wrap(true)
             .max_width_chars(10)
@@ -600,11 +755,11 @@ impl Health {
         let button = gtk::Button::builder()
             .child(&content)
             .css_classes(["card", "health-tile"])
-            .tooltip_text(format!("Show the checks in {}", s.title))
+            .tooltip_text(format!("Show the checks in {name_in_mode}"))
             .build();
         button.update_property(&[gtk::accessible::Property::Label(&format!(
             "{}: {}",
-            s.title,
+            name_in_mode,
             status(bad)
         ))]);
         if on {
@@ -629,37 +784,22 @@ impl Health {
         button
     }
 
-    /// A row for one thing the check looked at, and its title. A row that needs attention
-    /// gets the button for the command that fixes it (else it says how); an optional one
-    /// gets a quiet Set Up… button. `section`: the section it's in, said first (in Needs You).
-    fn row(
-        self: &Rc<Self>,
-        mark: Mark,
-        text: &str,
-        why: Option<&str>,
-        fix: Option<&str>,
-        section: Option<&str>,
-    ) -> (adw::ActionRow, String) {
-        let (title, list) = words::split(text);
+    /// A row for one thing the check looked at. A row that needs attention gets the button
+    /// for the command that fixes it (else it says how); an optional one gets a quiet
+    /// Set Up… button. `section`: the section it's in, said first (in Needs You). In Plain
+    /// mode the technical text sits under Details, so the row opens.
+    fn row(self: &Rc<Self>, c: &Check, section: Option<&str>, mode: Mode) -> gtk::Widget {
+        let RowText {
+            title,
+            subtitle,
+            details,
+        } = row_text(c, section, mode);
+        let (title, subtitle) = (
+            glib::markup_escape_text(&title),
+            glib::markup_escape_text(&subtitle.join("\n")),
+        );
+        let (mark, fix) = (c.mark, c.fix.as_deref());
         let button = fix.and_then(fix_button);
-        let how = match (mark, fix, button) {
-            (Mark::Bad, Some(f), None) => Some(format!("Fix: {}", words::commands(f))),
-            _ => None,
-        };
-        // Its section and why it matters first, then what the check listed, then how to fix
-        // it by hand.
-        let first = match (section, why) {
-            (Some(s), Some(w)) => Some(format!("{s} · {w}")),
-            (Some(s), None) => Some(s.to_owned()),
-            (None, w) => w.map(str::to_owned),
-        };
-        let subtitle: Vec<String> = first.into_iter().chain(list).chain(how).collect();
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&title))
-            .title_lines(0)
-            .subtitle(glib::markup_escape_text(&subtitle.join("\n")))
-            .subtitle_lines(0)
-            .build();
         let optional = mark == Mark::Info && fix.is_some();
         let (icon, class) = match mark {
             Mark::Ok => ("object-select-symbolic", "success"),
@@ -667,15 +807,9 @@ impl Health {
             Mark::Info if optional => ("list-add-symbolic", "dim-label"),
             Mark::Info => ("dialog-information-symbolic", "dim-label"),
         };
-        if mark == Mark::Info && !optional {
-            row.add_css_class("dim-label");
-        }
         let image = gtk::Image::from_icon_name(icon);
         image.add_css_class(class);
-        row.add_prefix(&image);
-        if let Some((label, command)) = button
-            && mark != Mark::Ok
-        {
+        let suffix = button.filter(|_| mark != Mark::Ok).map(|(label, command)| {
             let b = gtk::Button::builder()
                 .label(if optional { "Set Up…" } else { label })
                 .valign(gtk::Align::Center)
@@ -688,9 +822,67 @@ impl Health {
                 self,
                 move |_| h.ui.start(command)
             ));
-            row.add_suffix(&b);
+            b
+        });
+        let dim = mark == Mark::Info && !optional;
+        if let Some(details) = details {
+            let row = adw::ExpanderRow::builder()
+                .title(title)
+                .title_lines(0)
+                .subtitle(subtitle)
+                .subtitle_lines(0)
+                .build();
+            if dim {
+                row.add_css_class("dim-label");
+            }
+            row.add_prefix(&image);
+            if let Some(b) = &suffix {
+                row.add_suffix(b);
+            }
+            row.add_row(
+                &adw::ActionRow::builder()
+                    .title("Details")
+                    .subtitle(glib::markup_escape_text(&details))
+                    .subtitle_lines(0)
+                    .subtitle_selectable(true)
+                    .build(),
+            );
+            return row.upcast();
         }
-        (row, title)
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .title_lines(0)
+            .subtitle(subtitle)
+            .subtitle_lines(0)
+            .build();
+        if dim {
+            row.add_css_class("dim-label");
+        }
+        row.add_prefix(&image);
+        if let Some(b) = &suffix {
+            row.add_suffix(b);
+        }
+        row.upcast()
+    }
+
+    /// Plain mode's quiet line for the developer problems it hides, with the way to see them.
+    fn quiet_row(self: &Rc<Self>, n: usize) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(quiet_title(n))
+            .css_classes(["dim-label"])
+            .build();
+        let b = gtk::Button::builder()
+            .label("Show in Developer Mode")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        b.connect_clicked(glib::clone!(
+            #[weak(rename_to = h)]
+            self,
+            move |_| h.ui.set_mode(Mode::Developer)
+        ));
+        row.add_suffix(&b);
+        row
     }
 }
 
@@ -713,7 +905,13 @@ pub(crate) fn fix_button(fix: &str) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mark, fix_button, fix_note, headline, pick, sections, status};
+    use super::{
+        Check, Mark, RowText, fix_button, fix_note, headline, hidden_problems, pick, quiet_title,
+        row_text, row_text_for, sections, status,
+    };
+    use crate::mode::Mode;
+    use crate::words;
+    use dot_core::plain::is_plain;
     use dot_core::ui::Event;
 
     fn check(mark: Mark, text: &str) -> Event {
@@ -721,7 +919,11 @@ mod tests {
             mark,
             text: text.into(),
             why: None,
+            plain_why: None,
             fix: None,
+            plain: String::new(),
+            plain_fix: None,
+            dev: false,
         }
     }
 
@@ -759,12 +961,195 @@ mod tests {
                 mark: Mark::Bad,
                 text: "automatic backups are off".into(),
                 why: None,
+                plain_why: None,
                 fix: Some("open Backups: turn on Back Up Automatically".into()),
+                plain: String::new(),
+                plain_fix: None,
+                dev: false,
             },
         ];
         assert_eq!(
             fix_note(&sections(&backups)),
             Some("Backups you turn on yourself")
+        );
+    }
+
+    fn check_with(mark: Mark, text: &str, plain: &str, dev: bool) -> Check {
+        Check {
+            mark,
+            text: text.into(),
+            why: Some("Why it matters.".into()),
+            plain_why: None,
+            fix: Some("dot install".into()),
+            plain: plain.into(),
+            plain_fix: None,
+            dev,
+        }
+    }
+
+    fn found(mark: Mark, text: &str, plain: &str, dev: bool) -> Vec<Event> {
+        vec![
+            Event::Section("Terminal tools".into()),
+            Event::Check {
+                mark,
+                text: text.into(),
+                why: None,
+                plain_why: None,
+                fix: None,
+                plain: plain.into(),
+                plain_fix: None,
+                dev,
+            },
+        ]
+    }
+
+    #[test]
+    fn developer_rows_read_as_today() {
+        let long =
+            "snapshots out of date: apps/qBittorrent (gone), desktop-settings.dconf, dock.txt";
+        let mut c = check_with(Mark::Bad, long, "Some saved settings are old", false);
+        c.fix = Some("restart".into());
+        let t = row_text(&c, Some("Config Links"), Mode::Developer);
+        assert_eq!(t.title, words::split(long).0);
+        assert_eq!(
+            t.subtitle,
+            vec![
+                "Config Links · Why it matters.".to_string(),
+                "apps/qBittorrent (gone), desktop-settings.dconf, dock.txt".into(),
+                "Fix: restart".into(),
+            ]
+        );
+        assert_eq!(t.details, None);
+    }
+
+    #[test]
+    fn a_command_page_says_every_fix_in_developer() {
+        // A note you may set up has a fix, no button on a command's page: main said it.
+        let mut c = check_with(Mark::Info, "commits aren't signed", "Not signed", false);
+        c.fix = Some("dot ssh".into());
+        let t = row_text_for(&c, None, Mode::Developer, true);
+        assert_eq!(
+            t.subtitle,
+            vec![
+                "Why it matters.".to_string(),
+                "Fix: “SSH and Signing”".into()
+            ]
+        );
+        // Health's rows keep theirs to the rows with no button.
+        assert_eq!(
+            row_text(&c, None, Mode::Developer).subtitle,
+            vec!["Why it matters.".to_string()]
+        );
+        // A button's fix on a ✘ row is said on a command's page too.
+        let c = check_with(Mark::Bad, "fonts missing", "Fonts are missing", false);
+        assert_eq!(
+            row_text_for(&c, None, Mode::Developer, true).subtitle,
+            vec![
+                "Why it matters.".to_string(),
+                "Fix: “Configs and Desktop”".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn plain_shows_the_plain_why_and_developer_the_original() {
+        let mut c = check_with(Mark::Bad, "x", "X is off", false);
+        c.why = Some("Your dotfiles set it up.".into());
+        c.plain_why = Some("Your saved list includes it.".into());
+        assert_eq!(
+            row_text(&c, None, Mode::Plain).subtitle,
+            vec!["Your saved list includes it.".to_string()]
+        );
+        assert_eq!(
+            row_text(&c, None, Mode::Developer).subtitle[0],
+            "Your dotfiles set it up."
+        );
+    }
+
+    #[test]
+    fn plain_rows_use_plain_words() {
+        let text = "some config files aren't linked";
+        let mut c = check_with(
+            Mark::Bad,
+            text,
+            "Some settings files aren't in place",
+            false,
+        );
+        assert_eq!(
+            row_text(&c, Some("Config links"), Mode::Plain),
+            RowText {
+                title: "Some settings files aren't in place".into(),
+                subtitle: vec!["Your Settings Files · Why it matters.".into()],
+                details: Some(text.into()),
+            }
+        );
+        c.fix = Some("restart".into());
+        c.plain_fix = Some("Restart the computer".into());
+        let t = row_text(&c, Some("Config links"), Mode::Plain);
+        assert_eq!(
+            t.subtitle.last().map(String::as_str),
+            Some("Restart the computer")
+        );
+        assert!(
+            t.details
+                .is_some_and(|d| d.contains(text) && d.contains("restart"))
+        );
+    }
+
+    #[test]
+    fn plain_hides_dev_problems_but_counts_them() {
+        let mut events = found(
+            Mark::Bad,
+            "cargo-deb is missing",
+            "Developer tools are missing",
+            true,
+        );
+        events.push(check(Mark::Bad, "bat is missing"));
+        let s = sections(&events);
+        assert_eq!(hidden_problems(&s, Mode::Plain), 1);
+        assert_eq!(hidden_problems(&s, Mode::Developer), 0);
+        let bad: usize = s.iter().map(|s| s.count(Mark::Bad)).sum();
+        assert_eq!(bad, 2, "the hidden row counts");
+    }
+
+    #[test]
+    fn only_a_dev_problem() {
+        let s = sections(&found(
+            Mark::Bad,
+            "cargo-deb is missing",
+            "Developer tools are missing",
+            true,
+        ));
+        let bad: usize = s.iter().map(|s| s.count(Mark::Bad)).sum();
+        assert_eq!(headline(bad).as_deref(), Some("1 Thing Needs You"));
+        assert_eq!(hidden_problems(&s, Mode::Plain), 1);
+    }
+
+    #[test]
+    fn quiet_titles() {
+        assert_eq!(quiet_title(1), "1 developer item needs you");
+        assert_eq!(quiet_title(2), "2 developer items need you");
+    }
+
+    #[test]
+    fn every_section_has_a_plain_name() {
+        let source = include_str!("../../dot-core/src/check.rs");
+        let mut n = 0;
+        for part in source.split("f.section(\"").skip(1) {
+            let title = part.split('"').next().unwrap_or_default();
+            let plain = words::section_title(title, Mode::Plain);
+            assert!(is_plain(&plain), "{title}: {plain}");
+            assert_ne!(
+                plain,
+                words::section_title(title, Mode::Developer),
+                "{title}"
+            );
+            n += 1;
+        }
+        assert_eq!(n, 8);
+        assert_eq!(
+            words::section_title("Config links", Mode::Plain),
+            "Your Settings Files"
         );
     }
 

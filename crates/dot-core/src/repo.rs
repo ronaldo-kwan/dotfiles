@@ -58,6 +58,17 @@ impl Status {
         }
     }
 
+    /// `summary`, for someone who doesn't know git: "3 new changes from your other computers".
+    pub fn plain_summary(&self) -> String {
+        let s = |n: u32| if n == 1 { "" } else { "s" };
+        match &self.state {
+            State::Saved { .. } => "saved".into(),
+            State::Behind(n) => format!("{n} new change{} from your other computers", s(*n)),
+            State::Unsaved(n) => format!("{n} unsaved change{}", s(*n)),
+            State::Ahead(n) => format!("{n} change{} saved here, not sent yet", s(*n)),
+        }
+    }
+
     /// The command that brings it level with GitHub: "pull", "push"; none when it's saved.
     pub fn next_step(&self) -> Option<&'static str> {
         match self.state {
@@ -179,6 +190,32 @@ fn count(dir: &Path, range: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_summaries() {
+        let at = |state| Status {
+            dir: PathBuf::new(),
+            name: "x".into(),
+            state,
+            unsaved: false,
+        };
+        for (state, want) in [
+            (State::Behind(3), "3 new changes from your other computers"),
+            (State::Behind(1), "1 new change from your other computers"),
+            (State::Unsaved(2), "2 unsaved changes"),
+            (State::Ahead(1), "1 change saved here, not sent yet"),
+            (
+                State::Saved {
+                    last_push: Some("2 days ago".into()),
+                },
+                "saved",
+            ),
+        ] {
+            let got = at(state).plain_summary();
+            assert_eq!(got, want);
+            assert!(crate::plain::is_plain(&got), "{got}");
+        }
+    }
 
     fn run(dir: &Path, args: &[&str]) {
         let ok = Command::new("git")

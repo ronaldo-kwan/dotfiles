@@ -29,7 +29,7 @@ use crate::snapshot;
 use crate::step::{Ctx, have, output, works};
 use crate::style::Style;
 use crate::typography::{self as ty, Off};
-use crate::ui::{self, Answer, Event, Fixing, Mark, Outcome, Question, Ui};
+use crate::ui::{self, Answer, Event, Fixing, Mark, Outcome, Question, StepName, Ui};
 use dot_privileged::{AptAction, Op};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -457,19 +457,80 @@ pub fn gh_can_add_keys() -> Option<bool> {
 
 // --- The check ---------------------------------------------------------------------------
 
+/// Why a problem matters: the sentence the terminal prints, and, when that one has
+/// developer's words in it, the plain sentence the window's Plain mode shows instead.
+#[derive(Clone, Copy)]
+struct Why<'a> {
+    text: &'a str,
+    plain: Option<&'a str>,
+}
+
+impl<'a> Why<'a> {
+    /// A sentence for the terminal, and its plain twin for Plain mode.
+    const fn both(text: &'a str, plain: &'a str) -> Why<'a> {
+        Why {
+            text,
+            plain: Some(plain),
+        }
+    }
+}
+
+impl<'a> From<&'a str> for Why<'a> {
+    fn from(text: &'a str) -> Why<'a> {
+        Why { text, plain: None }
+    }
+}
+
 /// What a full check found, for the fixes after it.
 struct Found<'a> {
     paths: &'a Paths,
     ui: &'a dyn Ui,
     problems: usize,
-    /// Each fix's ✘ lines, shown before it's offered.
-    why: BTreeMap<Fix, Vec<String>>,
+    /// Each fix's ✘ lines (text, plain title, whether a developer's), shown before it's
+    /// offered.
+    why: BTreeMap<Fix, Vec<(String, String, bool)>>,
     missing_tools: Vec<String>,
     brave_missing: Vec<(String, String)>,
     app_tag: String,
     /// For a kernel without the NVIDIA module: the newest other kernel with one, and
     /// whether Ubuntu has published this one's.
     nvidia: (String, bool),
+    /// True while the rows are a developer's only (the "dev" choice's).
+    dev: bool,
+}
+
+/// What to do for a fix that has no button, in plain words: None for a fix with one.
+/// `nvidia_ready`: whether Ubuntu has published the NVIDIA module for this kernel.
+pub fn plain_hint(fix: Fix, nvidia_ready: bool) -> Option<&'static str> {
+    match fix {
+        Fix::Tools | Fix::GhKeys => Some("Open a terminal and type the command under Details"),
+        Fix::Restart => {
+            Some("Restart the computer; with Secure Boot, follow the blue screen that appears")
+        }
+        Fix::NvidiaKernel if nvidia_ready => Some("Install Ubuntu's updates, then restart"),
+        Fix::NvidiaKernel => {
+            Some("Until Ubuntu publishes it, start the older version from the boot menu")
+        }
+        Fix::BraveExt => Some("Fix opens their pages in Brave, for you to add them"),
+        _ => None,
+    }
+}
+
+/// An app's name for the plain wording: without its brackets and what follows a colon or
+/// comma, with a capital: "Docker on the NVIDIA card".
+fn plain_app(e: &apps::Entry) -> String {
+    let short = apps::short(e.name);
+    let short = short.split([':', ',']).next().unwrap_or(short).trim();
+    let name = match e.choice {
+        "dev" => "Tools for building this app",
+        "pkg:docker.io" => "Docker for your account",
+        _ => short,
+    };
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 impl Found<'_> {
@@ -477,59 +538,105 @@ impl Found<'_> {
         self.ui.event(Event::Section(title.into()));
     }
 
-    fn ok(&self, text: impl Into<String>) {
+    fn ok(&self, text: impl Into<String>, plain: &str) {
         self.ui.event(Event::Check {
             mark: Mark::Ok,
             text: text.into(),
             why: None,
+            plain_why: None,
             fix: None,
+            plain: plain.into(),
+            plain_fix: None,
+            dev: self.dev,
         });
     }
 
-    fn info(&self, text: impl Into<String>) {
+    fn info(&self, text: impl Into<String>, plain: &str) {
         self.ui.event(Event::Check {
             mark: Mark::Info,
             text: text.into(),
             why: None,
+            plain_why: None,
             fix: None,
+            plain: plain.into(),
+            plain_fix: None,
+            dev: self.dev,
         });
     }
 
     /// A ✘ line, with why it matters in a plain sentence; the fix is shown and collected
     /// for the fixes.
-    fn bad(&mut self, text: impl Into<String>, why: &str, fix: Option<Fix>) {
+    fn bad<'w>(
+        &mut self,
+        text: impl Into<String>,
+        plain: impl Into<String>,
+        why: impl Into<Why<'w>>,
+        fix: Option<Fix>,
+    ) {
+        let why = why.into();
         let text = text.into();
+        let plain = plain.into();
         let hint = fix.map(|f| self.hint(f));
+        let plain_fix = fix
+            .and_then(|f| plain_hint(f, self.nvidia.1))
+            .map(str::to_owned);
         if let Some(f) = fix {
-            self.why.entry(f).or_default().push(text.clone());
+            self.why
+                .entry(f)
+                .or_default()
+                .push((text.clone(), plain.clone(), self.dev));
         }
         self.problems += 1;
         self.ui.event(Event::Check {
             mark: Mark::Bad,
             text,
-            why: Some(why.into()),
+            why: Some(why.text.into()),
+            plain_why: why.plain.map(str::to_owned),
             fix: hint,
+            plain,
+            plain_fix,
+            dev: self.dev,
         });
     }
 
     /// Something you may set up or not: not a problem, and not fixed by the fixes, but it
     /// says what sets it up (the window shows that as a button).
-    fn optional(&self, text: impl Into<String>, why: &str, fix: Fix) {
+    fn optional<'w>(
+        &self,
+        text: impl Into<String>,
+        plain: &str,
+        why: impl Into<Why<'w>>,
+        fix: Fix,
+    ) {
+        let why = why.into();
         self.ui.event(Event::Check {
             mark: Mark::Info,
             text: text.into(),
-            why: Some(why.into()),
+            why: Some(why.text.into()),
+            plain_why: why.plain.map(str::to_owned),
             fix: Some(self.hint(fix)),
+            plain: plain.into(),
+            plain_fix: plain_hint(fix, self.nvidia.1).map(str::to_owned),
+            dev: self.dev,
         });
     }
 
     /// ok if nothing's missing, else one ✘ line, with why it matters.
-    fn missing(&mut self, what: &str, why: &str, fix: Fix, items: &[String]) {
+    fn missing<'w>(
+        &mut self,
+        what: &str,
+        plain_ok: &str,
+        plain_bad: &str,
+        why: impl Into<Why<'w>>,
+        fix: Fix,
+        items: &[String],
+    ) {
         if items.is_empty() {
-            self.ok(what);
+            self.ok(what, plain_ok);
         } else {
             self.bad(
                 format!("{what}: missing {}", items.join(" ")),
+                plain_bad,
                 why,
                 Some(fix),
             );
@@ -618,16 +725,23 @@ fn check_app(f: &mut Found) {
         match app_update(f.paths) {
             Some((short, pinned)) => f.bad(
                 format!("the dot app is {short}, older than the pinned one ({pinned})"),
-                "This window and the dot commands miss what the newer release fixed or added.",
+                "A newer version of this app is ready to install",
+                Why::both(
+                    "This window and the dot commands miss what the newer release fixed or added.",
+                    "This window misses what the newer release fixed or added.",
+                ),
                 Some(Fix::App),
             ),
-            None => f.ok(format!("the dot app {short}")),
+            None => f.ok(format!("the dot app {short}"), "This app is up to date"),
         }
     } else if let Ok(exe) = std::env::current_exe() {
-        f.info(format!(
-            "the dot app: {}, not from its .deb (a build of your own?)",
-            exe.display()
-        ));
+        f.info(
+            format!(
+                "the dot app: {}, not from its .deb (a build of your own?)",
+                exe.display()
+            ),
+            "This app was built on this computer",
+        );
     }
 }
 
@@ -645,31 +759,46 @@ fn check_links(f: &mut Found, choices: &Choices) {
         .collect();
     f.missing(
         &format!("all config files linked ({})", packages.join(" ")),
-        "These programs use this computer's own settings instead of the ones in your dotfiles.",
+        "Your settings files are in place",
+        "Some settings files aren't in place",
+        Why::both(
+            "These programs use this computer's own settings instead of the ones in your dotfiles.",
+            "These programs use this computer's own settings instead of the ones you saved.",
+        ),
         Fix::Install,
         &broken,
     );
     if choices.chosen("claude-md") {
         let file = crate::claude::settings_file(home);
         if crate::claude::credit_off(&file) {
-            f.ok("Claude Code: no AI credit in commits");
+            f.ok(
+                "Claude Code: no AI credit in commits",
+                "Claude doesn't add its name to your work",
+            );
         } else {
             f.bad(
                 format!(
                     "Claude Code credits itself in commits ({})",
                     f.paths.tilde(&file)
                 ),
-                "It adds a Co-Authored-By line to every commit you make with it.",
+                "Claude adds its name to your work",
+                Why::both(
+                    "It adds a Co-Authored-By line to every commit you make with it.",
+                    "It adds a line naming Claude to everything you save with it.",
+                ),
                 Some(Fix::Install),
             );
         }
     }
     let backups = dotfiles_backups(f.paths);
     if !backups.is_empty() {
-        f.info(format!(
-            "{} backup(s) of files the dotfiles replaced; look through them and delete what you don't need:",
-            backups.len()
-        ));
+        f.info(
+            format!(
+                "{} backup(s) of files the dotfiles replaced; look through them and delete what you don't need:",
+                backups.len()
+            ),
+            "Old copies of replaced files are still on this computer",
+        );
         let mut lines: Vec<String> = backups
             .iter()
             .take(10)
@@ -692,6 +821,8 @@ fn check_tools(f: &mut Found, choices: &Choices) {
     let missing = f.missing_tools.clone();
     f.missing(
         &format!("{} tools installed", TOOLS.len()),
+        "The terminal tools are installed",
+        "Some terminal tools are missing",
         "Your terminal's prompt, aliases and shortcuts use them.",
         Fix::Tools,
         &missing,
@@ -699,48 +830,68 @@ fn check_tools(f: &mut Found, choices: &Choices) {
     // The fonts dot install downloads: installed, and the pinned version?
     let home = f.paths.home.clone();
     if !choices.chosen("terminal") {
-        f.info("RobotoMono Nerd Font: not chosen");
+        f.info(
+            "RobotoMono Nerd Font: not chosen",
+            "The terminal's icon font isn't chosen",
+        );
     } else if fonts::nerd_font_current(&home) {
-        f.ok(format!("RobotoMono Nerd Font {}", fonts::NERD_FONT_VERSION));
+        f.ok(
+            format!("RobotoMono Nerd Font {}", fonts::NERD_FONT_VERSION),
+            "The terminal's icon font is installed",
+        );
     } else if fonts::has_font("RobotoMono Nerd Font") {
         f.bad(
             format!(
                 "RobotoMono Nerd Font: not the pinned version ({})",
                 fonts::NERD_FONT_VERSION
             ),
+            "The terminal's icon font is out of date",
             "An older version: some icons in the terminal may look wrong.",
             Some(Fix::Install),
         );
     } else {
         f.bad(
             "RobotoMono Nerd Font not installed",
+            "The terminal's icon font isn't installed",
             "Without it, the icons in the terminal show as empty boxes.",
             Some(Fix::Install),
         );
     }
     if !choices.chosen("desktop") {
-        f.info("Roboto Mono: not chosen");
+        f.info(
+            "Roboto Mono: not chosen",
+            "The Roboto Mono font isn't chosen",
+        );
     } else if fonts::roboto_mono_current(&home) {
-        f.ok("Roboto Mono");
+        f.ok("Roboto Mono", "The Roboto Mono font is installed");
     } else if fonts::has_font("Roboto Mono") {
         f.bad(
             "Roboto Mono: not the pinned version",
-            "An older version than the one your dotfiles use.",
+            "The Roboto Mono font is out of date",
+            Why::both(
+                "An older version than the one your dotfiles use.",
+                "An older version than the one your settings use.",
+            ),
             Some(Fix::Install),
         );
     } else {
         f.bad(
             "Roboto Mono not installed",
+            "The Roboto Mono font isn't installed",
             "The terminal and VS Code use it for their text.",
             Some(Fix::Install),
         );
     }
     if choices.chosen("terminal") && have("batcat") {
         if links::bat_theme_ok() {
-            f.ok("bat: Catppuccin Mocha theme");
+            f.ok(
+                "bat: Catppuccin Mocha theme",
+                "Files shown in the terminal use your colours",
+            );
         } else {
             f.bad(
                 "bat doesn't know its Catppuccin theme yet",
+                "Files shown in the terminal miss your colours",
                 "Files shown with bat miss your Catppuccin colours until it learns the theme.",
                 Some(Fix::Install),
             );
@@ -749,7 +900,10 @@ fn check_tools(f: &mut Found, choices: &Choices) {
 }
 
 /// Why an app or system job that isn't set up matters.
-const APP_WHY: &str = "Your dotfiles set it up, but it isn't on this computer yet.";
+const APP_WHY: Why<'static> = Why::both(
+    "Your dotfiles set it up, but it isn't on this computer yet.",
+    "Your saved list includes it, but it isn't on this computer yet.",
+);
 
 fn check_apps(f: &mut Found, choices: &Choices) {
     f.section("Apps and system jobs (dot apps)");
@@ -759,13 +913,17 @@ fn check_apps(f: &mut Found, choices: &Choices) {
     if sources.is_dir() {
         let off = crate::upgrade::switched_off(sources);
         if off.is_empty() {
-            f.ok("app update sources on");
+            f.ok(
+                "app update sources on",
+                "Your apps will keep getting updates",
+            );
         } else {
             f.bad(
                 format!(
                     "app update sources switched off (an Ubuntu upgrade does this): {}",
                     off.join(", ")
                 ),
+                "Some apps have stopped getting updates",
                 "Those apps stop getting updates, security fixes included.",
                 Some(Fix::Sources),
             );
@@ -784,10 +942,15 @@ fn check_apps(f: &mut Found, choices: &Choices) {
     };
     let a = Apps::new(&ctx, &root, tmp.path().into());
     for e in apps::entries() {
+        f.dev = e.choice == "dev";
         if !chosen_entry(choices, e.choice) {
-            f.info(format!("{}: not chosen", e.name));
+            f.info(
+                format!("{}: not chosen", e.name),
+                &format!("{}: not chosen", plain_app(&e)),
+            );
             continue;
         }
+        let name = plain_app(&e);
         let (status, lines) = a.check(&e);
         // Each note on its own, its spaces tidied: "a; b".
         let said = lines
@@ -797,23 +960,45 @@ fn check_apps(f: &mut Found, choices: &Choices) {
             .collect::<Vec<_>>()
             .join("; ");
         match status {
-            Status::Todo if said.is_empty() => f.bad(e.name, APP_WHY, Some(Fix::Apps)),
-            Status::Todo if e.choice == "dev" => f.bad(
-                format!("{}: {said}", e.name),
-                "Building the dot app here may fail, or make a .deb unlike the released one.",
+            Status::Todo if said.is_empty() => f.bad(
+                e.name,
+                format!("{name}: not set up"),
+                APP_WHY,
                 Some(Fix::Apps),
             ),
-            Status::Todo => f.bad(format!("{}: {said}", e.name), APP_WHY, Some(Fix::Apps)),
-            _ if !said.is_empty() => f.info(format!("{}: {said}", e.name)), // "not needed", or a hint
-            _ => f.ok(e.name),
+            Status::Todo if e.choice == "dev" => f.bad(
+                format!("{}: {said}", e.name),
+                format!("{name}: not set up"),
+                Why::both(
+                    "Building the dot app here may fail, or make a .deb unlike the released one.",
+                    "Building this app here may fail, or make a copy unlike the released one.",
+                ),
+                Some(Fix::Apps),
+            ),
+            Status::Todo => f.bad(
+                format!("{}: {said}", e.name),
+                format!("{name}: not set up"),
+                APP_WHY,
+                Some(Fix::Apps),
+            ),
+            // "not needed", or a hint
+            _ if !said.is_empty() => f.info(
+                format!("{}: {said}", e.name),
+                &format!("{name}: nothing to do"),
+            ),
+            _ => f.ok(e.name, &format!("{name}: set up")),
         }
     }
+    f.dev = false;
     // The NVIDIA driver: running? If not, is it because this kernel has no NVIDIA module?
     // (Ubuntu sometimes installs a new kernel days before the NVIDIA module for it.)
     if apps::has_nvidia() && have("nvidia-smi") {
         let module_for = |k: &str| works("modinfo", &["-k", k, "nvidia"]);
         if works("nvidia-smi", &[]) {
-            f.ok("NVIDIA driver running (nvidia-smi)");
+            f.ok(
+                "NVIDIA driver running (nvidia-smi)",
+                "The NVIDIA graphics card is working",
+            );
             return;
         }
         let kernel = output("uname", &["-r"])
@@ -823,6 +1008,7 @@ fn check_apps(f: &mut Found, choices: &Choices) {
         if module_for(&kernel) {
             f.bad(
                 "NVIDIA driver installed but not running",
+                "The NVIDIA graphics card isn't working yet",
                 "The computer uses basic graphics instead of the NVIDIA card. Restarting usually starts it.",
                 Some(Fix::Restart),
             );
@@ -868,6 +1054,7 @@ fn check_apps(f: &mut Found, choices: &Choices) {
         f.nvidia = (old, ready);
         f.bad(
             format!("no NVIDIA driver module for this kernel ({kernel}) yet, so the NVIDIA card isn't used"),
+            "The NVIDIA graphics card isn't used yet",
             "Games and apps that need the NVIDIA card run slowly or not at all until Ubuntu publishes it.",
             Some(Fix::NvidiaKernel),
         );
@@ -907,6 +1094,8 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
         if !apps.is_empty() {
             f.missing(
                 &format!("{} Flatpak apps", apps.len()),
+                "Your saved apps are installed",
+                "Some of your saved apps are missing",
                 "Apps you saved from Flathub that this computer doesn't have yet.",
                 Fix::Install,
                 &missing,
@@ -916,11 +1105,15 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
         f.missing_tools.push("flatpak".into());
         f.bad(
             "flatpak isn't installed",
+            "Your saved apps can't be installed yet",
             "Without it, the apps you saved from Flathub can't be installed.",
             Some(Fix::Tools),
         );
     } else {
-        f.info("Flatpak apps: not chosen");
+        f.info(
+            "Flatpak apps: not chosen",
+            "Saved apps from Flathub aren't chosen",
+        );
     }
     if let Some(enabled) = enabled {
         let missing: Vec<String> = list("gnome-extensions.txt")
@@ -929,6 +1122,8 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
             .collect();
         f.missing(
             "GNOME extensions enabled",
+            "Your desktop add-ons are switched on",
+            "Some desktop add-ons are switched off",
             "Your desktop is missing what they add, like the clipboard history.",
             Fix::Install,
             &missing,
@@ -942,6 +1137,8 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
             .collect();
         f.missing(
             "VS Code extensions",
+            "Your VS Code extensions are installed",
+            "Some VS Code extensions are missing",
             "VS Code is missing extensions you saved, like its theme.",
             Fix::Install,
             &missing,
@@ -962,14 +1159,15 @@ fn check_typography(f: &mut Found, choices: &Choices) {
     let row = |f: &mut Found,
                app: &str,
                settings: &[(&str, Option<String>, Option<String>)],
+               (plain_ok, plain_bad): (&str, &str),
                why: &str,
                fix: Option<Fix>| {
         let offs: Vec<Off> = ty::compare(settings);
         if offs.is_empty() {
             let wants: Vec<Option<String>> = settings.iter().map(|s| s.2.clone()).collect();
-            f.ok(ty::fine(app, &wants));
+            f.ok(ty::fine(app, &wants), plain_ok);
         } else {
-            f.bad(ty::describe(app, &offs), why, fix);
+            f.bad(ty::describe(app, &offs), plain_bad, why, fix);
         }
     };
 
@@ -1009,6 +1207,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
                     want("desktop/wm/preferences", "titlebar-font"),
                 ),
             ],
+            (
+                "The desktop uses your fonts",
+                "The desktop uses other fonts than yours",
+            ),
             "Apps that follow the desktop's fonts show different text from the rest.",
             Some(Fix::Install),
         );
@@ -1033,6 +1235,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
             f,
             "apps that don't name a font",
             &settings,
+            (
+                "Apps without a font of their own use yours",
+                "Apps without a font of their own use another",
+            ),
             "Apps and websites that don't name a font get a different one from the rest.",
             Some(Fix::Install),
         );
@@ -1059,10 +1265,14 @@ fn check_typography(f: &mut Found, choices: &Choices) {
             .collect();
         if !apps.is_empty() {
             if off.is_empty() {
-                f.ok(format!("{} Flatpak apps use the same fonts", apps.len()));
+                f.ok(
+                    format!("{} Flatpak apps use the same fonts", apps.len()),
+                    "Your saved apps use your fonts",
+                );
             } else {
                 f.bad(
                     format!("Flatpak apps with other fonts: {}", off.join(", ")),
+                    "Some saved apps use other fonts than yours",
                     "These Flatpak apps show their text in a different font from the rest.",
                     Some(Fix::Install),
                 );
@@ -1092,6 +1302,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
                     ty::ghostty_value(&want, "font-size"),
                 ),
             ],
+            (
+                "The terminal uses your fonts",
+                "The terminal uses other fonts than yours",
+            ),
             "The terminal doesn't match the code editor, and its icons may show as empty boxes.",
             Some(Fix::Install),
         );
@@ -1114,6 +1328,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
                 has,
                 ty::dconf_value(&dconf, "org/gnome/Ptyxis", "font-name"),
             )],
+            (
+                "The terminal uses your fonts",
+                "The terminal uses other fonts than yours",
+            ),
             "The terminal doesn't match the code editor, and its icons may show as empty boxes.",
             Some(Fix::Install),
         );
@@ -1139,6 +1357,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
                 ("the editor", editor.0, editor.1),
                 ("its terminal", terminal.0, terminal.1),
             ],
+            (
+                "VS Code uses your fonts",
+                "VS Code uses other fonts than yours",
+            ),
             "The editor doesn't match the terminal, and its icons may show as empty boxes.",
             Some(Fix::Install),
         );
@@ -1166,6 +1388,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
                 ("your notes", text.0, text.1),
                 ("code", mono.0, mono.1),
             ],
+            (
+                "Obsidian uses your fonts",
+                "Obsidian uses other fonts than yours",
+            ),
             "Your notes don't match the rest. Set them in Obsidian: Settings › Appearance › Font.",
             None,
         );
@@ -1202,6 +1428,10 @@ fn check_typography(f: &mut Found, choices: &Choices) {
                 ("serif", serif.0, serif.1),
                 ("fixed-width", fixed.0, fixed.1),
             ],
+            (
+                "Websites in Brave use your fonts",
+                "Websites in Brave show other fonts than yours",
+            ),
             "Websites that don't choose their own fonts look different from the rest.",
             Some(Fix::Install),
         );
@@ -1212,19 +1442,24 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     f.section("Obsidian, safety, backups and reminder");
     let (paths, home) = (f.paths, &f.paths.home);
     if !choices.chosen("notes") {
-        f.info("Obsidian vault: not chosen");
+        f.info("Obsidian vault: not chosen", "Your notes aren't chosen");
     } else if paths.vault.join(".git").is_dir() {
-        f.ok(format!("Obsidian vault: {}", paths.tilde(&paths.vault)));
+        f.ok(
+            format!("Obsidian vault: {}", paths.tilde(&paths.vault)),
+            "Your notes are on this computer",
+        );
     } else if gh.is_none() {
         // dot install can't clone it without the sign-in (a new computer, until you do it).
         f.bad(
             "Obsidian vault not cloned: sign in to GitHub first (gh auth login), then dot install",
+            "Your notes aren't on this computer yet",
             "Your notes aren't on this computer, and GitHub needs you signed in to send them.",
             None,
         );
     } else {
         f.bad(
             "Obsidian vault not cloned",
+            "Your notes aren't on this computer yet",
             "Your notes aren't on this computer yet.",
             Some(Fix::Install),
         );
@@ -1252,12 +1487,24 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
                         .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
                 })
             });
+        let mine = if d == &paths.dotfiles {
+            "settings"
+        } else {
+            "notes"
+        };
         if on {
-            f.ok(format!("{what}: {}", paths.tilde(d)));
+            f.ok(
+                format!("{what}: {}", paths.tilde(d)),
+                &format!("Your {mine} are checked for secrets before saving"),
+            );
         } else {
             f.bad(
                 format!("{what} not switched on for {}", paths.tilde(d)),
-                "Without them, a password or key could be committed and pushed by mistake.",
+                format!("Your {mine} aren't checked for secrets before saving"),
+                Why::both(
+                    "Without them, a password or key could be committed and pushed by mistake.",
+                    "Without them, a password or key could be saved to GitHub by mistake.",
+                ),
                 Some(Fix::Install),
             );
         }
@@ -1271,25 +1518,33 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     if git_config("user.email").is_empty() {
         f.bad(
             "git doesn't know your name and email",
-            "Commits can't be made until git knows who you are.",
+            "Your name and email aren't set up for saving",
+            Why::both(
+                "Commits can't be made until git knows who you are.",
+                "Nothing can be saved until your name and email are set.",
+            ),
             Some(Fix::Install),
         );
     } else {
-        f.ok(format!(
-            "git name and email set ({})",
-            git_config("user.name")
-        ));
+        f.ok(
+            format!("git name and email set ({})", git_config("user.name")),
+            "Your name and email are set up for saving",
+        );
     }
     if choices.chosen("safety") {
         if home.join(".config/git/signing.gitconfig").is_file()
             && home.join(".ssh/id_ed25519.pub").is_file()
         {
-            f.ok("commits signed with this computer's SSH key");
+            f.ok(
+                "commits signed with this computer's SSH key",
+                "Your saved work is signed by this computer",
+            );
         } else {
             // Optional: saving works without it (the remote is HTTPS); it only gets your
             // commits a Verified badge on GitHub.
             f.optional(
                 "commits aren't signed (optional: they'd show as Verified on GitHub)",
+                "Your saved work isn't signed (optional)",
                 "Saving works without it.",
                 Fix::Ssh,
             );
@@ -1298,10 +1553,14 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     match gh {
         Some(true) => f.bad(
             "the GitHub CLI can still add SSH keys to your account",
+            "Programs here can still add keys to your GitHub account",
             "Anything that runs the GitHub CLI could add a key that gets into your account.",
             Some(Fix::GhKeys),
         ),
-        Some(false) => f.ok("the GitHub CLI isn't allowed to add SSH keys to your account"),
+        Some(false) => f.ok(
+            "the GitHub CLI isn't allowed to add SSH keys to your account",
+            "Programs here can't add keys to your GitHub account",
+        ),
         None => {}
     }
     let period = || {
@@ -1314,27 +1573,33 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
         .to_owned()
     };
     match backups_state() {
-        Some(Backups::On(days)) => f.ok(format!(
-            "automatic backups (every {} days; the last one {})",
-            period(),
-            ago(days)
-        )),
+        Some(Backups::On(days)) => f.ok(
+            format!(
+                "automatic backups (every {} days; the last one {})",
+                period(),
+                ago(days)
+            ),
+            "Backups run by themselves",
+        ),
         Some(Backups::Late(days)) => f.bad(
             format!(
                 "automatic backups: the last one was {}, though they're meant to run every {} days",
                 ago(days),
                 period()
             ),
+            "Your last backup is too old",
             "What you changed since then isn't backed up.",
             Some(Fix::Backups),
         ),
         Some(Backups::Never) => f.bad(
             "automatic backups haven't run yet (nowhere to back up to: a new computer needs Google Drive connected)",
+            "Backups haven't started yet",
             "Nothing on this computer is backed up yet.",
             Some(Fix::Backups),
         ),
         Some(Backups::Off) => f.bad(
             "automatic backups are off",
+            "Automatic backups are off",
             "Nothing new on this computer is being backed up.",
             Some(Fix::Backups),
         ),
@@ -1345,10 +1610,14 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
             "systemctl",
             &["--user", "is-enabled", "dotfiles-reminder.timer"],
         ) {
-            f.ok("weekly reminder to save settings (dotfiles-reminder.timer)");
+            f.ok(
+                "weekly reminder to save settings (dotfiles-reminder.timer)",
+                "You get a weekly reminder to save",
+            );
         } else {
             f.bad(
                 "weekly reminder not switched on",
+                "The weekly reminder to save is off",
                 "Once a week it tells you if anything on this computer isn't saved.",
                 Some(Fix::Install),
             );
@@ -1375,6 +1644,7 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<S
                     "Brave extensions you saved that aren't added here: {}",
                     names.join(", ")
                 ),
+                "Some Brave extensions you saved aren't added here",
                 "Brave doesn't add them by itself: the fix opens each one's page.",
                 Some(Fix::BraveExt),
             );
@@ -1384,26 +1654,42 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<S
             .and_then(|v| v.get("extensions").cloned())
             .is_some_and(|e| e.as_array().is_some_and(|a| !a.is_empty()))
         {
-            f.ok("Brave extensions: all the saved ones are added");
+            f.ok(
+                "Brave extensions: all the saved ones are added",
+                "Your saved Brave extensions are all added",
+            );
         }
     }
     if stale.is_empty() {
-        f.ok("snapshots match this computer");
+        f.ok(
+            "snapshots match this computer",
+            "Your saved settings match this computer",
+        );
     } else {
         f.bad(
             format!("snapshots out of date: {}", stale.join(", ")),
+            "Some settings changed since they were saved",
             "Other computers would get the old settings until the snapshots are saved again.",
             Some(Fix::Save),
         );
     }
     for d in repos {
         let name = paths.tilde(d);
+        let mine = if d == &paths.dotfiles {
+            "settings"
+        } else {
+            "notes"
+        };
         let state = repo_state(d);
         if state.is_empty() {
-            f.ok(format!("{name}: everything committed and pushed"));
+            f.ok(
+                format!("{name}: everything committed and pushed"),
+                &format!("Your {mine} are saved to GitHub"),
+            );
         } else {
             f.bad(
                 format!("{name}: {state} changes"),
+                format!("Your {mine} have changes that aren't saved yet"),
                 "What you changed here isn't on GitHub yet, so other computers can't get it.",
                 Some(Fix::Push),
             );
@@ -1413,11 +1699,15 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<S
             let s = if n > 1 { "s" } else { "" };
             f.bad(
                 format!("{name}: GitHub has {n} new commit{s} from another computer"),
+                format!("GitHub has newer {mine} from another computer"),
                 "What you changed on another computer isn't on this one yet.",
                 Some(Fix::Pull),
             );
         } else {
-            f.ok(format!("{name}: nothing new on GitHub"));
+            f.ok(
+                format!("{name}: nothing new on GitHub"),
+                &format!("Your {mine} have nothing newer on GitHub"),
+            );
         }
     }
 }
@@ -1544,6 +1834,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         brave_missing: Vec::new(),
         app_tag: String::new(),
         nvidia: (String::new(), false),
+        dev: false,
     };
     std::thread::scope(|scope| {
         // The slowest look, which changes nothing and asks nothing, started now and taken
@@ -1642,11 +1933,12 @@ impl Fixes<'_> {
     /// The ✘ lines a fix fixes. The window gets them with the step's question in plain
     /// words, which it asks in their place.
     fn why(&self, fix: Fix) {
-        let lines = self.f.why.get(&fix).cloned().unwrap_or_default();
+        let found = self.f.why.get(&fix).cloned().unwrap_or_default();
+        let lines: Vec<String> = found.iter().map(|(text, _, _)| text.clone()).collect();
         if self.f.ui.captures_output() {
             self.f
                 .ui
-                .event(Event::Fixing(plain(fix, lines, self.f.hint(fix))));
+                .event(Event::Fixing(plain(fix, &found, self.f.hint(fix))));
             return;
         }
         if lines.is_empty() {
@@ -1674,6 +1966,7 @@ impl Fixes<'_> {
         ui.event(Event::Begin {
             id: id.clone(),
             label: title.into(),
+            plain: step_name(title).plain,
         });
         let start = Instant::now();
         preview(self);
@@ -1712,6 +2005,7 @@ impl Fixes<'_> {
         ui.event(Event::Begin {
             id: id.clone(),
             label: title.into(),
+            plain: step_name(title).plain,
         });
         self.why(fix);
         let outcome = Outcome::Skipped(format!("it needs a terminal: {instead}"));
@@ -1736,9 +2030,81 @@ impl Fixes<'_> {
     }
 }
 
+/// A fix step's question, what it does and what it shows while it runs, in words with no
+/// command, path or file name in them: for the window's Plain mode. A fix that runs in a
+/// terminal has no busy line.
+pub fn plain_words(fix: Fix) -> (&'static str, &'static str, &'static str) {
+    match fix {
+        Fix::Pull => (
+            "Get the changes from GitHub?",
+            "Brings in what your other computers saved.",
+            "Getting the changes…",
+        ),
+        Fix::Tools => (
+            "Install the missing terminal tools?",
+            "It asks for your password.",
+            "Installing the terminal tools…",
+        ),
+        Fix::Sources => (
+            "Switch the apps' update sources back on?",
+            "An Ubuntu upgrade switched them off, so those apps stopped getting updates.",
+            "Switching them back on…",
+        ),
+        Fix::App => (
+            "Update this app?",
+            "Its installer asks for your password, so it runs in a terminal.",
+            "",
+        ),
+        Fix::Apps => (
+            "Set up the missing apps?",
+            "Installs the apps on your saved list that this computer doesn't have, and sets up \
+             the firewall and scheduled jobs.",
+            "Setting up the apps…",
+        ),
+        Fix::Install => (
+            "Set up the links, extensions and settings?",
+            "Links your settings files, adds the apps and GNOME extensions you saved, and \
+             applies your saved settings.",
+            "Setting things up…",
+        ),
+        Fix::Ssh => (
+            "Set up your SSH key and signing?",
+            "GitHub asks you to sign in, so it runs in a terminal.",
+            "",
+        ),
+        Fix::BraveExt => (
+            "Open the missing extensions' pages in Brave?",
+            "Brave opens a Chrome Web Store page for each one.",
+            "Opening Brave…",
+        ),
+        Fix::Backups => (
+            "Open Backups to turn them on?",
+            "Opens Backups. Switching on Back Up Automatically is up to you.",
+            "Opening Backups…",
+        ),
+        Fix::GhKeys => (
+            "Take back GitHub's permission to add SSH keys?",
+            "You approve it in the browser, so it runs in a terminal.",
+            "",
+        ),
+        Fix::Save => (
+            "Update the saved copy of this computer's settings?",
+            "Only the saved copy on this computer changes: nothing is saved to GitHub yet.",
+            "Updating the saved copy…",
+        ),
+        Fix::Push => (
+            "Save your changes to GitHub?",
+            "Saves your settings and notes, so your other computers get them.",
+            "Saving to GitHub…",
+        ),
+        // Not steps of their own: the fixes say these as warnings.
+        Fix::Restart | Fix::NvidiaKernel => ("", "", ""),
+    }
+}
+
 /// A fix step as the window asks it: in plain words, what it does, what it shows while it
 /// runs, and what's left to you after (when it only opens something).
-fn plain(fix: Fix, fixes: Vec<String>, hint: String) -> Fixing {
+fn plain(fix: Fix, found: &[(String, String, bool)], hint: String) -> Fixing {
     let (ask, does, busy, yours) = match fix {
         Fix::Pull => (
             "Get the changes from GitHub?",
@@ -1817,11 +2183,21 @@ fn plain(fix: Fix, fixes: Vec<String>, hint: String) -> Fixing {
         // Not steps of their own: the fixes say these as warnings.
         Fix::Restart | Fix::NvidiaKernel => ("", "", "", None),
     };
+    let (plain_ask, plain_does, plain_busy) = plain_words(fix);
     Fixing {
         ask: ask.into(),
         does: does.into(),
         busy: busy.into(),
-        fixes,
+        plain_ask: plain_ask.into(),
+        plain_does: plain_does.into(),
+        plain_busy: plain_busy.into(),
+        fixes: found.iter().map(|(text, _, _)| text.clone()).collect(),
+        plain_fixes: found
+            .iter()
+            .filter(|(_, _, dev)| !dev)
+            .map(|(_, plain, _)| plain.clone())
+            .collect(),
+        dev_fixes: found.iter().filter(|(_, _, dev)| *dev).count(),
         yours: yours.map(Into::into),
         hint,
     }
@@ -1861,9 +2237,25 @@ fn preview_pull(paths: &Paths, s: &Style) -> Vec<String> {
 /// The fixes the window can't do (a browser sign-in, or sudo's password): it says where to
 /// do them instead, without asking.
 const APP_STEP: &str = "The dot app";
+
 const SSH_STEP: &str = "SSH key and signed commits";
 const GH_KEYS_STEP: &str = "GitHub CLI permissions";
 pub const NEEDS_TERMINAL: [&str; 3] = [APP_STEP, SSH_STEP, GH_KEYS_STEP];
+
+/// A fix step's name for the window: its plain words when the title has a command in it.
+fn step_name(title: &str) -> StepName {
+    StepName::maybe_plain(
+        title,
+        match title {
+            APP_STEP => Some("The Dotfiles app"),
+            SSH_STEP => Some("Your GitHub key and signed saves"),
+            "Links, extensions, settings, safety checks" => {
+                Some("Your settings, extensions and safety checks")
+            }
+            _ => None,
+        },
+    )
+}
 
 fn fix(f: &Found, root: &Root, s: &Style) {
     let ui = f.ui;
@@ -1875,7 +2267,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         next: 0,
     };
     // The steps' titles, so the terminal numbers them.
-    let mut titles = Vec::new();
+    let mut titles: Vec<StepName> = Vec::new();
     let all = [
         (Fix::Pull, "Changes from GitHub"),
         (Fix::Tools, "Terminal tools"),
@@ -1891,13 +2283,13 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     ];
     for (fix, title) in all {
         if f.has(fix) {
-            titles.push(title.to_owned());
+            titles.push(step_name(title));
         }
     }
     let unsaved_changes = |paths: &Paths| repos(paths).iter().any(|d| !repo_state(d).is_empty());
     let may_push = unsaved_changes(paths) || f.has(Fix::Save);
     if may_push {
-        titles.push("Save to GitHub".into());
+        titles.push(StepName::new("Save to GitHub"));
     }
     ui.event(Event::Plan(titles));
 
@@ -2301,15 +2693,28 @@ mod tests {
         for fix in [
             Pull, Tools, Sources, App, Apps, Install, Ssh, BraveExt, Backups, GhKeys, Save, Push,
         ] {
-            let p = plain(fix, vec!["a problem".into()], "dot apps".into());
+            let p = plain(
+                fix,
+                &[("a problem".into(), "A problem".into(), false)],
+                "dot apps".into(),
+            );
             assert!(p.ask.ends_with('?'), "{fix:?}: {}", p.ask);
             assert!(!p.does.is_empty(), "{fix:?}");
             let terminal = matches!(fix, App | Ssh | GhKeys);
             assert_eq!(p.busy.is_empty(), terminal, "{fix:?}");
             assert_eq!(p.fixes, ["a problem"]);
+            // Plain says it in plain words, with a busy line exactly when the other does.
+            for text in [&p.plain_ask, &p.plain_does, &p.plain_busy] {
+                assert!(crate::plain::is_plain(text), "{fix:?}: {text}");
+            }
+            assert!(p.plain_ask.ends_with('?'), "{fix:?}: {}", p.plain_ask);
+            assert_eq!(p.plain_busy.is_empty(), p.busy.is_empty(), "{fix:?}");
+            assert_eq!(p.ask_in(true), p.plain_ask);
+            assert_eq!(p.does_in(false), p.does);
+            assert_eq!(p.busy_in(true), p.plain_busy);
         }
-        assert!(plain(Backups, Vec::new(), String::new()).yours.is_some());
-        assert!(plain(Apps, Vec::new(), String::new()).yours.is_none());
+        assert!(plain(Backups, &[], String::new()).yours.is_some());
+        assert!(plain(Apps, &[], String::new()).yours.is_none());
     }
 
     mod kernels {
@@ -2562,11 +2967,27 @@ Package files:
             brave_missing: vec![],
             app_tag: String::new(),
             nvidia: (String::new(), false),
+            dev: false,
         };
-        f.missing("Fonts", "Text looks wrong.", Fix::Install, &[]);
-        f.missing("Tools", "Shortcuts fail.", Fix::Tools, &["bat".to_owned()]);
+        f.missing(
+            "Fonts",
+            "Fonts are in place",
+            "Fonts are missing",
+            "Text looks wrong.",
+            Fix::Install,
+            &[],
+        );
+        f.missing(
+            "Tools",
+            "Tools are in place",
+            "Tools are missing",
+            "Shortcuts fail.",
+            Fix::Tools,
+            &["bat".to_owned()],
+        );
         f.optional(
             "commits aren't signed",
+            "Your work isn't signed",
             "Saving works without it.",
             Fix::Ssh,
         );
@@ -2599,6 +3020,314 @@ Package files:
         assert_eq!(f.problems, 1, "only the ✘ line is a problem");
     }
 
+    /// The plain title, plain fix and developer flag of every row a full check gives, run
+    /// over a folder of its own (the real setup/ files, a home with nothing in it).
+    /// A row: mark, technical title, plain title, plain fix, developer-only, the why Plain
+    /// shows (the plain one when there is one).
+    type Row = (Mark, String, String, Option<String>, bool, Option<String>);
+
+    fn plain_rows() -> &'static Vec<Row> {
+        static ROWS: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
+        ROWS.get_or_init(plain_rows_once)
+    }
+
+    fn plain_rows_once() -> Vec<Row> {
+        let t = tempfile::tempdir().unwrap();
+        let dotfiles = t.path().join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        for e in std::fs::read_dir(repo_dir()).unwrap().flatten() {
+            let name = e.file_name();
+            if name == "setup" {
+                // A copy: the check writes fresh snapshots into a copy of it, which must
+                // never be the real folder.
+                let copied = Command::new("cp")
+                    .arg("-r")
+                    .arg(e.path())
+                    .arg(dotfiles.join("setup"))
+                    .status()
+                    .unwrap();
+                assert!(copied.success());
+            } else if name != ".git" && name != "target" {
+                let from = std::fs::canonicalize(e.path()).unwrap();
+                std::os::unix::fs::symlink(from, dotfiles.join(name)).unwrap();
+            }
+        }
+        let home = t.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let paths = paths_in(&home, &dotfiles);
+        let ui = ui::Recorder::default();
+        run(&paths, &ui, &Root::new(true), &Options::default());
+        ui.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Check {
+                    mark,
+                    text,
+                    plain,
+                    plain_fix,
+                    dev,
+                    why,
+                    plain_why,
+                    ..
+                } => Some((mark, text, plain, plain_fix, dev, plain_why.or(why))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_check_has_a_plain_title() {
+        let checks = plain_rows();
+        assert!(checks.len() > 10, "only {} rows", checks.len());
+        for (_, text, plain, ..) in checks.iter() {
+            assert!(!plain.is_empty(), "{text}");
+            assert!(plain.chars().next().unwrap().is_uppercase(), "{plain}");
+            assert!(plain.chars().count() < 80, "{plain}");
+            assert!(crate::plain::is_plain(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn every_why_it_matters_is_plain() {
+        let mut seen = 0;
+        let mut bad: Vec<String> = Vec::new();
+        for (_, _, _, _, dev, why) in plain_rows().iter() {
+            if *dev {
+                continue;
+            }
+            if let Some(why) = why {
+                seen += 1;
+                if !crate::plain::is_plain(why) {
+                    bad.push(why.clone());
+                }
+            }
+        }
+        bad.sort();
+        bad.dedup();
+        assert!(bad.is_empty(), "not plain: {bad:#?}");
+        assert!(seen > 0, "no why sentences in the check");
+    }
+
+    #[test]
+    fn every_apps_plain_name_is_plain() {
+        for e in apps::entries() {
+            for name in [
+                format!("{}: not chosen", plain_app(&e)),
+                format!("{}: not set up", plain_app(&e)),
+                format!("{}: nothing to do", plain_app(&e)),
+            ] {
+                assert!(crate::plain::is_plain(&name), "{name}");
+                assert!(name.chars().count() < 80, "{name}");
+                assert!(name.starts_with(|c: char| c.is_uppercase()), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn buttonless_fixes_have_plain_hints() {
+        for fix in [
+            Fix::Tools,
+            Fix::GhKeys,
+            Fix::Restart,
+            Fix::NvidiaKernel,
+            Fix::BraveExt,
+        ] {
+            for ready in [true, false] {
+                let h = plain_hint(fix, ready).unwrap();
+                assert!(crate::plain::is_plain(h), "{h}");
+            }
+        }
+        assert_eq!(plain_hint(Fix::Install, false), None);
+        assert_eq!(plain_hint(Fix::Apps, true), None);
+    }
+
+    #[test]
+    fn only_the_dev_choice_rows_are_dev() {
+        let checks = plain_rows();
+        let dev: Vec<&str> = checks
+            .iter()
+            .filter(|c| c.4)
+            .map(|c| c.1.as_str())
+            .collect();
+        assert!(!dev.is_empty(), "no dev rows");
+        // Chosen or not, every row of the dev entry is a dev row.
+        for t in &dev {
+            assert!(t.starts_with("Development tools"), "{t}");
+        }
+        for c in checks
+            .iter()
+            .filter(|c| c.1.starts_with("Development tools"))
+        {
+            assert!(c.4, "{}", c.1);
+        }
+        assert!(
+            checks
+                .iter()
+                .any(|c| !c.4 && !c.1.starts_with("Development tools")),
+            "everything is dev"
+        );
+    }
+
+    /// The arguments of a call's parentheses, split at the top level; `from` is just past
+    /// the opening one. Strings are skipped over whole.
+    fn call_args(code: &str, from: usize) -> Vec<&str> {
+        let (mut depth, mut start, mut in_str) = (1, from, false);
+        let mut args = Vec::new();
+        let mut chars = code[from..].char_indices();
+        while let Some((i, c)) = chars.next() {
+            let at = from + i;
+            if in_str {
+                match c {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '"' => in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        args.push(code[start..at].trim());
+                        return args;
+                    }
+                }
+                ',' if depth == 1 => {
+                    args.push(code[start..at].trim());
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        args
+    }
+
+    /// Every plain title written as a string literal in the check's own code reads plainly.
+    /// Skipped: titles built with format! (checked by the run above) and titles that
+    /// are a variable.
+    #[test]
+    fn the_plain_titles_in_the_source_are_plain() {
+        let source = include_str!("check.rs");
+        let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        let mut titles: Vec<String> = Vec::new();
+        let literal = |a: &str| -> Option<String> {
+            let a = a.trim().trim_start_matches('&');
+            (a.starts_with('"') && a.ends_with('"') && a.len() >= 2)
+                .then(|| a[1..a.len() - 1].to_owned())
+        };
+        // (call, which arguments are plain titles)
+        for (call, which) in [
+            (".ok(", &[1][..]),
+            (".info(", &[1]),
+            (".bad(", &[1]),
+            (".optional(", &[1]),
+            (".missing(", &[1, 2]),
+        ] {
+            for (at, _) in code.match_indices(call) {
+                let args = call_args(code, at + call.len());
+                titles.extend(
+                    which
+                        .iter()
+                        .filter_map(|&i| args.get(i).and_then(|a| literal(a))),
+                );
+            }
+        }
+        // The typography rows: row(f, app, settings, (ok, bad), why, fix).
+        let row = regex::Regex::new(r"\brow\(").unwrap();
+        let mut whys: Vec<String> = Vec::new();
+        // What Plain shows of a why argument: the plain twin of Why::both(text, plain), or
+        // the sentence itself.
+        let plain_why = |a: &str| -> Option<String> {
+            match a.trim().strip_prefix("Why::both(") {
+                Some(rest) => call_args(rest, 0).get(1).and_then(|p| literal(p)),
+                None => literal(a),
+            }
+        };
+        for m in row.find_iter(code) {
+            let args = call_args(code, m.end());
+            if let Some(pair) = args.get(3) {
+                let inner = call_args(pair.trim_start_matches('('), 0);
+                titles.extend(inner.iter().filter_map(|a| literal(a)));
+            }
+            whys.extend(args.get(4).and_then(|a| plain_why(a)));
+        }
+        // The why arguments: bad(text, plain, why, fix), optional(text, plain, why, fix),
+        // missing(what, ok, bad, why, fix, items).
+        for (call, i) in [(".bad(", 2), (".optional(", 2), (".missing(", 3)] {
+            for (at, _) in code.match_indices(call) {
+                let args = call_args(code, at + call.len());
+                whys.extend(args.get(i).and_then(|a| plain_why(a)));
+            }
+        }
+        let app_why = code.find("const APP_WHY").unwrap();
+        let app_why = &code[app_why..app_why + code[app_why..].find(";\n").unwrap()];
+        whys.extend(plain_why(app_why.split_once("= ").unwrap().1));
+        assert!(whys.len() >= 30, "found only {} whys", whys.len());
+        let bad: Vec<&String> = whys.iter().filter(|w| !crate::plain::is_plain(w)).collect();
+        assert!(bad.is_empty(), "whys that aren't plain: {bad:#?}");
+        // plain_app's own names.
+        let from = code.find("fn plain_app").unwrap();
+        let body = &code[from..code[from..].find("\n}\n").unwrap() + from];
+        let names = regex::Regex::new(r#"=> "([^"]+)""#).unwrap();
+        titles.extend(names.captures_iter(body).map(|c| c[1].to_owned()));
+        assert!(titles.len() >= 60, "found only {}", titles.len());
+        for t in titles {
+            assert!(!t.is_empty());
+            assert!(t.starts_with(|c: char| c.is_uppercase()), "{t}");
+            assert!(t.chars().count() < 80, "{t}");
+            assert!(crate::plain::is_plain(&t), "{t}");
+        }
+    }
+
+    /// A problem's plain fix is set exactly for the fixes with no button.
+    #[test]
+    fn a_problem_carries_its_plain_fix() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = paths_in(t.path(), &t.path().join("dotfiles"));
+        let ui = ui::Recorder::default();
+        let mut f = Found {
+            paths: &paths,
+            ui: &ui,
+            problems: 0,
+            why: BTreeMap::new(),
+            missing_tools: vec![],
+            brave_missing: vec![],
+            app_tag: String::new(),
+            nvidia: (String::new(), true),
+            dev: true,
+        };
+        f.bad("a", "A", "Why.", Some(Fix::NvidiaKernel));
+        f.bad("b", "B", "Why.", Some(Fix::Install));
+        let rows: Vec<(String, Option<String>, bool)> = ui
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Check {
+                    plain,
+                    plain_fix,
+                    dev,
+                    ..
+                } => Some((plain, plain_fix, dev)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "A".to_owned(),
+                    Some("Install Ubuntu's updates, then restart".to_owned()),
+                    true
+                ),
+                ("B".to_owned(), None, true),
+            ]
+        );
+    }
+
     /// Every sentence the check gives for a problem is a plain sentence: a capital first,
     /// a full stop last, and short enough to read at a glance.
     #[test]
@@ -2628,8 +3357,22 @@ Package files:
         // the window does), isn't even asked.
         let ui = ui::Recorder::answering(vec![Answer::No]);
         let mut why = BTreeMap::new();
-        why.insert(Fix::Install, vec!["fonts missing".to_owned()]);
-        why.insert(Fix::Ssh, vec!["commits aren't signed".to_owned()]);
+        why.insert(
+            Fix::Install,
+            vec![(
+                "fonts missing".to_owned(),
+                "Fonts are missing".to_owned(),
+                false,
+            )],
+        );
+        why.insert(
+            Fix::Ssh,
+            vec![(
+                "commits aren't signed".to_owned(),
+                "Your work isn't signed".to_owned(),
+                false,
+            )],
+        );
         let f = Found {
             paths: &paths,
             ui: &ui,
@@ -2639,6 +3382,7 @@ Package files:
             brave_missing: vec![],
             app_tag: String::new(),
             nvidia: (String::new(), false),
+            dev: false,
         };
         fix(
             &f,
@@ -2649,7 +3393,7 @@ Package files:
             .events()
             .into_iter()
             .filter_map(|e| match e {
-                Event::Begin { id, label } => Some((id, label)),
+                Event::Begin { id, label, .. } => Some((id, label)),
                 _ => None,
             })
             .collect();
@@ -2677,6 +3421,104 @@ Package files:
             "{ends:?}"
         );
         assert_eq!(ui.asked.lock().unwrap().len(), 1); // only dot install was asked about
+    }
+
+    /// Every fix step the window lists reads in plain words when shown in Plain mode.
+    #[test]
+    fn step_names_are_plain_when_shown() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = paths_in(t.path(), &t.path().join("dotfiles"));
+        // Nothing is answered, so every step is asked about and none runs.
+        let ui = ui::Recorder::default();
+        let why = [
+            Fix::Pull,
+            Fix::Tools,
+            Fix::Sources,
+            Fix::App,
+            Fix::Apps,
+            Fix::Install,
+            Fix::Ssh,
+            Fix::BraveExt,
+            Fix::Backups,
+            Fix::GhKeys,
+            Fix::Save,
+        ]
+        .into_iter()
+        .map(|f| (f, vec![("a".to_owned(), "A".to_owned(), false)]))
+        .collect();
+        let f = Found {
+            paths: &paths,
+            ui: &ui,
+            problems: 11,
+            why,
+            missing_tools: vec!["bat".to_owned()],
+            brave_missing: vec![],
+            app_tag: String::new(),
+            nvidia: (String::new(), false),
+            dev: false,
+        };
+        fix(
+            &f,
+            &Root::scripted(&[]),
+            &Style::choose(false, true, "", ""),
+        );
+        let names = ui.step_names();
+        assert!(names.len() >= 20, "{names:?}");
+        for n in names {
+            assert!(crate::plain::is_plain(n.shown(true)), "{n:?}");
+        }
+    }
+
+    /// A step carries the plain titles of the problems it fixes and how many developer
+    /// ones it fixes too; its technical lines still list both.
+    #[test]
+    fn fixing_carries_plain_fixes_and_dev_count() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = paths_in(t.path(), &t.path().join("dotfiles"));
+        let ui = ui::Recorder::answering(vec![Answer::No]);
+        let mut f = Found {
+            paths: &paths,
+            ui: &ui,
+            problems: 0,
+            why: BTreeMap::new(),
+            missing_tools: vec![],
+            brave_missing: vec![],
+            app_tag: String::new(),
+            nvidia: (String::new(), false),
+            dev: false,
+        };
+        f.bad(
+            "ONLYOFFICE: missing",
+            "ONLYOFFICE isn't installed",
+            "Why.",
+            Some(Fix::Install),
+        );
+        f.dev = true;
+        f.bad(
+            "build tools: missing",
+            "Tools for building apps are missing",
+            "Why.",
+            Some(Fix::Install),
+        );
+        fix(
+            &f,
+            &Root::scripted(&[]),
+            &Style::choose(false, true, "", ""),
+        );
+        let fixing = ui
+            .events()
+            .into_iter()
+            .find_map(|e| match e {
+                Event::Fixing(x) => Some(x),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(fixing.plain_fixes, ["ONLYOFFICE isn't installed"]);
+        assert_eq!(fixing.dev_fixes, 1);
+        assert_eq!(
+            fixing.fixes,
+            ["ONLYOFFICE: missing", "build tools: missing"]
+        );
     }
 
     #[test]

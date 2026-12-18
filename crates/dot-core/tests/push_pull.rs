@@ -128,6 +128,31 @@ fn push_commits_and_pushes_both_with_their_messages() {
 }
 
 #[test]
+fn step_names_are_plain_when_shown() {
+    let w = world();
+    std::fs::write(w.paths.dotfiles.join("README.md"), "changed\n").unwrap();
+    std::fs::write(w.paths.vault.join("today.md"), "notes").unwrap();
+    let ui = Recorder::default();
+    let with_snapshots = push::Options {
+        snapshot: true,
+        ..opts(true)
+    };
+    assert_eq!(push::run(&w.paths, &ui, &with_snapshots), 0);
+    let pushed = ui.step_names();
+    git(&w.other, &["pull", "-q"]);
+    commit(&w.other, "o.txt", "x", "Other");
+    git(&w.other, &["push", "-q"]);
+    let ui = Recorder::default();
+    assert_eq!(pull::run(&w.paths, &ui).code, 0);
+    let names: Vec<_> = pushed.into_iter().chain(ui.step_names()).collect();
+    // Asking GitHub, the snapshots, saving each repo, updating each repo.
+    assert!(names.len() >= 7, "{names:?}");
+    for n in names {
+        assert!(dot_core::plain::is_plain(n.shown(true)), "{n:?}");
+    }
+}
+
+#[test]
 fn push_shows_what_it_would_save_and_asks_first() {
     let w = world();
     std::fs::write(w.paths.dotfiles.join("README.md"), "changed\n").unwrap();

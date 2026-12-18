@@ -245,6 +245,7 @@ dependencies = [
  "dot-core",
  "gtk4",
  "libadwaita",
+ "tempfile",
  "vte4",
 ]
 

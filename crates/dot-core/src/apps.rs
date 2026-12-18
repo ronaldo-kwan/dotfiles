@@ -13,7 +13,7 @@ use crate::choices::list_of;
 use crate::fonts;
 use crate::root::Root;
 use crate::step::{Ctx, cmd, have, output};
-use crate::ui::{Answer, Event, Outcome, Question};
+use crate::ui::{Answer, Event, Outcome, Question, StepName};
 use dot_privileged::{AptAction, DebconfAnswer, Op, UfwRule, ops::to_hex};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -302,6 +302,32 @@ pub fn is_app(e: &Entry) -> bool {
 /// A step's title: "Install: Google Chrome", "Set up: the login screen…".
 pub fn title(e: &Entry) -> String {
     format!("{}: {}", e.verb, e.name)
+}
+
+/// A step's name for the window: its plain words when the name has paths or commands.
+pub fn step_name(e: &Entry) -> StepName {
+    let plain = match e.name {
+        "Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more: setup/apt-packages.txt)" => {
+            Some("Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more)")
+        }
+        "Development tools for the dot app (Rust, GTK 4: setup/dev-packages.txt)" => {
+            Some("Development tools for the Dotfiles app (Rust, GTK 4)")
+        }
+        "Docker without sudo (you in the docker group)" => {
+            Some("Docker without asking for a password (you in the docker group)")
+        }
+        "weekly automatic updates (/etc/cron.weekly/system-update)" => {
+            Some("weekly automatic updates")
+        }
+        "monthly clean-up of unused packages (/etc/cron.monthly/system-cleanup)" => {
+            Some("monthly clean-up of unused packages")
+        }
+        _ => None,
+    };
+    StepName::maybe_plain(
+        title(e),
+        plain.map(|p| format!("{}: {p}", e.verb)).as_deref(),
+    )
 }
 
 /// The name without what's in brackets: "Claude Code".
@@ -2433,18 +2459,19 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
             .position(|e| !is_app(e))
             .unwrap_or(entries.len())
     });
-    let mut titles: Vec<String> = entries.iter().map(title).collect();
+    let mut titles: Vec<StepName> = entries.iter().map(step_name).collect();
     if let Some(at) = queue_at {
-        titles.insert(at, TOGETHER.into());
+        titles.insert(at, StepName::new(TOGETHER));
     }
     ui.event(Event::Plan(titles));
 
     let mut results = Vec::new();
     let mut step = 0;
-    let mut begin = |label: &str| {
+    let mut begin = |label: &str, plain: Option<String>| {
         ui.event(Event::Begin {
             id: step.to_string(),
             label: label.into(),
+            plain,
         });
         step += 1;
         (step - 1, std::time::Instant::now())
@@ -2458,11 +2485,11 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
     };
     for (i, e) in entries.iter().enumerate() {
         if Some(i) == queue_at {
-            let b = begin(TOGETHER);
+            let b = begin(TOGETHER, None);
             end(b, TOGETHER.into(), apps.run_queued(&entries));
         }
         let label = title(e);
-        let b = begin(&label);
+        let b = begin(&label, step_name(e).plain);
         let outcome = match &status[i] {
             None => Outcome::Skipped("not chosen".into()),
             Some(at_start) => {
@@ -2489,7 +2516,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         end(b, label, outcome);
     }
     if queue_at == Some(entries.len()) {
-        let b = begin(TOGETHER);
+        let b = begin(TOGETHER, None);
         end(b, TOGETHER.into(), apps.run_queued(&entries));
     }
     let failed = results

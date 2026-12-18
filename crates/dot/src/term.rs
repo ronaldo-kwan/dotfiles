@@ -199,7 +199,7 @@ impl Ui for Terminal {
                     Outcome::Failed(why) => println!("    {}✘ failed ({why}){}{when}", s.err, s.n),
                 }
             }
-            Event::Begin { id, label } if id == "snapshot" && Terminal::interactive() => {
+            Event::Begin { id, label, .. } if id == "snapshot" && Terminal::interactive() => {
                 println!("{}{label}…{}", s.dim, s.n);
             }
             Event::Begin { .. } | Event::End { .. } => {}
@@ -230,6 +230,7 @@ impl Ui for Terminal {
                 text,
                 why,
                 fix,
+                ..
             } => {
                 let fix = fix.map_or_else(String::new, |f| format!(" {}→ {f}{}", s.dim, s.n));
                 match mark {

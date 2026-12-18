@@ -14,6 +14,7 @@ pub mod git;
 pub mod install;
 pub mod links;
 pub mod paths;
+pub mod plain;
 pub mod pull;
 pub mod push;
 pub mod pyjson;
