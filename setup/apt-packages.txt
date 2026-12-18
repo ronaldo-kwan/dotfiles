@@ -4,15 +4,15 @@ deja-dup                       # Backups
 rclone                         # lets Backups reach Google Drive
 gnome-shell-extension-manager  # Extension Manager
 gnome-software                 # Software (GNOME's app store)
-gnome-software-plugin-flatpak  # shows Flathub apps in Software
+gnome-software-plugin-flatpak  # Flathub apps in Software, lets Software find and install them too
 gnome-tweaks                   # Tweaks
-gnome-backgrounds              # GNOME's own wallpapers
-sound-theme-freedesktop        # GNOME's sounds (the "freedesktop" sound theme)
+gnome-backgrounds              # GNOME's own wallpapers, more to pick from in Settings
+sound-theme-freedesktop        # GNOME's sounds, for alerts and screenshots (the "freedesktop" sound theme)
 qbittorrent                    # qBittorrent
 vlc                            # VLC media player
 vainfo                         # checks video hardware acceleration
 fonts-roboto                   # Roboto, the desktop font (Roboto Mono comes from dot install)
-ubuntu-restricted-extras       # codecs and Microsoft fonts (asks you to accept a font licence)
+ubuntu-restricted-extras       # codecs and Microsoft fonts, plays more kinds of video and music (asks you to accept a font licence)
 docker.io                      # Docker, for containers (Storyteller)
 docker-compose-v2              # docker compose
 -localsend

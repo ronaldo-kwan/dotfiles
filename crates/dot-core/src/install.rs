@@ -550,6 +550,11 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
         .output_of(cmd("gnome-extensions", &["list"]))
         .unwrap_or_default();
     for uuid in setup_list(ctx, "gnome-extensions.txt") {
+        // Switched off on the Add-ons page: left as it is.
+        if ctx.choices.extension_off_here(&uuid) {
+            ctx.line(format!("{uuid}: switched off on this computer, left off"));
+            continue;
+        }
         let was_there = there.lines().any(|l| l.trim() == uuid);
         let reinstall = env_on("REINSTALL_EXTENSIONS")
             || REINSTALL_EXTENSIONS.load(std::sync::atomic::Ordering::Relaxed);

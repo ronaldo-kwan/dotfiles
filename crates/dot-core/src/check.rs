@@ -1116,9 +1116,10 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
         );
     }
     if let Some(enabled) = enabled {
+        // Not one switched off on this computer (the Add-ons page's switch).
         let missing: Vec<String> = list("gnome-extensions.txt")
             .into_iter()
-            .filter(|u| !enabled.lines().any(|l| l == u))
+            .filter(|u| !enabled.lines().any(|l| l == u) && !choices.extension_off_here(u))
             .collect();
         f.missing(
             "GNOME extensions enabled",

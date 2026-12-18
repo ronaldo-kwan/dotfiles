@@ -131,6 +131,56 @@ pub fn left_off_here(choices: Option<&str>, word: &str) -> Option<String> {
     Some(out)
 }
 
+/// The choices file after a GNOME extension is switched on or off on the Add-ons page:
+/// off adds "-ext:<uuid>" (dot install and Health then leave it off), on takes it away.
+/// None: there's no file and nothing to write.
+pub fn choices_after_switch(choices: Option<&str>, uuid: &str, on: bool) -> Option<String> {
+    let word = crate::choices::extension_word(uuid);
+    if on {
+        not_left_off(choices, &word)
+    } else {
+        left_off_here(choices, &word)
+    }
+}
+
+/// Switches a saved GNOME extension on or off on this computer (gnome-extensions), then
+/// remembers it in the choices file ([`choices_after_switch`]).
+pub fn switch_extension(paths: &Paths, uuid: &str, on: bool) -> Result<(), String> {
+    let verb = if on { "enable" } else { "disable" };
+    let out = Command::new("gnome-extensions")
+        .args([verb, uuid])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("gnome-extensions {verb}: {e}"))?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(if said.is_empty() {
+            format!("gnome-extensions {verb} {uuid} didn't work")
+        } else {
+            said
+        });
+    }
+    remember_switch(paths, uuid, on)
+}
+
+/// Writes down in the choices file that a GNOME extension is switched on or off here
+/// ([`choices_after_switch`]), without switching it (Download clears an "off" first, so
+/// dot install doesn't leave it out).
+pub fn remember_switch(paths: &Paths, uuid: &str, on: bool) -> Result<(), String> {
+    let file = paths.choices_file();
+    let before = std::fs::read_to_string(&file).ok();
+    if let Some(text) = choices_after_switch(before.as_deref(), uuid, on)
+        && Some(&text) != before.as_ref()
+    {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&file, text)
+            .map_err(|e| format!("couldn't write {}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
 /// No "-word" line for it in the choices file (other words on such a line stay).
 pub fn not_left_off(choices: Option<&str>, word: &str) -> Option<String> {
     let text = choices?;

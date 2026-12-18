@@ -794,3 +794,24 @@ fn remembered_sections_and_commands() {
         "/usr\n/usr/bin\n/usr/share/fonts/x.ttf\n/usr/bin/sub/x\n"
     ));
 }
+
+#[test]
+fn switching_an_extension_off_and_on_again() {
+    let uuid = "caffeine@patapon.info";
+    // No choices file: off makes one with just that line; on leaves nothing to write.
+    let off = choices_after_switch(None, uuid, false);
+    assert_eq!(off.as_deref(), Some("-ext:caffeine@patapon.info\n"));
+    assert_eq!(choices_after_switch(None, uuid, true), None);
+    // The website's choices stay; on again takes only that line away.
+    let file = "desktop terminal\n-pkg:vlc\n";
+    let off = choices_after_switch(Some(file), uuid, false).unwrap();
+    assert_eq!(
+        off,
+        "desktop terminal\n-pkg:vlc\n-ext:caffeine@patapon.info\n"
+    );
+    assert!(Choices::from("", "", Some(off.clone())).extension_off_here(uuid));
+    assert!(Choices::from("", "", Some(off.clone())).chosen("desktop"));
+    assert_eq!(choices_after_switch(Some(&off), uuid, true).unwrap(), file);
+    // Off twice is still one line.
+    assert_eq!(choices_after_switch(Some(&off), uuid, false).unwrap(), off);
+}

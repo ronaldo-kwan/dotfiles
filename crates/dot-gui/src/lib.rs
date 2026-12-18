@@ -124,6 +124,21 @@ const CSS: &str = "
 .health-icon { min-width: 30px; min-height: 30px; border-radius: 9px; background-color: alpha(currentColor, 0.08); }
 .health-icon.bad { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .app-card { padding: 4px 8px 4px 4px; min-height: 44px; }
+.addon-card { padding: 4px 14px 4px 4px; }
+.addon-tile { min-width: 36px; min-height: 36px; border-radius: 10px; color: #ffffff; }
+.addon-tile.blue { background-color: #3584e4; }
+.addon-tile.green { background-color: #26a269; }
+.addon-tile.orange { background-color: #e66100; }
+.addon-tile.red { background-color: #c64600; }
+.addon-tile.purple { background-color: #9141ac; }
+.addon-tile.teal { background-color: #2190a4; }
+.addon-tile.brown { background-color: #865e3c; }
+.addon-tile.yellow { background-color: #e5a50a; }
+.addon-tile.slate { background-color: #5e5c64; }
+.addon-chip { padding: 2px 10px; border-radius: 999px; font-size: 0.85em; font-weight: 700; background-color: alpha(currentColor, 0.1); }
+.addon-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
+.addon-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
+.small-pill { padding: 4px 16px; min-height: 30px; }
 .app-card-name { font-weight: 600; }
 .app-action { min-width: 32px; min-height: 32px; padding: 0; border-radius: 9px; }
 .app-action.download { background-color: #3584e4; color: #ffffff; }
