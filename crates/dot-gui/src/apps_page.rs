@@ -29,6 +29,41 @@ pub(crate) struct SearchName {
     pub(crate) kind: &'static str,
     pub(crate) page: &'static str,
     pub(crate) hidden_in_plain: bool,
+    pub(crate) look: Look,
+}
+
+/// A search result's picture: an app's own icon, or a coloured tile with a symbol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Look {
+    Icon(String),
+    Tile(&'static str, &'static str),
+}
+
+/// A search result's picture, small enough for the sidebar: an app's own icon when the
+/// theme has it, else a tile.
+pub(crate) fn small_look(look: &Look) -> gtk::Widget {
+    match look {
+        Look::Icon(name)
+            if name.starts_with('/')
+                || gtk::gdk::Display::default()
+                    .is_some_and(|d| gtk::IconTheme::for_display(&d).has_icon(name)) =>
+        {
+            let image = icon(Some(name), "dot-apps-symbolic");
+            image.set_pixel_size(28);
+            image.upcast()
+        }
+        Look::Icon(_) => small_tile(("dot-apps-symbolic", "slate")).upcast(),
+        Look::Tile(icon, colour) => small_tile((icon, colour)).upcast(),
+    }
+}
+
+fn small_tile(look: (&str, &str)) -> gtk::Box {
+    let t = tile(look);
+    t.add_css_class("small");
+    if let Some(image) = t.first_child().and_downcast::<gtk::Image>() {
+        image.set_pixel_size(16);
+    }
+    t
 }
 
 /// The Add-ons page's sentence under its title: how many extensions are on, and how many
@@ -104,7 +139,7 @@ fn look(text: &str, looks: Looks) -> (&'static str, &'static str) {
 }
 
 /// An add-on's coloured tile with its icon.
-fn tile((icon, colour): (&str, &str)) -> gtk::Box {
+pub(crate) fn tile((icon, colour): (&str, &str)) -> gtk::Box {
     let tile = gtk::Box::builder()
         .valign(gtk::Align::Center)
         .halign(gtk::Align::Start)
@@ -482,6 +517,14 @@ impl AppsPage {
         read.apps
             .iter()
             .map(|a| SearchName {
+                look: match (a.category.shelf(), &a.icon) {
+                    (Shelf::Apps, Some(icon)) => Look::Icon(icon.clone()),
+                    (Shelf::Apps, None) => Look::Tile("dot-apps-symbolic", "slate"),
+                    (Shelf::AddOns, _) => {
+                        let (icon, colour) = addon_look(a);
+                        Look::Tile(icon, colour)
+                    }
+                },
                 name: display_name(a, mode),
                 kind: match a.category.shelf() {
                     Shelf::Apps => "App",
@@ -498,6 +541,10 @@ impl AppsPage {
                 kind: "GNOME extension",
                 page: "addons",
                 hidden_in_plain: false,
+                look: {
+                    let (icon, colour) = extension_look(e);
+                    Look::Tile(icon, colour)
+                },
             }))
             .collect()
     }
@@ -1613,9 +1660,11 @@ fn with_output(e: String, ui: &Recorder) -> String {
         .map(|ev| {
             ev.iter()
                 .filter_map(|e| match e {
-                    Event::Output(l) | Event::Line(l) | Event::Error(l) | Event::Warn(l) => {
-                        Some(l.clone())
-                    }
+                    Event::Output(l)
+                    | Event::Line(l)
+                    | Event::Changed(l)
+                    | Event::Error(l)
+                    | Event::Warn(l) => Some(l.clone()),
                     _ => None,
                 })
                 .collect()

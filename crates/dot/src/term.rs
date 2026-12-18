@@ -217,7 +217,7 @@ impl Ui for Terminal {
                 println!("      {}│ {t}{}", s.dim, s.n);
             }
             Event::Text(t) | Event::Output(t) => println!("{t}"),
-            Event::Line(l) => println!("    {l}"),
+            Event::Line(l) | Event::Changed(l) => println!("    {l}"),
             Event::Preview(previews) => {
                 for p in &previews {
                     self.preview(p);
@@ -283,7 +283,7 @@ impl Ui for Terminal {
                 if !done.is_empty() {
                     println!("{}Already done: {}{}", s.dim, done.join(", "), s.n);
                 }
-                let labels: Vec<&str> = items.iter().map(|(_, l)| l.as_str()).collect();
+                let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
                 let ticked = vec![true; labels.len()];
                 match dialoguer::MultiSelect::with_theme(&theme)
                     .items(&labels)
@@ -291,7 +291,7 @@ impl Ui for Terminal {
                     .interact_opt()
                 {
                     Ok(Some(chosen)) => {
-                        Answer::Picked(chosen.into_iter().map(|i| items[i].0.clone()).collect())
+                        Answer::Picked(chosen.into_iter().map(|i| items[i].id.clone()).collect())
                     }
                     _ => Answer::Cancel,
                 }

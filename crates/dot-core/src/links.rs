@@ -130,9 +130,11 @@ pub fn link_configs(ctx: &Ctx) -> Outcome {
         ));
     } else {
         let mut elsewhere = Vec::new();
+        let mut made = 0;
         for f in &files {
             match link(&home.join(&f.rel), &f.source) {
-                Ok(()) => {}
+                Ok(true) => made += 1,
+                Ok(false) => {}
                 Err(LinkError::Elsewhere) => elsewhere.push(ctx.tilde(&home.join(&f.rel))),
                 Err(LinkError::Io(e)) => {
                     ctx.warn(format!("{}: {e}", ctx.tilde(&home.join(&f.rel))));
@@ -147,7 +149,14 @@ pub fn link_configs(ctx: &Ctx) -> Outcome {
             ));
             failed = true;
         }
-        ctx.did(format!("linked: {}", packages.join(" ")));
+        ctx.line(format!("linked: {}", packages.join(" ")));
+        if made > 0 {
+            ctx.did(if made == 1 {
+                "1 new settings file linked".to_owned()
+            } else {
+                format!("{made} new settings files linked")
+            });
+        }
     }
 
     // bat reads its themes from a cache: add the Catppuccin one from ~/.config/bat/themes.
@@ -175,13 +184,14 @@ enum LinkError {
 /// to the same file written another way is replaced. Relative from where the folders really
 /// are: a link is followed from the folder it's in, so with ~/.config a link to somewhere
 /// else, "../.." from ~/.config/bat would climb from there instead.
-fn link(target: &Path, source: &Path) -> Result<(), LinkError> {
+/// Links `target` to `source`. True when it made the link, false when it was there already.
+fn link(target: &Path, source: &Path) -> Result<bool, LinkError> {
     let dir = target.parent().expect("in the home folder");
     std::fs::create_dir_all(dir).map_err(LinkError::Io)?;
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let want = relative(&real(dir), &real(source));
     match std::fs::read_link(target) {
-        Ok(now) if now == want => return Ok(()),
+        Ok(now) if now == want => return Ok(false),
         Ok(_) => {
             let same = std::fs::canonicalize(target).ok() == std::fs::canonicalize(source).ok();
             if !same {
@@ -192,7 +202,8 @@ fn link(target: &Path, source: &Path) -> Result<(), LinkError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(LinkError::Io(e)),
     }
-    std::os::unix::fs::symlink(&want, target).map_err(LinkError::Io)
+    std::os::unix::fs::symlink(&want, target).map_err(LinkError::Io)?;
+    Ok(true)
 }
 
 /// Does bat know its Catppuccin theme? (It reads themes from a cache that `batcat cache

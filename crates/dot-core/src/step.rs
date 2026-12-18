@@ -22,10 +22,11 @@ impl Ctx<'_> {
         self.ui.event(Event::Line(text.into()));
     }
 
-    /// What the step just changed: silent in a dry run, where its "would …" lines say it.
+    /// What the step just changed (only when it really changed something): silent in a dry
+    /// run, where its "would …" lines say it.
     pub fn did(&self, text: impl Into<String>) {
         if !self.dry_run {
-            self.line(text);
+            self.ui.event(Event::Changed(text.into()));
         }
     }
 
@@ -231,13 +232,13 @@ impl Ctx<'_> {
     /// first time, a file of yours there is kept as <name>.orig (your file from before the
     /// dotfiles, never replaced later: apps rewrite their settings, so they differ again
     /// each run); after that, the one replaced is kept as <name>.prev. `say`: a line
-    /// naming it.
-    pub fn put_file(&self, src: &Path, dst: &Path, say: bool) -> Result<(), String> {
+    /// naming it, when it changed. True when it changed (or in a dry run, would).
+    pub fn put_file(&self, src: &Path, dst: &Path, say: bool) -> Result<bool, String> {
         // As bytes, not text: some are binary (qBittorrent's theme is a zip file).
         let saved = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
         let text = fill_home_bytes(&saved, &self.paths.home);
         if dst.is_file() && std::fs::read(dst).is_ok_and(|now| now == text) {
-            return Ok(());
+            return Ok(false);
         }
         let orig = std::path::PathBuf::from(format!("{}.orig", dst.display()));
         let keep = if std::fs::symlink_metadata(&orig).is_ok() {
@@ -253,7 +254,7 @@ impl Ctx<'_> {
                 String::new()
             };
             self.line(format!("would write {}{kept}", self.tilde(dst)));
-            return Ok(());
+            return Ok(true);
         }
         let dir = dst.parent().expect("a file's folder");
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -262,9 +263,9 @@ impl Ctx<'_> {
         }
         std::fs::write(dst, text).map_err(|e| format!("{}: {e}", self.tilde(dst)))?;
         if say {
-            self.line(self.tilde(dst));
+            self.did(self.tilde(dst));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Runs a long, noisy command (flatpak install) with only a line saying what it does;

@@ -13,7 +13,7 @@ use crate::choices::list_of;
 use crate::fonts;
 use crate::root::Root;
 use crate::step::{Ctx, cmd, have, output};
-use crate::ui::{Answer, Event, Outcome, Question, StepName};
+use crate::ui::{Answer, CheckItem, Event, Outcome, Question, StepName};
 use dot_privileged::{AptAction, DebconfAnswer, Op, UfwRule, ops::to_hex};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -328,6 +328,137 @@ pub fn step_name(e: &Entry) -> StepName {
         title(e),
         plain.map(|p| format!("{}: {p}", e.verb)).as_deref(),
     )
+}
+
+/// Each entry (by its name) in plain words, and a short line on what it is or does: for the
+/// window's checklist. (Every entry has one: a test checks.)
+const PLAIN: &[(&str, &str, &str)] = &[
+    ("Google Chrome", "Google Chrome", "Google's web browser"),
+    (
+        "Brave Origin",
+        "Brave Origin",
+        "A web browser that keeps what you do private",
+    ),
+    ("VS Code", "VS Code", "Microsoft's editor for writing code"),
+    (
+        "Claude Desktop",
+        "Claude Desktop",
+        "Claude, in an app of its own",
+    ),
+    (
+        "Claude Code (the claude command)",
+        "Claude Code",
+        "Claude in the terminal, for coding",
+    ),
+    (
+        "ChatGPT (with Codex)",
+        "ChatGPT",
+        "OpenAI's app, with Codex",
+    ),
+    (
+        "Proton VPN",
+        "Proton VPN",
+        "Keeps your connection private on any network",
+    ),
+    (
+        "OBS Studio",
+        "OBS Studio",
+        "Records and streams your screen",
+    ),
+    (
+        "ONLYOFFICE",
+        "ONLYOFFICE",
+        "Opens and edits Word, Excel and PowerPoint files",
+    ),
+    ("Steam", "Steam", "Your games"),
+    (
+        "Ubuntu apps (VLC, qBittorrent, Tweaks, Backups, codecs and more: setup/apt-packages.txt)",
+        "Ubuntu apps",
+        "VLC, qBittorrent, Tweaks, Backups, codecs and more",
+    ),
+    (
+        "Development tools for the dot app (Rust, GTK 4: setup/dev-packages.txt)",
+        "Tools to build the Dotfiles app",
+        "Rust and GTK 4, for working on this app",
+    ),
+    (
+        "NVIDIA graphics driver",
+        "NVIDIA graphics driver",
+        "Gets the most from your NVIDIA card",
+    ),
+    (
+        "Steam on the NVIDIA card (32-bit library, shortcut)",
+        "Steam on the NVIDIA card",
+        "Games run on the faster graphics card",
+    ),
+    (
+        "Docker on the NVIDIA card (NVIDIA Container Toolkit)",
+        "Docker on the NVIDIA card",
+        "Lets Docker use the graphics card",
+    ),
+    (
+        "Docker without sudo (you in the docker group)",
+        "Docker without a password",
+        "Run Docker without typing your password each time",
+    ),
+    (
+        "weekly automatic updates (/etc/cron.weekly/system-update)",
+        "weekly updates",
+        "Ubuntu and your apps update themselves once a week",
+    ),
+    (
+        "monthly clean-up of unused packages (/etc/cron.monthly/system-cleanup)",
+        "a monthly clean-up",
+        "Removes what nothing uses any more, once a month",
+    ),
+    (
+        "the login screen: blurred wallpaper, dark theme, blue accent, Roboto",
+        "the login screen",
+        "Blurred wallpaper, dark theme, blue accent and Roboto",
+    ),
+    (
+        "the firewall (ufw), blocking connections from outside",
+        "the firewall",
+        "Blocks connections from outside",
+    ),
+    (
+        "Cloudflare's DNS (1.1.1.1), encrypted",
+        "Cloudflare's private lookups",
+        "Finds websites through Cloudflare, encrypted",
+    ),
+    (
+        "Ubuntu's Snap Firefox (you use the Flatpak one)",
+        "Ubuntu's Snap Firefox",
+        "Not needed: you use the Flatpak one",
+    ),
+];
+
+/// An entry on the window's checklist: its words in the terminal, in plain words (with what
+/// it does to it: "Switch on the firewall"), and a line on what it is.
+pub fn check_item(i: usize, e: &Entry) -> CheckItem {
+    let (plain, about) = plain_words(e);
+    let verb = |text: &str| {
+        if e.verb == "Install" {
+            text.to_owned()
+        } else {
+            format!("{} {text}", e.verb)
+        }
+    };
+    CheckItem {
+        id: i.to_string(),
+        label: verb(e.name),
+        plain: verb(plain),
+        about: about.to_owned(),
+        kind: e.choice.to_owned(),
+    }
+}
+
+/// An entry's name in plain words, and its line on what it is.
+fn plain_words(e: &Entry) -> (&'static str, &'static str) {
+    PLAIN
+        .iter()
+        .find(|(name, _, _)| *name == e.name)
+        .map_or((short(e.name), ""), |(_, p, a)| (*p, *a))
 }
 
 /// The name without what's in brackets: "Claude Code".
@@ -1772,6 +1903,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_entry_has_plain_words_for_the_checklist() {
+        for (i, e) in entries().iter().enumerate() {
+            let item = check_item(i, e);
+            assert!(
+                PLAIN.iter().any(|(name, _, _)| *name == e.name),
+                "no plain words for {}",
+                e.name
+            );
+            assert!(crate::plain::is_plain(&item.plain), "{}", item.plain);
+            assert!(crate::plain::is_plain(&item.about), "{}", item.about);
+            assert!(!item.about.is_empty());
+        }
+        let firewall = entries()
+            .into_iter()
+            .position(|e| e.choice == "firewall")
+            .unwrap();
+        let item = check_item(firewall, &entries()[firewall]);
+        assert_eq!(item.plain, "Switch on the firewall");
+        assert_eq!(
+            item.label,
+            "Switch on the firewall (ufw), blocking connections from outside"
+        );
+        assert_eq!(item.kind, "firewall");
+    }
+
+    #[test]
     fn rust_and_cargo_deb_versions() {
         assert!(version_at_least("1.93.1", "1.93"));
         assert!(version_at_least("1.93", "1.93.0"));
@@ -2411,25 +2568,24 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         for (i, e) in entries.iter().enumerate() {
             match status[i] {
                 Some(Status::Todo) => {
-                    let label = if e.verb == "Install" {
-                        e.name.to_owned()
-                    } else {
-                        format!("{} {}", e.verb, e.name)
-                    };
-                    items.push((i.to_string(), label));
+                    items.push(check_item(i, e));
                     if e.choice == "pkg:*" && !installed("ubuntu-restricted-extras") {
-                        items.push((
-                            "licence".into(),
-                            "Accept the Microsoft fonts licence (needed for the codecs)".into(),
-                        ));
+                        items.push(CheckItem {
+                            id: "licence".into(),
+                            label: "Accept the Microsoft fonts licence (needed for the codecs)"
+                                .into(),
+                            plain: "Accept the Microsoft fonts licence".into(),
+                            about: "The codecs need it: you agree to it here, once".into(),
+                            kind: "licence".into(),
+                        });
                     }
                 }
-                Some(Status::Done) => done.push(short(e.name).to_owned()),
+                Some(Status::Done) => done.push(plain_words(e).0.to_owned()),
                 _ => {}
             }
         }
         if !items.is_empty() {
-            let offered_licence = items.iter().any(|(id, _)| id == "licence");
+            let offered_licence = items.iter().any(|i| i.id == "licence");
             match ui.ask(Question::Checklist {
                 title: "Choose what to set up".into(),
                 items,

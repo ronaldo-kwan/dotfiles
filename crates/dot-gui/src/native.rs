@@ -14,7 +14,7 @@ use dot_core::git;
 use dot_core::pull::{self, Pulled};
 use dot_core::root::Root;
 use dot_core::style::Style;
-use dot_core::ui::{self as core_ui, Answer, Event, Mark, Outcome, Preview, Question};
+use dot_core::ui::{self as core_ui, Answer, CheckItem, Event, Mark, Outcome, Preview, Question};
 use dot_core::{apps, check, install, push, upgrade};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
@@ -395,6 +395,7 @@ impl Page {
                 Event::End { id, outcome } => f.end_step(id, outcome),
                 // Still under Details too.
                 Event::Line(l) => f.line(l),
+                Event::Changed(c) => f.changed(c),
                 Event::Text(t) if f.text(t) => return,
                 Event::Done(_) if f.done_message() => return,
                 Event::Header { lines, .. } => f.header(lines),
@@ -518,7 +519,7 @@ impl Page {
                 self.messages.set_visible(true);
             }
             // A step's own lines go with the commands' output, under Details.
-            Event::Output(line) | Event::Line(line) => {
+            Event::Output(line) | Event::Line(line) | Event::Changed(line) => {
                 let mut end = self.log.end_iter();
                 self.log.insert(&mut end, &format!("{line}\n"));
                 let mark = self.log.create_mark(None, &self.log.end_iter(), false);
@@ -919,7 +920,7 @@ pub(crate) fn ask_save(slot: &gtk::Box, message: &str, send: impl Fn(Answer) + '
 pub(crate) fn ask_checklist(
     slot: &gtk::Box,
     title: &str,
-    items: &[(String, String)],
+    items: &[CheckItem],
     done: &[String],
     send: impl Fn(Answer) + 'static,
 ) {
@@ -936,19 +937,19 @@ pub(crate) fn ask_checklist(
         .description(glib::markup_escape_text(&description))
         .build();
     let mut boxes = Vec::new();
-    for (id, label) in items {
+    for item in items {
         let check = gtk::CheckButton::builder()
             .active(true)
             .valign(gtk::Align::Center)
             .build();
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(label))
+            .title(glib::markup_escape_text(&item.label))
             .title_lines(2)
             .activatable_widget(&check)
             .build();
         row.add_prefix(&check);
         group.add(&row);
-        boxes.push((id.clone(), check));
+        boxes.push((item.id.clone(), check));
     }
     let cancel = gtk::Button::builder()
         .label("Cancel")

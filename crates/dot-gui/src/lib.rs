@@ -9,6 +9,7 @@
 //! folds away and the page takes the whole window.
 
 use adw::prelude::*;
+use apps_page::Look;
 use dot_core::applist::Shelf;
 use dot_core::paths::Paths;
 use dot_core::repo::{self, Status};
@@ -125,6 +126,7 @@ const CSS: &str = "
 .health-icon.bad { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .app-card { padding: 4px 8px 4px 4px; min-height: 44px; }
 .addon-card { padding: 4px 14px 4px 4px; }
+.addon-tile.small { min-width: 28px; min-height: 28px; border-radius: 8px; }
 .addon-tile { min-width: 36px; min-height: 36px; border-radius: 10px; color: #ffffff; }
 .addon-tile.blue { background-color: #3584e4; }
 .addon-tile.green { background-color: #26a269; }
@@ -517,12 +519,12 @@ impl Ui {
             .as_ref()
             .map(|health| health.titles())
             .unwrap_or_default();
-        let found: Vec<(String, &str, Pick)> = search_entries(self.mode(), &apps, &titles)
+        let found: Vec<(String, &str, Pick, Look)> = search_entries(self.mode(), &apps, &titles)
             .into_iter()
-            .map(|(title, kind, go)| (title, kind, go.pick()))
+            .map(|(title, kind, go, look)| (title, kind, go.pick(), look))
             .collect();
         let mut shown = 0;
-        for (title, kind, run) in found {
+        for (title, kind, run, look) in found {
             if !title.to_lowercase().contains(&query) || shown >= 30 {
                 continue;
             }
@@ -532,6 +534,7 @@ impl Ui {
                 .subtitle(kind)
                 .activatable(true)
                 .build();
+            row.add_prefix(&apps_page::small_look(&look));
             row.connect_activated(glib::clone!(
                 #[weak(rename_to = ui)]
                 self,
@@ -1029,34 +1032,60 @@ impl Go {
     }
 }
 
-/// What the search can find, as (title, what it is, what it does): the pages, the things
-/// you can do, the apps (`apps`: name, kind, page, whether it's a command-line tool) and
-/// the health check titles. Plain leaves out VS Code, GitHub and the command-line tools.
+/// What the search can find, as (title, what it is, what it does, its picture): the pages,
+/// the things you can do, the apps (`apps`: name, kind, page, whether it's a command-line
+/// tool, its picture) and the health check titles. Plain leaves out VS Code, GitHub and the
+/// command-line tools.
 fn search_entries(
     mode: mode::Mode,
     apps: &[apps_page::SearchName],
     health: &[String],
-) -> Vec<(String, &'static str, Go)> {
+) -> Vec<(String, &'static str, Go, Look)> {
     let developer = mode == mode::Mode::Developer;
-    let mut found: Vec<(String, &'static str, Go)> = Vec::new();
-    for (name, title, _) in PAGES {
-        found.push((title.into(), "Page", Go::Page(name)));
+    let mut found: Vec<(String, &'static str, Go, Look)> = Vec::new();
+    for (name, title, icon) in PAGES {
+        found.push((
+            title.into(),
+            "Page",
+            Go::Page(name),
+            Look::Tile(icon, "blue"),
+        ));
     }
-    for (title, name) in [
-        ("Get Changes", "pull"),
-        ("Save to GitHub", "push"),
-        ("Open in VS Code", "edit"),
-        ("Configs and Desktop", "install"),
-        ("SSH and Signing", "ssh"),
-        ("Apps' Update Sources", "sources"),
+    for (title, name, icon, colour) in [
+        ("Get Changes", "pull", "dot-cloud-down-symbolic", "teal"),
+        ("Save to GitHub", "push", "dot-cloud-up-symbolic", "green"),
+        ("Open in VS Code", "edit", "text-editor-symbolic", "blue"),
+        (
+            "Configs and Desktop",
+            "install",
+            "preferences-system-symbolic",
+            "purple",
+        ),
+        (
+            "SSH and Signing",
+            "ssh",
+            "dialog-password-symbolic",
+            "brown",
+        ),
+        (
+            "Apps' Update Sources",
+            "sources",
+            "software-update-available-symbolic",
+            "orange",
+        ),
     ] {
         if developer || name != "edit" {
             let title = words::command_title(title, mode);
-            found.push((title, "Action", Go::Command(name)));
+            found.push((title, "Action", Go::Command(name), Look::Tile(icon, colour)));
         }
     }
     if developer {
-        found.push(("Open on GitHub".into(), "Action", Go::Github));
+        found.push((
+            "Open on GitHub".into(),
+            "Action",
+            Go::Github,
+            Look::Tile("web-browser-symbolic", "slate"),
+        ));
     }
     for app in apps {
         if developer || !app.hidden_in_plain {
@@ -1064,11 +1093,17 @@ fn search_entries(
                 app.name.clone(),
                 app.kind,
                 Go::App(app.page, app.name.clone()),
+                app.look.clone(),
             ));
         }
     }
     for title in health {
-        found.push((title.clone(), "Health", Go::Health(title.clone())));
+        found.push((
+            title.clone(),
+            "Health",
+            Go::Health(title.clone()),
+            Look::Tile("dot-health-symbolic", "red"),
+        ));
     }
     found
 }
@@ -1076,7 +1111,7 @@ fn search_entries(
 #[cfg(test)]
 mod tests {
     use super::{Go, search_entries, wait_status};
-    use crate::apps_page::SearchName;
+    use crate::apps_page::{Look, SearchName};
     use crate::mode::Mode;
     use crate::native::{Say, identity_words, shown_message};
 
@@ -1087,6 +1122,7 @@ mod tests {
             kind,
             page,
             hidden_in_plain,
+            look: Look::Tile("dot-apps-symbolic", "slate"),
         };
         let apps = vec![
             name("Firefox", "App", "apps", false),
@@ -1112,6 +1148,17 @@ mod tests {
         }
         let found = search_entries(Mode::Developer, &apps, &health);
         assert!(found.iter().any(|e| e.2 == Go::Health("Bluetooth".into())));
+        // Every result has its picture: a page its own icon, an action its tile.
+        assert!(
+            found
+                .iter()
+                .any(|e| e.0 == "Apps" && e.3 == Look::Tile("dot-apps-symbolic", "blue"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|e| e.0 == "Bluetooth" && e.3 == Look::Tile("dot-health-symbolic", "red"))
+        );
     }
 
     /// Every wording Plain can show that is a fixed string or built from numbers, held to the

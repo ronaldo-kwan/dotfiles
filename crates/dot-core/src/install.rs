@@ -258,7 +258,16 @@ fn vscode_extensions(ctx: &Ctx) -> Outcome {
         return Outcome::Skipped("VS Code isn't installed yet".into());
     }
     let mut failed = Vec::new();
+    // The ones already there (VS Code says "installed" for those too): left as they are.
+    let there = ctx
+        .output_of(cmd("code", &["--list-extensions"]))
+        .unwrap_or_default()
+        .to_lowercase();
+    let there: Vec<&str> = there.lines().map(str::trim).collect();
     for ext in setup_list(ctx, "vscode-extensions.txt") {
+        if there.contains(&ext.to_lowercase().as_str()) {
+            continue;
+        }
         let c = cmd("code", &["--install-extension", &ext]);
         if ctx.dry_run {
             ctx.run(c);
@@ -358,6 +367,14 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
+    let installed = || {
+        ctx.output_of(cmd(
+            "flatpak",
+            &["list", "--app", "--columns=application,name"],
+        ))
+        .unwrap_or_default()
+    };
+    let before = installed();
     let mut c = cmd("flatpak", &["install", "-y", "--noninteractive", "flathub"]);
     c.args(&apps);
     let label = format!(
@@ -367,7 +384,32 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
     if !ctx.quiet(&label, c) {
         return Outcome::Failed("flatpak install failed".into());
     }
+    if !ctx.dry_run {
+        for name in new_flatpaks(&before, &installed(), &apps) {
+            ctx.did(name);
+        }
+    }
     Outcome::Done
+}
+
+/// The apps (of `wanted`, by ID) in `after` and not in `before`, by their names: both are
+/// `flatpak list --app --columns=application,name`, a tab between ID and name.
+fn new_flatpaks(before: &str, after: &str, wanted: &[String]) -> Vec<String> {
+    let ids = |text: &str| -> Vec<(String, String)> {
+        text.lines()
+            .filter_map(|l| {
+                let (id, name) = l.split_once('\t').unwrap_or((l, l));
+                let id = id.trim();
+                (!id.is_empty()).then(|| (id.to_owned(), name.trim().to_owned()))
+            })
+            .collect()
+    };
+    let had = ids(before);
+    ids(after)
+        .into_iter()
+        .filter(|(id, _)| wanted.contains(id) && !had.iter().any(|(h, _)| h == id))
+        .map(|(id, name)| if name.is_empty() { id } else { name })
+        .collect()
 }
 
 /// Flatpak apps read fontconfig from their own folder, not ~/.config/fontconfig, so each
@@ -392,13 +434,24 @@ fn flatpak_fonts(ctx: &Ctx) -> Outcome {
             .paths
             .home
             .join(format!(".var/app/{app}/config/fontconfig/fonts.conf"));
-        if let Err(e) = ctx.put_file(&conf, &dst, false) {
-            ctx.warn(e);
-            return Outcome::Failed("couldn't write a fonts.conf".into());
+        match ctx.put_file(&conf, &dst, false) {
+            Ok(true) => n += 1,
+            Ok(false) => {}
+            Err(e) => {
+                ctx.warn(e);
+                return Outcome::Failed("couldn't write a fonts.conf".into());
+            }
         }
-        n += 1;
     }
-    ctx.did(format!("{n} Flatpak apps use Roboto"));
+    if n > 0 {
+        ctx.did(if n == 1 {
+            "1 more Flatpak app uses Roboto".to_owned()
+        } else {
+            format!("{n} more Flatpak apps use Roboto")
+        });
+    } else {
+        ctx.line("every Flatpak app already uses Roboto");
+    }
     Outcome::Done
 }
 
@@ -590,9 +643,10 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
             ))
             .unwrap_or_default();
         let mut enabled = gvariant_strings(&now);
-        if !enabled.contains(&uuid) {
-            enabled.push(uuid.clone());
+        if enabled.contains(&uuid) {
+            continue;
         }
+        enabled.push(uuid.clone());
         ctx.run(cmd(
             "gsettings",
             &[
@@ -602,6 +656,9 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
                 &gvariant_list(&enabled),
             ],
         ));
+        if was_there {
+            ctx.did(format!("{uuid}: switched on"));
+        }
     }
     let missing = |ctx: &Ctx, failed: &[String]| {
         ctx.warn(format!(
@@ -618,11 +675,19 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
             missing(ctx, &failed)
         };
     }
+    let were_off = ctx
+        .output_of(cmd(
+            "gsettings",
+            &["get", "org.gnome.shell", "disable-user-extensions"],
+        ))
+        .is_some_and(|o| o.trim() == "true");
     ctx.run(cmd(
         "gsettings",
         &["set", "org.gnome.shell", "disable-user-extensions", "false"],
     ));
-    ctx.did("enabled (they start after you log out and back in)");
+    if were_off {
+        ctx.did("extensions allowed again (they start after you log out and back in)");
+    }
     if failed.is_empty() {
         Outcome::Done
     } else {
@@ -675,6 +740,8 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
         return held_back(ctx);
     }
     let setup = ctx.paths.setup();
+    let dump = || ctx.output_of(cmd("dconf", &["dump", "/"]));
+    let before = dump();
     for (file, path) in DCONF_FILES {
         let f = setup.join(file);
         let Ok(text) = std::fs::read_to_string(&f) else {
@@ -753,7 +820,11 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
             ],
         ));
     }
-    ctx.did("restored");
+    if ctx.dry_run || before.is_some() && dump() == before {
+        ctx.line("already as saved");
+    } else {
+        ctx.did("desktop settings put back as saved");
+    }
     Outcome::Done
 }
 
@@ -830,14 +901,24 @@ fn wallpaper_step(ctx: &Ctx) -> Outcome {
         return Outcome::Failed("couldn't copy the wallpaper".into());
     }
     let uri = format!("file://{}", wall.display());
+    let mut changed = copy;
     for (schema, key) in [
         ("org.gnome.desktop.background", "picture-uri"),
         ("org.gnome.desktop.background", "picture-uri-dark"),
         ("org.gnome.desktop.screensaver", "picture-uri"), // the lock screen
     ] {
+        let now = ctx.output_of(cmd("gsettings", &["get", schema, key]));
+        if now.as_deref().map(str::trim) == Some(format!("'{uri}'").as_str()) {
+            continue;
+        }
+        changed = true;
         ctx.run(cmd("gsettings", &["set", schema, key, &uri]));
     }
-    ctx.did("set");
+    if changed {
+        ctx.did("wallpaper and lock screen set");
+    } else {
+        ctx.line("already set");
+    }
     Outcome::Done
 }
 
@@ -979,6 +1060,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
                 }
             }
             let wallpapers = ctx.paths.setup().join("wallpaper");
+            let was = (std::fs::read(&prefs).ok(), std::fs::read(&local_state).ok());
             match crate::brave::restore(
                 &saved.join("brave-settings.json"),
                 &prefs,
@@ -989,7 +1071,11 @@ fn app_settings(ctx: &Ctx) -> Outcome {
                     if let Some(said) = said {
                         ctx.line(said);
                     }
-                    ctx.did("Brave Origin's settings put back (from its next start)");
+                    if (std::fs::read(&prefs).ok(), std::fs::read(&local_state).ok()) != was {
+                        ctx.did("Brave Origin's settings put back (from its next start)");
+                    } else {
+                        ctx.line("Brave Origin's settings already as saved");
+                    }
                 }
                 Err(e) => problems
                     .borrow_mut()
@@ -1309,6 +1395,11 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
         if !d.join(".git").is_dir() {
             continue;
         }
+        let now = ctx.output_of(cmd_in(d, &["config", "core.hooksPath"]));
+        if now.as_deref().map(str::trim) == Some(hooks.to_string_lossy().as_ref()) {
+            ctx.line(format!("secret check before commits: {}", ctx.tilde(d)));
+            continue;
+        }
         let mut c = cmd_in(d, &["config", "core.hooksPath"]);
         c.arg(&hooks);
         ctx.run(c);
@@ -1336,6 +1427,13 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
         c.arg(&wants);
         ctx.run(c);
     }
+    let on = |what: &str| {
+        ctx.run_quiet_ok(cmd(
+            "systemctl",
+            &["--user", what, "--quiet", "dotfiles-reminder.timer"],
+        ))
+    };
+    let was_on = on("is-enabled") && on("is-active");
     ctx.run(cmd("systemctl", &["--user", "daemon-reload"]));
     let mut enable = cmd(
         "systemctl",
@@ -1343,7 +1441,11 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
     );
     enable.stderr(std::process::Stdio::null());
     ctx.run(enable);
-    ctx.did("weekly reminder on (see: systemctl --user list-timers dotfiles-reminder.timer)");
+    if was_on {
+        ctx.line("weekly reminder on (see: systemctl --user list-timers dotfiles-reminder.timer)");
+    } else {
+        ctx.did("weekly reminder on (see: systemctl --user list-timers dotfiles-reminder.timer)");
+    }
     Outcome::Done
 }
 
@@ -1376,6 +1478,9 @@ fn reminder_folder(ctx: &Ctx) {
         "# Written by dot install: the dotfiles are in {shown}, not ~/code/github/dotfiles.\n[Service]\nEnvironment=\"DOTFILES={}\"\n",
         shown.replace('%', "%%")
     );
+    if std::fs::read_to_string(&dropin).is_ok_and(|now| now == text) {
+        return;
+    }
     if std::fs::create_dir_all(dropin.parent().expect("a folder")).is_ok()
         && std::fs::write(&dropin, text).is_ok()
     {
@@ -1386,6 +1491,25 @@ fn reminder_folder(ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_flatpaks_are_named_by_what_came_in() {
+        let before = "com.valvesoftware.Steam\tSteam\n";
+        let after =
+            "com.valvesoftware.Steam\tSteam\ncom.readest.Readest\tReadest\norg.other.App\tOther\n";
+        let wanted = [
+            "com.valvesoftware.Steam".to_owned(),
+            "com.readest.Readest".to_owned(),
+        ];
+        // Not one already there, nor one that isn't in the saved list.
+        assert_eq!(new_flatpaks(before, after, &wanted), ["Readest"]);
+        assert!(new_flatpaks(after, after, &wanted).is_empty());
+        // No name column: the ID.
+        assert_eq!(
+            new_flatpaks("", "com.readest.Readest\n", &wanted),
+            ["com.readest.Readest"]
+        );
+    }
 
     /// Every step the window lists reads in plain words when shown in Plain mode.
     #[test]

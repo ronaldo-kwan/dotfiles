@@ -30,6 +30,10 @@ pub enum Event {
     /// A line inside the step that's running: what it changed ("kept existing ~/.bashrc
     /// as ~/.bashrc.orig"), or in a dry run what it would ("would run: fc-cache -f …").
     Line(String),
+    /// What the step changed on this computer ("Readest", "the wallpaper set"): shown as a
+    /// line, and listed at the end in the window. Said only when something really changed,
+    /// never for what was already right.
+    Changed(String),
     /// A line from a command it ran (git's own messages, a hook's checks). Only when the
     /// Ui [captures](Ui::captures_output) them; otherwise they went straight to the terminal.
     Output(String),
@@ -204,6 +208,20 @@ pub struct Change {
     pub lines: Vec<String>,
 }
 
+/// One thing on a checklist: what to send back when it's ticked, and how to show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckItem {
+    pub id: String,
+    /// As the terminal shows it, details and all ("… (Rust, GTK 4: setup/dev-packages.txt)").
+    pub label: String,
+    /// In plain words ("Tools to build the Dotfiles app").
+    pub plain: String,
+    /// A short line on what it is or does, in plain words.
+    pub about: String,
+    /// What it is, for its icon: its choice word ("app:steam", "firewall", "licence").
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Question {
     /// Save to GitHub, with this message (which you can change)?
@@ -223,7 +241,7 @@ pub enum Question {
     /// done already.
     Checklist {
         title: String,
-        items: Vec<(String, String)>,
+        items: Vec<CheckItem>,
         done: Vec<String>,
     },
 }
@@ -338,7 +356,7 @@ impl Ui for Nested<'_> {
                     Outcome::Failed(why) => format!("✘ {label}: {why}"),
                 }));
             }
-            Event::Line(_) | Event::Text(_) | Event::Done(_) => {}
+            Event::Line(_) | Event::Changed(_) | Event::Text(_) | Event::Done(_) => {}
             other => self.ui.event(other),
         }
     }

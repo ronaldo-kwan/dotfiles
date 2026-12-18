@@ -13,7 +13,7 @@ use crate::native::{Kind, Say, plain_or_short, said};
 use crate::words;
 use adw::prelude::*;
 use dot_core::pull::{Commit, Got, Pulled};
-use dot_core::ui::{Answer, Outcome, StepName};
+use dot_core::ui::{Answer, CheckItem, Outcome, StepName};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -75,6 +75,8 @@ pub(crate) struct Step {
     pub already: bool,
     /// The last thing it said it did, as the mode shows it.
     pub last: Option<String>,
+    /// What it changed on this computer, as it said it (Your Settings and Desktop).
+    pub changed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,11 +168,19 @@ pub(crate) fn ending(f: &Facts) -> Ending {
         return e;
     }
     let apps = matches!(f.cmd, Cmd::Apps | Cmd::AppsOne);
-    // The apps it set up: the ones that ran, not the ones already done or not chosen.
+    // What it set up: the apps that ran, not the ones already done or not chosen; for Your
+    // Settings and Desktop, the parts that changed something.
     let set_up: Vec<&Step> = f
         .steps
         .iter()
-        .filter(|s| apps && s.outcome == Some(Outcome::Done) && !s.already && s.label != TOGETHER)
+        .filter(|s| {
+            s.outcome == Some(Outcome::Done)
+                && if apps {
+                    !s.already && s.label != TOGETHER
+                } else {
+                    f.cmd == Cmd::Install && !s.changed.is_empty()
+                }
+        })
         .collect();
     let already = f
         .steps
@@ -188,7 +198,11 @@ pub(crate) fn ending(f: &Facts) -> Ending {
     let set_up_rows = || {
         set_up.iter().map(|s| Row {
             title: s.name.clone(),
-            sub: "Done".into(),
+            sub: if s.changed.is_empty() {
+                "Done".into()
+            } else {
+                changes_shown(&s.changed, f.mode)
+            },
             bad: false,
         })
     };
@@ -245,15 +259,25 @@ pub(crate) fn ending(f: &Facts) -> Ending {
         .count();
     match f.cmd {
         Cmd::Install => {
-            e.head = "Everything Is in Place".into();
-            e.sentence = format!(
-                "{} set up. Parts that were already right were left alone.",
-                if done == 1 {
-                    "The one part is".to_owned()
+            let k = set_up.len();
+            let rest = done - k;
+            if k == 0 {
+                e.head = "Everything Was Already in Place".into();
+                e.sentence = "Nothing needed changing.".into();
+            } else {
+                e.head = if k == 1 {
+                    "One Part Needed a Change".into()
                 } else {
-                    format!("All {done} parts are")
-                }
-            );
+                    format!("{k} Parts Needed a Change")
+                };
+                e.sentence = match rest {
+                    0 => String::new(),
+                    1 => "The other part was already right.".into(),
+                    n => format!("The other {n} were already right."),
+                };
+                e.rows_title = "What Changed";
+                e.rows = set_up_rows().collect();
+            }
         }
         Cmd::Apps | Cmd::AppsOne => {
             let k = set_up.len();
@@ -477,6 +501,51 @@ fn step_line(line: &str, mode: Mode) -> Option<String> {
     (mode == Mode::Developer || dot_core::plain::is_plain(&shown)).then_some(shown)
 }
 
+/// What a part changed, in a line: in Developer mode as it said it; in Plain mode the same
+/// when it's in plain words (an app's name), else how many ("2 changes").
+fn changes_shown(changed: &[String], mode: Mode) -> String {
+    let shown: Vec<String> = changed.iter().map(|c| said(c, mode)).collect();
+    let id = |c: &str| !c.contains(' ') && c.contains(['.', '@', '/']);
+    let readable =
+        mode == Mode::Developer || shown.iter().all(|c| dot_core::plain::is_plain(c) && !id(c));
+    if !readable {
+        return match shown.len() {
+            1 => "1 change".into(),
+            n => format!("{n} changes"),
+        };
+    }
+    match shown.len() {
+        0..=3 => shown.join(", "),
+        n => format!("{} and {} more", shown[..2].join(", "), n - 2),
+    }
+}
+
+/// A checklist item's icon and its tile's colour, from what it is (its choice word).
+pub(crate) fn checklist_look(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "app:chrome" => ("web-browser-symbolic", "blue"),
+        "app:brave-origin" => ("web-browser-symbolic", "orange"),
+        "app:code" => ("text-editor-symbolic", "blue"),
+        "app:claude" | "app:claude-code" => ("chat-message-new-symbolic", "brown"),
+        "app:chatgpt" => ("chat-message-new-symbolic", "slate"),
+        "app:protonvpn" => ("network-vpn-symbolic", "purple"),
+        "app:obs" => ("media-record-symbolic", "red"),
+        "app:onlyoffice" => ("x-office-document-symbolic", "orange"),
+        "app:steam" => ("input-gaming-symbolic", "slate"),
+        "pkg:*" => ("system-software-install-symbolic", "green"),
+        "dev" => ("utilities-terminal-symbolic", "slate"),
+        "nvidia" => ("video-display-symbolic", "green"),
+        "pkg:docker.io" => ("network-server-symbolic", "blue"),
+        "updates" => ("software-update-available-symbolic", "teal"),
+        "desktop" => ("preferences-desktop-wallpaper-symbolic", "purple"),
+        "firewall" => ("security-high-symbolic", "red"),
+        "dns" => ("network-workgroup-symbolic", "teal"),
+        "nosnapfirefox" => ("user-trash-symbolic", "slate"),
+        "licence" => ("font-x-generic-symbolic", "blue"),
+        _ => ("application-x-addon-symbolic", "slate"),
+    }
+}
+
 /// The circle's icon while a command runs.
 fn icon(cmd: Cmd) -> &'static str {
     match cmd {
@@ -672,6 +741,7 @@ impl LiveProgress {
                 outcome: None,
                 already: false,
                 last: None,
+                changed: Vec::new(),
             });
         }
         drop(steps);
@@ -690,6 +760,7 @@ impl LiveProgress {
                 outcome: None,
                 already: false,
                 last: None,
+                changed: Vec::new(),
             });
         }
         drop(steps);
@@ -741,6 +812,17 @@ impl LiveProgress {
                 }
             }
         }
+    }
+
+    /// What the running step changed: kept for the end, and shown like any of its lines.
+    pub(crate) fn changed(&self, line: &str) {
+        let now = self.running_now.borrow().clone();
+        if let Some(id) = now
+            && let Some(s) = self.steps.borrow_mut().iter_mut().find(|s| s.id == id)
+        {
+            s.changed.push(line.to_owned());
+        }
+        self.line(line);
     }
 
     /// A text line: true when the page says it in its own way (so What Happened doesn't).
@@ -880,7 +962,7 @@ impl LiveProgress {
     pub(crate) fn checklist(
         &self,
         title: &str,
-        items: &[(String, String)],
+        items: &[CheckItem],
         done: &[String],
         send: impl Fn(Answer) + 'static,
     ) {
@@ -891,19 +973,28 @@ impl LiveProgress {
             .css_classes(["boxed-list"])
             .build();
         let mut boxes = Vec::new();
-        for (id, label) in items {
+        for item in items {
             let check = gtk::CheckButton::builder()
                 .active(true)
                 .valign(gtk::Align::Center)
                 .build();
+            // Plain: its plain name and what it is. Developer: its name as dot apps says it.
+            let (title, about) = match self.mode {
+                Mode::Plain => (&item.plain, &item.about),
+                Mode::Developer => (&item.label, &item.about),
+            };
             let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(label))
+                .title(glib::markup_escape_text(&words::sentence(title)))
+                .subtitle(glib::markup_escape_text(about))
                 .title_lines(2)
+                .subtitle_lines(2)
                 .activatable_widget(&check)
                 .build();
+            // (Each prefix goes before the last: the box first, then the icon.)
+            row.add_prefix(&crate::apps_page::tile(checklist_look(&item.kind)));
             row.add_prefix(&check);
             list.append(&row);
-            boxes.push((id.clone(), check));
+            boxes.push((item.id.clone(), check));
         }
         self.ask.append(&list);
         if !done.is_empty() {
@@ -1215,6 +1306,7 @@ mod tests {
             outcome,
             already: false,
             last: None,
+            changed: Vec::new(),
         }
     }
 
@@ -1382,10 +1474,67 @@ mod tests {
             step("Links", Some(Outcome::Done)),
         ];
         let e = ending(&facts(Cmd::Install, true, &steps, None));
-        assert_eq!(e.head, "Everything Is in Place");
+        assert_eq!(e.head, "Everything Was Already in Place");
+        assert_eq!(e.sentence, "Nothing needed changing.");
+        assert!(e.rows.is_empty());
+    }
+
+    #[test]
+    fn install_names_the_parts_that_changed() {
+        let mut flatpaks = step("Flatpak apps", Some(Outcome::Done));
+        flatpaks.changed = vec!["Readest".into()];
+        let mut code = step("VS Code extensions", Some(Outcome::Done));
+        code.changed = vec![
+            "catppuccin.catppuccin-vsc".into(),
+            "rust-lang.rust-analyzer".into(),
+        ];
+        let steps = [
+            step("Fonts", Some(Outcome::Done)),
+            code,
+            flatpaks,
+            step("Links", Some(Outcome::Done)),
+            step("Obsidian", Some(Outcome::Skipped("not chosen".into()))),
+        ];
+        let e = ending(&facts(Cmd::Install, true, &steps, None));
+        assert_eq!(e.head, "2 Parts Needed a Change");
+        assert_eq!(e.sentence, "The other 2 were already right.");
+        assert_eq!(e.rows_title, "What Changed");
+        let rows: Vec<(&str, &str)> = e
+            .rows
+            .iter()
+            .map(|r| (r.title.as_str(), r.sub.as_str()))
+            .collect();
+        // In Plain mode, an extension's ID is counted; an app's name is shown.
         assert_eq!(
-            e.sentence,
-            "All 2 parts are set up. Parts that were already right were left alone."
+            rows,
+            [
+                ("VS Code extensions", "2 changes"),
+                ("Flatpak apps", "Readest")
+            ]
+        );
+        for r in &e.rows {
+            assert!(dot_core::plain::is_plain(&r.sub), "{}", r.sub);
+        }
+        assert!(dot_core::plain::is_plain(&e.head) && dot_core::plain::is_plain(&e.sentence));
+    }
+
+    #[test]
+    fn a_part_that_changed_says_what_in_each_mode() {
+        let ids = [
+            "a.b".to_owned(),
+            "c.d".to_owned(),
+            "e.f".to_owned(),
+            "g.h".to_owned(),
+        ];
+        assert_eq!(changes_shown(&ids, Mode::Developer), "a.b, c.d and 2 more");
+        assert_eq!(changes_shown(&ids, Mode::Plain), "4 changes");
+        assert_eq!(
+            changes_shown(&["Readest".to_owned()], Mode::Plain),
+            "Readest"
+        );
+        assert_eq!(
+            changes_shown(&["wallpaper and lock screen set".to_owned()], Mode::Plain),
+            "Wallpaper and lock screen set"
         );
     }
 
