@@ -6,6 +6,7 @@
 //! its own and sends its events here; a question waits there until a button answers it.
 
 use crate::health::{Check, RowText, quiet_title, row_text_for};
+use crate::live_progress::{Cmd, LiveProgress};
 use crate::mode::Mode;
 use crate::{Ui, fixing, saving, words};
 use adw::prelude::*;
@@ -92,9 +93,8 @@ struct Page {
     kind: Kind,
     /// The mode it opened with: an open page keeps it (the next one opened has the new one).
     mode: Mode,
-    /// How it ended (hidden until it has), and what to do next (after a pull: apply it).
+    /// How it ended (hidden until it has).
     result: gtk::Box,
-    next: gtk::Box,
     scroll: gtk::ScrolledWindow,
     /// The check's findings that need attention.
     problems: Cell<usize>,
@@ -125,6 +125,8 @@ struct Page {
     fix: Option<Rc<fixing::Steps>>,
     /// Save to GitHub: one summary, the message and buttons in a bar under it.
     saving: Option<Rc<saving::Saving>>,
+    /// Get Changes, the setup commands and the upgrade's: live progress.
+    first: Option<Rc<LiveProgress>>,
 }
 
 impl Ui {
@@ -264,15 +266,22 @@ impl Page {
             .margin_end(12)
             .visible(false)
             .build();
-        let next = gtk::Box::new(gtk::Orientation::Vertical, 18);
         let sections = gtk::Box::new(gtk::Orientation::Vertical, 24);
         body.append(&result);
-        body.append(&next);
         let fix = matches!(kind, Kind::Fix).then(|| fixing::Steps::new(ui));
         // The mode it opens with, for the page and the save's summary alike.
         let mode = ui.mode();
         let saving = matches!(kind, Kind::Push).then(|| saving::Saving::new(ui, mode));
-        if let Some(saving) = &saving {
+        let first = Cmd::of(kind).map(|cmd| LiveProgress::new(ui, kind, cmd, mode));
+        if let Some(first) = &first {
+            // While it runs, the step it's on, big; at the end, how it ended and every step
+            // with what it did (the page's own list of steps isn't shown).
+            body.append(&first.top);
+            // Only a question that isn't the page's own (your name and email) goes here.
+            slot.set_visible(false);
+            body.append(&slot);
+            body.append(&messages);
+        } else if let Some(saving) = &saving {
             // The summary, the progress and how it ended are the save's own; asking
             // GitHub and the snapshots are a line in it, not steps.
             body.append(&saving.top);
@@ -316,6 +325,10 @@ impl Page {
             view.add_bottom_bar(&saving.bar);
             view.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
         }
+        if let Some(first) = &first {
+            view.add_bottom_bar(&first.bar);
+            view.set_bottom_bar_style(adw::ToolbarStyle::RaisedBorder);
+        }
         let page = adw::NavigationPage::builder()
             .title(&title)
             .child(&view)
@@ -326,7 +339,6 @@ impl Page {
             kind: kind.clone(),
             mode,
             result,
-            next,
             scroll,
             problems: Cell::new(0),
             ended: Cell::new((0, 0)),
@@ -346,6 +358,7 @@ impl Page {
             slot,
             fix,
             saving,
+            first,
         })
     }
 
@@ -372,6 +385,20 @@ impl Page {
                 Event::Done(m) if s.done(m) => return,
                 // Cancelled: the end says so.
                 Event::Text(t) if t == "Nothing was saved." => return,
+                _ => {}
+            }
+        }
+        if let Some(f) = &self.first {
+            match &e {
+                Event::Plan(names) => f.plan(names),
+                Event::Begin { id, label, plain } => f.begin(id, label, plain.as_deref()),
+                Event::End { id, outcome } => f.end_step(id, outcome),
+                // Still under Details too.
+                Event::Line(l) => f.line(l),
+                Event::Text(t) if f.text(t) => return,
+                Event::Done(_) if f.done_message() => return,
+                Event::Header { lines, .. } => f.header(lines),
+                Event::Error(m) => f.error(m),
                 _ => {}
             }
         }
@@ -630,6 +657,10 @@ impl Page {
         if to_log {
             self.event(Event::Line(text));
         }
+        // Live progress: the heading already says what went wrong, and Details is under it.
+        if to_log && self.first.is_some() {
+            return;
+        }
         if to_log {
             let short = row.clone().unwrap_or_default();
             if is_repeat(&self.shorts.borrow(), &short) {
@@ -695,8 +726,30 @@ impl Page {
             }
             None => self.slot.clone(),
         };
+        slot.set_visible(true);
         if let (Some(s), Question::Save { message }) = (&self.saving, &q) {
             s.ask(message, send);
+            return;
+        }
+        // Live progress: the checklist and a yes-or-no fill the page, buttons in the bar.
+        if let Some(f) = &self.first
+            && matches!(q, Question::Checklist { .. } | Question::YesNo { .. })
+        {
+            let back = f.clone();
+            let send = move |a: Answer| {
+                back.answered();
+                send(a)
+            };
+            match &q {
+                Question::Checklist { title, items, done } => f.checklist(title, items, done, send),
+                Question::YesNo {
+                    text,
+                    yes,
+                    no,
+                    default,
+                } => f.yes_no(text, yes, no, *default, send),
+                _ => unreachable!("matched above"),
+            }
             return;
         }
         match q {
@@ -1041,9 +1094,14 @@ impl Page {
             | Finished::Check(code) => *code == 0,
             Finished::Pull(p) => p.code == 0,
         };
-        self.show_result(ok);
-        if let Finished::Pull(pulled) = f {
-            self.offer_to_apply(&pulled);
+        if let Some(first) = &self.first {
+            let pulled = match &f {
+                Finished::Pull(p) => Some(p),
+                _ => None,
+            };
+            first.finish(ok, self.cancelled.get(), pulled);
+        } else {
+            self.show_result(ok);
         }
         // How it ended is at the top: go there.
         self.scroll.vadjustment().set_value(0.0);
@@ -1174,59 +1232,6 @@ impl Page {
             again.grab_focus();
         }
         self.result.set_visible(true);
-    }
-
-    /// After a pull that brought changes: buttons for dot install (and dot apps when the app
-    /// list changed), which run in a terminal page.
-    fn offer_to_apply(self: &Rc<Self>, pulled: &Pulled) {
-        if pulled.code != 0 || pulled.changed.is_empty() {
-            return;
-        }
-        let group = adw::PreferencesGroup::builder()
-            .title("Apply Them to This Computer")
-            .description(
-                "Config files are links, so they're live already. Settings, extensions and \
-                 new links need applying.",
-            )
-            .build();
-        let mut offers = vec![(
-            "Apply the changes",
-            if self.mode == Mode::Plain {
-                "Settings, extensions and new links (Your Settings and Desktop)"
-            } else {
-                "Settings, extensions and new links (Configs and Desktop)"
-            },
-            "install",
-        )];
-        if pulled.apps_changed() {
-            offers.push((
-                "Install the new apps",
-                "The app list changed (Apps and Firewall)",
-                "apps",
-            ));
-        }
-        for (title, subtitle, name) in offers {
-            let row = adw::ActionRow::builder()
-                .title(title)
-                .subtitle(subtitle)
-                .activatable(true)
-                .build();
-            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            row.connect_activated(glib::clone!(
-                #[weak(rename_to = ui)]
-                self.ui,
-                move |_| {
-                    let args = if name == "install" {
-                        vec!["--yes".to_owned()]
-                    } else {
-                        Vec::new()
-                    };
-                    ui.start_terminal(name, args);
-                }
-            ));
-            group.add(&row);
-        }
-        self.next.append(&group);
     }
 }
 

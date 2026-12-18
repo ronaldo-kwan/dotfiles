@@ -74,7 +74,9 @@ pub fn section_title(title: &str, mode: Mode) -> String {
 /// or a package before a colon, "bat: …", or a path, "~/code").
 pub fn sentence(text: &str) -> String {
     let first = text.split(' ').next().unwrap_or_default();
-    if first.chars().all(|c| c.is_ascii_lowercase()) && !first.is_empty() {
+    // A plain word, or one with an apostrophe ("couldn't"); not a name like "extensions.gnome.org".
+    let word = |c: char| c.is_ascii_lowercase() || c == '\'' || c == '’';
+    if first.chars().all(word) && first.starts_with(|c: char| c.is_ascii_lowercase()) {
         capital(text)
     } else {
         text.to_owned()
@@ -159,6 +161,12 @@ mod tests {
         );
         assert_eq!(sentence("Already capital"), "Already capital");
         assert_eq!(sentence(""), "");
+        assert_eq!(sentence("couldn't reach GitHub"), "Couldn't reach GitHub");
+        assert_eq!(sentence("didn’t finish"), "Didn’t finish");
+        assert_eq!(
+            sentence("extensions.gnome.org didn't answer"),
+            "extensions.gnome.org didn't answer"
+        );
     }
 
     #[test]

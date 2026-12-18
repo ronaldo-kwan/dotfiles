@@ -19,6 +19,33 @@ pub struct Pulled {
     pub code: u8,
     /// The dotfiles' files that changed: dot install applies them.
     pub changed: Vec<String>,
+    /// How each repo went, the dotfiles first (the window lists what came in by name).
+    pub repos: Vec<RepoPulled>,
+}
+
+/// How one repo's pull went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoPulled {
+    /// The notes (else the dotfiles).
+    pub notes: bool,
+    pub got: Got,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Got {
+    /// Nothing new on GitHub.
+    UpToDate,
+    /// These commits came down, newest first.
+    Came(Vec<Commit>),
+    /// It couldn't be pulled: why ("couldn't reach GitHub").
+    Failed(String),
+}
+
+/// A commit that came down: its subject, and when it was made ("2 hours ago").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub subject: String,
+    pub when: String,
 }
 
 impl Pulled {
@@ -34,6 +61,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> Pulled {
     let failed = Pulled {
         code: 1,
         changed: Vec::new(),
+        repos: Vec::new(),
     };
     let dotfiles = &paths.dotfiles;
     let Some(start) = git::head(dotfiles) else {
@@ -69,14 +97,22 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> Pulled {
         },
     });
     let mut dotfiles_failed = false;
+    let mut pulled = Vec::new();
     for (dir, reached) in repos.iter().zip(reached) {
         let got = pull_repo(paths, dir, reached, ui);
-        if dir == dotfiles && got.is_err() {
+        if dir == dotfiles && matches!(got, Got::Failed(_)) {
             dotfiles_failed = true;
         }
+        pulled.push(RepoPulled {
+            notes: *dir == paths.vault,
+            got,
+        });
     }
     if dotfiles_failed {
-        return failed;
+        return Pulled {
+            repos: pulled,
+            ..failed
+        };
     }
     let changed = match git::head(dotfiles) {
         Some(now) if now != start => {
@@ -86,12 +122,16 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> Pulled {
         }
         _ => Vec::new(),
     };
-    Pulled { code: 0, changed }
+    Pulled {
+        code: 0,
+        changed,
+        repos: pulled,
+    }
 }
 
-/// Fast-forwards one repo to what GitHub has (fetched already). Ok(true) if something came
-/// down, Ok(false) if it was up to date, Err if it couldn't.
-fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Result<bool, ()> {
+/// Fast-forwards one repo to what GitHub has (fetched already): the commits that came down,
+/// nothing if it was up to date, or why it couldn't.
+fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Got {
     let name = paths.name(dir);
     let id = format!("pull {name}");
     ui.event(Event::Begin {
@@ -111,7 +151,7 @@ fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Result<bo
             id: id.clone(),
             outcome: Outcome::Failed(why.into()),
         });
-        Err(())
+        Got::Failed(why.into())
     };
     let Some(before) = git::head(dir) else {
         return fail("not a git repository");
@@ -148,7 +188,7 @@ fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Result<bo
             outcome: Outcome::Done,
         });
         ui.event(Event::Done(format!("{name} is up to date")));
-        return Ok(false);
+        return Got::UpToDate;
     }
     let range = format!("{before}..{after}");
     let count = git::output(dir, &["rev-list", "--count", &range]).unwrap_or_default();
@@ -166,5 +206,17 @@ fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Result<bo
         count.trim()
     )));
     ui.event(Event::Text(log.trim_end().to_owned()));
-    Ok(true)
+    // The same commits again, for the window: a unit separator can't be in a subject.
+    let commits = git::output(dir, &["--no-pager", "log", "--format=%s%x1f%cr", &range])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (subject, when) = l.split_once('\u{1f}')?;
+            Some(Commit {
+                subject: subject.to_owned(),
+                when: when.to_owned(),
+            })
+        })
+        .collect();
+    Got::Came(commits)
 }

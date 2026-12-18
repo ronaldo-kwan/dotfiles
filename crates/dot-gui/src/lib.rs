@@ -32,6 +32,7 @@ mod apps_page;
 mod details;
 mod fixing;
 mod health;
+mod live_progress;
 mod mode;
 mod native;
 mod overview;
@@ -108,6 +109,16 @@ const CSS: &str = "
 .save-del { color: var(--error-color); background-color: alpha(var(--error-color), 0.1); border-radius: 4px; padding: 1px 6px; }
 .save-new { color: var(--accent-color); background-color: alpha(var(--accent-color), 0.15); border-radius: 999px; padding: 1px 8px; }
 .save-offline { padding: 10px 14px; background-color: alpha(var(--warning-color), 0.16); }
+.run-circle { min-width: 96px; min-height: 96px; border-radius: 999px; }
+.run-circle.now { color: var(--accent-color); background-color: color-mix(in srgb, var(--accent-color) 16%, transparent); }
+.run-circle.ok { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 16%, transparent); }
+.run-circle.warn { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
+.run-circle.dim { background-color: alpha(currentColor, 0.08); }
+.step-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: alpha(currentColor, 0.18); }
+.step-dot.done { background-color: var(--success-color); }
+.step-dot.fail { background-color: var(--warning-color); }
+.step-dot.now { background-color: var(--accent-bg-color); box-shadow: 0 0 0 3px alpha(var(--accent-bg-color), 0.35); }
+.note-box { padding: 12px 14px; border-radius: 12px; background-color: alpha(var(--accent-bg-color), 0.14); }
 .monospace-subtitle .subtitle { font-family: monospace; }
 .health-tile.on { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }
 .health-icon { min-width: 30px; min-height: 30px; border-radius: 9px; background-color: alpha(currentColor, 0.08); }

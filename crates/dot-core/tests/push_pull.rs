@@ -258,6 +258,26 @@ fn pull_fast_forwards_both_and_lists_the_commits() {
     );
     assert_eq!(m[2], "✔ notes: 1 new commit(s)");
     assert_eq!(git(&w.paths.vault, &["log", "-1", "--format=%s"]), "A note");
+    // The window lists them by name, for each repo.
+    let came: Vec<(bool, Vec<String>)> = pulled
+        .repos
+        .iter()
+        .map(|r| match &r.got {
+            pull::Got::Came(c) => (r.notes, c.iter().map(|c| c.subject.clone()).collect()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        came,
+        [
+            (false, vec!["Add VLC".to_owned()]),
+            (true, vec!["A note".to_owned()])
+        ]
+    );
+    let pull::Got::Came(c) = &pulled.repos[0].got else {
+        unreachable!()
+    };
+    assert!(c[0].when.contains("ago"), "{c:?}");
 }
 
 #[test]
@@ -269,7 +289,17 @@ fn pull_with_nothing_new_changes_nothing() {
         pulled,
         pull::Pulled {
             code: 0,
-            changed: vec![]
+            changed: vec![],
+            repos: vec![
+                pull::RepoPulled {
+                    notes: false,
+                    got: pull::Got::UpToDate
+                },
+                pull::RepoPulled {
+                    notes: true,
+                    got: pull::Got::UpToDate
+                },
+            ],
         }
     );
     assert_eq!(
@@ -288,7 +318,12 @@ fn pull_never_merges_and_says_how_to_go_on() {
     git(&w.other, &["push", "-q"]);
     commit(&w.paths.dotfiles, "b.txt", "mine", "Mine");
     let ui = Recorder::default();
-    assert_eq!(pull::run(&w.paths, &ui).code, 1);
+    let pulled = pull::run(&w.paths, &ui);
+    assert_eq!(pulled.code, 1);
+    assert_eq!(
+        pulled.repos[0].got,
+        pull::Got::Failed("this computer has its own new commits too".into())
+    );
     let m = ui.messages();
     assert!(
         m.iter()
