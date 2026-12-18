@@ -5,6 +5,8 @@
 //! happened, and the commands' own output under Details. The command runs on a thread of
 //! its own and sends its events here; a question waits there until a button answers it.
 
+use crate::health::{Check, RowText, quiet_title, row_text_for};
+use crate::mode::Mode;
 use crate::{Ui, fixing, saving, words};
 use adw::prelude::*;
 use dot_core::git;
@@ -88,6 +90,8 @@ impl core_ui::Ui for Sender {
 struct Page {
     ui: Rc<Ui>,
     kind: Kind,
+    /// The mode it opened with: an open page keeps it (the next one opened has the new one).
+    mode: Mode,
     /// How it ended (hidden until it has), and what to do next (after a pull: apply it).
     result: gtk::Box,
     next: gtk::Box,
@@ -96,11 +100,18 @@ struct Page {
     problems: Cell<usize>,
     /// Steps that ended, and how many of them were done (the check's fixes, say).
     ended: Cell<(usize, usize)>,
+    /// The short lines Plain has shown for messages whose text went to Details, so the
+    /// same line isn't said twice on a page.
+    shorts: RefCell<Vec<String>>,
     /// A question's Cancel was pressed: the command stopped without changing anything.
     cancelled: Cell<bool>,
     /// The check's findings: a group for each of its sections, the latest last.
     sections: gtk::Box,
     section: RefCell<Option<adw::PreferencesGroup>>,
+    /// The section being listed: its title (its group is made with its first shown row),
+    /// and how many problems Plain left out of it.
+    section_title: RefCell<String>,
+    hidden: Cell<usize>,
     page: adw::NavigationPage,
     spinner: adw::Spinner,
     steps: adw::PreferencesGroup,
@@ -200,8 +211,10 @@ impl Page {
             Kind::Apps(Some(_)) => "Installing".to_owned(),
             Kind::Sources => "Apps' Update Sources".to_owned(),
             Kind::Fix => "Fix".to_owned(),
-            _ => dot_core::commands::find(kind.name())
-                .map_or_else(|| kind.name().to_owned(), |c| words::title(c.label)),
+            _ => dot_core::commands::find(kind.name()).map_or_else(
+                || kind.name().to_owned(),
+                |c| words::command_title(c.label, ui.mode()),
+            ),
         };
         // Hidden until there are steps (dot install asks your name first, on a new computer).
         let steps = adw::PreferencesGroup::builder()
@@ -256,7 +269,9 @@ impl Page {
         body.append(&result);
         body.append(&next);
         let fix = matches!(kind, Kind::Fix).then(|| fixing::Steps::new(ui));
-        let saving = matches!(kind, Kind::Push).then(|| saving::Saving::new(ui));
+        // The mode it opens with, for the page and the save's summary alike.
+        let mode = ui.mode();
+        let saving = matches!(kind, Kind::Push).then(|| saving::Saving::new(ui, mode));
         if let Some(saving) = &saving {
             // The summary, the progress and how it ended are the save's own; asking
             // GitHub and the snapshots are a line in it, not steps.
@@ -309,14 +324,18 @@ impl Page {
         Rc::new(Page {
             ui: ui.clone(),
             kind: kind.clone(),
+            mode,
             result,
             next,
             scroll,
             problems: Cell::new(0),
             ended: Cell::new((0, 0)),
+            shorts: RefCell::default(),
             cancelled: Cell::new(false),
             sections,
             section: RefCell::default(),
+            section_title: RefCell::default(),
+            hidden: Cell::new(0),
             page,
             spinner,
             steps,
@@ -334,7 +353,10 @@ impl Page {
         match msg {
             Msg::Event(e) => self.event(e),
             Msg::Ask(q, reply) => self.ask(q, reply),
-            Msg::Finished(f) => self.finished(f),
+            Msg::Finished(f) => {
+                self.end_section();
+                self.finished(f)
+            }
         }
     }
 
@@ -356,7 +378,7 @@ impl Page {
         if let Some(fix) = &self.fix {
             match &e {
                 Event::Plan(titles) => fix.plan(titles),
-                Event::Begin { id, label } => fix.begin(id, label),
+                Event::Begin { id, label, plain } => fix.begin(id, label, plain.as_deref()),
                 Event::End { id, outcome } => fix.end(id, outcome),
                 Event::Text(t) if fix.text(t) => return,
                 Event::Preview(p) if fix.preview(p) => return,
@@ -372,9 +394,12 @@ impl Page {
             // All the steps, before they run: dimmed until their turn.
             Event::Plan(steps) => {
                 self.steps.set_visible(true);
-                for (i, label) in steps.iter().enumerate() {
+                for (i, name) in steps.iter().enumerate() {
                     let row = adw::ActionRow::builder()
-                        .title(glib::markup_escape_text(&said(label)))
+                        .title(glib::markup_escape_text(&said(
+                            name.shown(self.mode == Mode::Plain),
+                            self.mode,
+                        )))
                         .css_classes(["dim-label"])
                         .build();
                     let spinner = adw::Spinner::builder().visible(false).build();
@@ -383,15 +408,19 @@ impl Page {
                     self.rows.borrow_mut().insert(i.to_string(), (row, spinner));
                 }
             }
-            Event::Begin { id, label } => {
+            Event::Begin { id, label, plain } => {
                 self.steps.set_visible(true);
                 if let Some((row, spinner)) = self.rows.borrow().get(&id) {
                     row.remove_css_class("dim-label");
                     spinner.set_visible(true);
                     return;
                 }
+                let shown = match plain {
+                    Some(p) if self.mode == Mode::Plain => p,
+                    _ => label,
+                };
                 let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&said(&label)))
+                    .title(glib::markup_escape_text(&said(&shown, self.mode)))
                     .build();
                 let spinner = adw::Spinner::new();
                 row.add_prefix(&spinner);
@@ -418,21 +447,37 @@ impl Page {
                     image.add_css_class(class);
                     row.add_prefix(&image);
                     if let Some(why) = why {
-                        row.set_subtitle(&glib::markup_escape_text(&said(&why)));
+                        let kind = if class == "error" {
+                            Say::Error
+                        } else {
+                            Say::Warn
+                        };
+                        let why = said(&why, self.mode);
+                        let (shown, to_log) = plain_or_short(kind, &why, self.mode);
+                        row.set_subtitle(&glib::markup_escape_text(&shown));
+                        if to_log {
+                            self.event(Event::Line(why));
+                        }
                     }
                 }
             }
-            Event::Done(m) => self.message("object-select-symbolic", "success", &m),
-            Event::Warn(m) => self.message("dialog-warning-symbolic", "warning", &m),
-            Event::Error(m) => self.message("dialog-error-symbolic", "error", &m),
-            Event::Hint(m) => self.message("dialog-information-symbolic", "dim-label", &m),
+            Event::Done(m) => self.say(Say::Done, m),
+            Event::Warn(m) => self.say(Say::Warn, m),
+            Event::Error(m) => self.say(Say::Error, m),
+            Event::Hint(m) => self.say(Say::Hint, m),
             Event::Text(t) => {
                 let t = t.trim();
                 if t.is_empty() {
                     return;
                 }
+                // Plain: text with technical words in it (a log of commits, say) goes
+                // under Details, with a short line saying so.
+                if self.mode == Mode::Plain && !dot_core::plain::is_plain(t) {
+                    self.say(Say::Hint, t.to_owned());
+                    return;
+                }
                 let label = gtk::Label::builder()
-                    .label(said(t))
+                    .label(said(t, self.mode))
                     .xalign(0.0)
                     .selectable(true)
                     .wrap(true)
@@ -454,27 +499,24 @@ impl Page {
             }
             Event::Preview(previews) => {
                 for p in &previews {
-                    self.slot.append(&preview_group(p));
+                    self.slot.append(&preview_group(p, self.mode));
                 }
             }
             // The check: a group for each section, a row for each thing it looked at (the
             // ones that need attention say what fixes them; a long list goes under its title).
             Event::Section(title) => {
-                let title = match title.rsplit_once(" (dot ") {
-                    Some((what, _)) if title.ends_with(')') => what,
-                    _ => &title,
-                };
-                let group = adw::PreferencesGroup::builder()
-                    .title(glib::markup_escape_text(&words::title(title)))
-                    .build();
-                self.sections.append(&group);
-                *self.section.borrow_mut() = Some(group);
+                self.end_section();
+                *self.section_title.borrow_mut() = words::section_title(&title, self.mode);
             }
             Event::Check {
                 mark,
                 text,
                 why,
+                plain_why,
                 fix,
+                plain,
+                plain_fix,
+                dev,
             } => {
                 let (icon, class) = match mark {
                     Mark::Ok => ("object-select-symbolic", "success"),
@@ -484,36 +526,131 @@ impl Page {
                 if mark == Mark::Bad {
                     self.problems.set(self.problems.get() + 1);
                 }
-                let (title, list) = words::split(&text);
-                let fix = fix.map(|f| format!("Fix: {}", words::commands(&f)));
-                // Why it matters first, then what the check listed, then the fix.
-                let subtitle: Vec<String> = why.into_iter().chain(list).chain(fix).collect();
-                let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&title))
-                    .title_lines(0)
-                    .subtitle(glib::markup_escape_text(&subtitle.join("\n")))
-                    .subtitle_lines(0)
-                    .build();
-                if mark == Mark::Info {
-                    row.add_css_class("dim-label");
+                // Plain leaves out the developer tools (Health says they're there).
+                if !shown(self.mode, dev) {
+                    if hides_problem(self.mode, dev, mark) {
+                        self.hidden.set(self.hidden.get() + 1);
+                    }
+                    return;
                 }
+                let check = Check {
+                    mark,
+                    text,
+                    why,
+                    plain_why,
+                    fix,
+                    plain,
+                    plain_fix,
+                    dev,
+                };
+                let RowText {
+                    title,
+                    subtitle,
+                    details,
+                } = row_text_for(&check, None, self.mode, true);
+                let (title, subtitle) = (
+                    glib::markup_escape_text(&title),
+                    glib::markup_escape_text(&subtitle.join("\n")),
+                );
                 let image = gtk::Image::from_icon_name(icon);
                 image.add_css_class(class);
-                row.add_prefix(&image);
-                let mut section = self.section.borrow_mut();
-                let group = section.get_or_insert_with(|| {
-                    let g = adw::PreferencesGroup::new();
-                    self.sections.append(&g);
-                    g
-                });
-                group.add(&row);
+                let row: gtk::Widget = if let Some(details) = details {
+                    // Plain: the technical text sits under Details, so the row opens.
+                    let row = adw::ExpanderRow::builder()
+                        .title(title)
+                        .title_lines(0)
+                        .subtitle(subtitle)
+                        .subtitle_lines(0)
+                        .build();
+                    row.add_row(
+                        &adw::ActionRow::builder()
+                            .title("Details")
+                            .subtitle(glib::markup_escape_text(&details))
+                            .subtitle_lines(0)
+                            .subtitle_selectable(true)
+                            .build(),
+                    );
+                    if mark == Mark::Info {
+                        row.add_css_class("dim-label");
+                    }
+                    row.add_prefix(&image);
+                    row.upcast()
+                } else {
+                    let row = adw::ActionRow::builder()
+                        .title(title)
+                        .title_lines(0)
+                        .subtitle(subtitle)
+                        .subtitle_lines(0)
+                        .build();
+                    if mark == Mark::Info {
+                        row.add_css_class("dim-label");
+                    }
+                    row.add_prefix(&image);
+                    row.upcast()
+                };
+                self.group().add(&row);
             }
+        }
+    }
+
+    /// The section's group, made with its first row (a section with nothing to show has
+    /// no title standing alone).
+    fn group(&self) -> adw::PreferencesGroup {
+        self.section
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let g = adw::PreferencesGroup::builder()
+                    .title(glib::markup_escape_text(&self.section_title.borrow()))
+                    .build();
+                self.sections.append(&g);
+                g
+            })
+            .clone()
+    }
+
+    /// The section is done: Plain says how many developer problems it left out, in a quiet
+    /// row at the end.
+    fn end_section(&self) {
+        let n = self.hidden.replace(0);
+        if n > 0 {
+            self.group().add(
+                &adw::ActionRow::builder()
+                    .title(quiet_title(n))
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+        *self.section.borrow_mut() = None;
+    }
+
+    /// A done, warning, error or hint line, as the page's mode shows it: in Plain, a text
+    /// with technical words in it becomes a short line, and the text goes to Details.
+    fn say(&self, kind: Say, text: String) {
+        let (row, to_log) = shown_message(kind, &text, self.mode == Mode::Plain);
+        if to_log {
+            self.event(Event::Line(text));
+        }
+        if to_log {
+            let short = row.clone().unwrap_or_default();
+            if is_repeat(&self.shorts.borrow(), &short) {
+                return;
+            }
+            self.shorts.borrow_mut().push(short);
+        }
+        if let Some(row) = row {
+            let (icon, class) = match kind {
+                Say::Done => ("object-select-symbolic", "success"),
+                Say::Warn => ("dialog-warning-symbolic", "warning"),
+                Say::Error => ("dialog-error-symbolic", "error"),
+                Say::Hint => ("dialog-information-symbolic", "dim-label"),
+            };
+            self.message(icon, class, &row);
         }
     }
 
     fn message(&self, icon: &str, class: &str, text: &str) {
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&said(text)))
+            .title(glib::markup_escape_text(&said(text, self.mode)))
             .title_lines(0)
             .build();
         let image = gtk::Image::from_icon_name(icon);
@@ -569,11 +706,13 @@ impl Page {
                 yes,
                 no,
                 default,
-            } => ask_yes_no(&slot, &text, yes, no, default, send),
+            } => ask_yes_no(&slot, &text, yes, no, default, self.mode, send),
             Question::Checklist { title, items, done } => {
                 ask_checklist(&slot, &title, &items, &done, send)
             }
-            Question::Identity { name, email } => ask_identity(&slot, &name, &email, send),
+            Question::Identity { name, email } => {
+                ask_identity(&slot, &name, &email, self.mode, send)
+            }
         }
         // The question can be far down the page (under the check's findings): show it.
         let first = match before {
@@ -605,10 +744,11 @@ pub(crate) fn ask_yes_no(
     yes: &str,
     no: &str,
     default: bool,
+    mode: Mode,
     send: impl Fn(Answer) + 'static,
 ) {
     let group = adw::PreferencesGroup::builder()
-        .title(glib::markup_escape_text(&said(text)))
+        .title(glib::markup_escape_text(&said(text, mode)))
         .build();
     let no_button = gtk::Button::builder()
         .label(no)
@@ -806,16 +946,32 @@ pub(crate) fn ask_checklist(
     start.grab_focus();
 }
 
+/// The name-and-email group's title and sentence.
+pub(crate) fn identity_words(mode: Mode) -> (&'static str, &'static str) {
+    match mode {
+        Mode::Plain => (
+            "Your Name and Email",
+            "Asked once on this computer. GitHub shows them next to what you save.",
+        ),
+        Mode::Developer => (
+            "Your Name and Email for Git Commits",
+            "Asked once on this computer; kept in ~/.config/git/user.gitconfig.",
+        ),
+    }
+}
+
 /// Your name and email for git commits: asked once on a computer. Into `slot`.
 pub(crate) fn ask_identity(
     slot: &gtk::Box,
     name: &str,
     email: &str,
+    mode: Mode,
     send: impl Fn(Answer) + 'static,
 ) {
+    let (title, about) = identity_words(mode);
     let group = adw::PreferencesGroup::builder()
-        .title("Your Name and Email for Git Commits")
-        .description("Asked once on this computer; kept in ~/.config/git/user.gitconfig.")
+        .title(title)
+        .description(about)
         .build();
     let name_row = adw::EntryRow::builder().title("Name").text(name).build();
     let email_row = adw::EntryRow::builder().title("Email").text(email).build();
@@ -906,7 +1062,10 @@ impl Page {
         let (ended, done) = self.ended.get();
         let check = matches!(self.kind, Kind::Fix);
         // Fixing: how many of the problems it fixed, and what's left for you, below.
-        let fixed = self.fix.as_ref().and_then(|f| f.finish(problems));
+        let fixed = self
+            .fix
+            .as_ref()
+            .and_then(|f| f.finish(problems, &|t| self.event(Event::Line(t.to_owned()))));
         let (icon, class, title, about): (_, _, String, Option<String>) = if self.cancelled.get() {
             (
                 "action-unavailable-symbolic",
@@ -1032,7 +1191,11 @@ impl Page {
             .build();
         let mut offers = vec![(
             "Apply the changes",
-            "Settings, extensions and new links (Configs and Desktop)",
+            if self.mode == Mode::Plain {
+                "Settings, extensions and new links (Your Settings and Desktop)"
+            } else {
+                "Settings, extensions and new links (Configs and Desktop)"
+            },
             "install",
         )];
         if pulled.apps_changed() {
@@ -1069,7 +1232,7 @@ impl Page {
 
 /// What a save would commit in one repo: its files, and for the dotfiles the lines that
 /// changed (under an expander: they can be long).
-pub(crate) fn preview_group(p: &Preview) -> adw::PreferencesGroup {
+pub(crate) fn preview_group(p: &Preview, mode: Mode) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title(glib::markup_escape_text(&p.name))
         .description(glib::markup_escape_text(&format!("“{}”", p.message)))
@@ -1079,7 +1242,13 @@ pub(crate) fn preview_group(p: &Preview) -> adw::PreferencesGroup {
         files.push(format!("… and {} more", p.files.len() - 12));
     }
     if files.is_empty() {
-        files.push("(commits not on GitHub yet)".into());
+        files.push(
+            match mode {
+                Mode::Plain => "(saved here, not sent yet)",
+                Mode::Developer => "(commits not on GitHub yet)",
+            }
+            .into(),
+        );
     }
     group.add(&mono(&files.join("\n")));
     if let Some((diff, all)) = &p.diff {
@@ -1098,8 +1267,8 @@ pub(crate) fn preview_group(p: &Preview) -> adw::PreferencesGroup {
 
 /// A line from dot as the window says it: a capital to start, and the commands by their
 /// names here.
-pub(crate) fn said(text: &str) -> String {
-    words::sentence(&words::commands(text))
+pub(crate) fn said(text: &str, mode: Mode) -> String {
+    words::sentence(&words::commands(text, mode))
 }
 
 pub(crate) fn mono(text: &str) -> gtk::Label {
@@ -1112,4 +1281,121 @@ pub(crate) fn mono(text: &str) -> gtk::Label {
         .css_classes(["monospace"])
         .margin_top(6)
         .build()
+}
+
+/// The kinds of message row on a command page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Say {
+    Done,
+    Warn,
+    Error,
+    Hint,
+}
+
+/// The text a page shows for what a step said, and whether the full text must also go to
+/// the Details log (when Plain shows a short line instead because it isn't plain).
+pub(crate) fn plain_or_short(kind: Say, text: &str, mode: Mode) -> (String, bool) {
+    let (row, log) = shown_message(kind, text, mode == Mode::Plain);
+    (row.unwrap_or_default(), log)
+}
+
+/// What a message shows as: the row's text (always one), and whether the full text also
+/// goes to the Details log. Developer shows it as it is. Plain does too when it is plain;
+/// otherwise a short line by kind says there is more, and the log keeps the text.
+pub(crate) fn shown_message(kind: Say, text: &str, plain: bool) -> (Option<String>, bool) {
+    if !plain || dot_core::plain::is_plain(text) {
+        return (Some(text.to_owned()), false);
+    }
+    let line = match kind {
+        Say::Error => "Something went wrong. What happened is under Details.",
+        Say::Warn => "Something needs a look. It's under Details.",
+        Say::Done => "Done",
+        Say::Hint => "There's more under Details.",
+    };
+    (Some(line.to_owned()), true)
+}
+
+/// Whether a short line (what a message shows in Plain when its text went to Details) was
+/// already said on the page: "Done" for each of two repos is one "Done".
+fn is_repeat(said: &[String], short: &str) -> bool {
+    said.iter().any(|s| s == short)
+}
+
+/// Whether the folded check list shows a row in the mode: Plain leaves out developer ones.
+fn shown(mode: Mode, dev: bool) -> bool {
+    mode == Mode::Developer || !dev
+}
+
+/// Whether a row Plain leaves out is a problem (the section then says so in a quiet row).
+fn hides_problem(mode: Mode, dev: bool, mark: Mark) -> bool {
+    !shown(mode, dev) && mark == Mark::Bad
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_hints_and_messages_show_plain_lines_for_technical_text_and_keep_the_text_in_details()
+    {
+        let kinds = [
+            (
+                Say::Error,
+                "Something went wrong. What happened is under Details.",
+            ),
+            (Say::Warn, "Something needs a look. It's under Details."),
+            (Say::Done, "Done"),
+            (Say::Hint, "There's more under Details."),
+        ];
+        for (kind, line) in kinds {
+            // Technical text in Plain: the short line, and the text in the log.
+            let (row, log) = shown_message(kind, "Get them first: dot pull", true);
+            assert_eq!(row.as_deref(), Some(line), "{kind:?}");
+            assert!(log, "{kind:?}");
+            // Plain text in Plain: as it is.
+            let (row, log) = shown_message(kind, "Restart to finish", true);
+            assert_eq!(row.as_deref(), Some("Restart to finish"), "{kind:?}");
+            assert!(!log, "{kind:?}");
+            // Developer: as it is, whatever it says.
+            let (row, log) = shown_message(kind, "sudo apt update", false);
+            assert_eq!(row.as_deref(), Some("sudo apt update"), "{kind:?}");
+            assert!(!log, "{kind:?}");
+            // Every short line is plain itself.
+            assert!(dot_core::plain::is_plain(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_short_line_in_plain_always_logs_the_text() {
+        let (row, log) = plain_or_short(Say::Error, "Get them first: dot pull", Mode::Plain);
+        assert_eq!(row, "Something went wrong. What happened is under Details.");
+        assert!(log, "the text is in Details for the line to point at");
+        let (row, log) = plain_or_short(Say::Error, "Get them first: dot pull", Mode::Developer);
+        assert_eq!((row.as_str(), log), ("Get them first: dot pull", false));
+        let (row, log) = plain_or_short(Say::Warn, "Restart to finish", Mode::Plain);
+        assert_eq!((row.as_str(), log), ("Restart to finish", false));
+    }
+
+    #[test]
+    fn the_same_short_line_twice_is_said_once() {
+        let said = vec!["Done".to_owned(), "There's more under Details.".to_owned()];
+        assert!(is_repeat(&said, "Done"));
+        assert!(is_repeat(&said, "There's more under Details."));
+        assert!(!is_repeat(
+            &said,
+            "Something needs a look. It's under Details."
+        ));
+        assert!(!is_repeat(&[], "Done"));
+    }
+
+    #[test]
+    fn plain_leaves_out_developer_rows_and_counts_their_problems() {
+        assert!(shown(Mode::Plain, false));
+        assert!(!shown(Mode::Plain, true));
+        assert!(shown(Mode::Developer, true));
+        assert!(hides_problem(Mode::Plain, true, Mark::Bad));
+        assert!(!hides_problem(Mode::Plain, true, Mark::Ok));
+        assert!(!hides_problem(Mode::Plain, false, Mark::Bad));
+        assert!(!hides_problem(Mode::Developer, true, Mark::Bad));
+    }
 }

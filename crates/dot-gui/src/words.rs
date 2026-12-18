@@ -2,6 +2,7 @@
 //! and buttons, a capital at the start of a sentence), and dot's commands by the names
 //! their buttons have ("dot push" is “Save to GitHub” here).
 
+use crate::mode::Mode;
 use dot_core::commands;
 
 /// Words that stay small inside a title, as GNOME's guidelines have them.
@@ -25,6 +26,47 @@ pub fn title(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A dot command's name as its page and the search show it: header capitals in
+/// Developer; in Plain the two whose names are developer's words get their own.
+pub fn command_title(label: &str, mode: Mode) -> String {
+    if mode == Mode::Plain {
+        match label.to_lowercase().as_str() {
+            "configs and desktop" => return "Your Settings and Desktop".into(),
+            "ssh and signing" => return "Your GitHub Key".into(),
+            _ => {}
+        }
+    }
+    title(label)
+}
+
+/// A Health section's name for the mode: Developer is the check's own title (without its
+/// "(dot apps)" tag) in header capitals; Plain has a name of its own for each of the
+/// eight, kept here because they are fixed in the check (a test fails when it gains a
+/// section with no name).
+pub fn section_title(title: &str, mode: Mode) -> String {
+    let title = match title.rsplit_once(" (dot ") {
+        Some((what, _)) if title.ends_with(')') => what,
+        _ => title,
+    };
+    if mode == Mode::Plain {
+        let plain = match title.to_lowercase().as_str() {
+            "the dot app" => Some("This App"),
+            "config links" => Some("Your Settings Files"),
+            "terminal tools" => Some("Terminal"),
+            "apps and system jobs" => Some("Apps"),
+            "flatpaks and extensions" => Some("Flathub Apps and Extensions"),
+            "typography" => Some("Fonts"),
+            "obsidian, safety, backups and reminder" => Some("Notes, Safety and Backups"),
+            "saved settings" => Some("Saved to GitHub"),
+            _ => None,
+        };
+        if let Some(plain) = plain {
+            return plain.into();
+        }
+    }
+    self::title(title)
 }
 
 /// A capital at the start, as a sentence has: "commits aren't signed" → "Commits aren't
@@ -52,8 +94,9 @@ pub fn split(text: &str) -> (String, Option<String>) {
 }
 
 /// dot's commands by their names in the window: "then dot push" → "then “Save to GitHub”".
-/// Commands without a button (dot vm) keep their names.
-pub fn commands(text: &str) -> String {
+/// Commands without a button (dot vm) keep their names. In Plain the two whose names are
+/// developer's words are called what Plain calls them (`command_title`).
+pub fn commands(text: &str, mode: Mode) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("dot ") {
@@ -68,7 +111,7 @@ pub fn commands(text: &str) -> String {
         out.push_str(&rest[..at]);
         match label {
             Some(label) => {
-                out.push_str(&format!("“{}”", title(label)));
+                out.push_str(&format!("“{}”", command_title(label, mode)));
                 rest = &after[len..];
             }
             None => {
@@ -133,16 +176,29 @@ mod tests {
 
     #[test]
     fn command_names() {
-        assert_eq!(commands("dot install"), "“Configs and Desktop”");
         assert_eq!(
-            commands("turn it on, then dot push."),
+            commands("dot install", Mode::Developer),
+            "“Configs and Desktop”"
+        );
+        assert_eq!(
+            commands("turn it on, then dot push.", Mode::Developer),
             "turn it on, then “Save to GitHub”."
         );
-        assert_eq!(commands("test it with dot vm"), "test it with dot vm");
-        assert_eq!(commands("nodot pull"), "nodot pull");
         assert_eq!(
-            commands("dot pull and dot apps"),
+            commands("test it with dot vm", Mode::Developer),
+            "test it with dot vm"
+        );
+        assert_eq!(commands("nodot pull", Mode::Developer), "nodot pull");
+        assert_eq!(
+            commands("dot pull and dot apps", Mode::Developer),
             "“Get Changes” and “Apps and Firewall”"
         );
+        // Plain calls the two with developer's words in their names by their own.
+        assert_eq!(
+            commands("dot install", Mode::Plain),
+            "“Your Settings and Desktop”"
+        );
+        assert_eq!(commands("dot ssh", Mode::Plain), "“Your GitHub Key”");
+        assert_eq!(commands("dot pull", Mode::Plain), "“Get Changes”");
     }
 }

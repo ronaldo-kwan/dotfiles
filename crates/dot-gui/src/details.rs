@@ -3,6 +3,7 @@
 //! how it's updated, and its website. Read when the dialog opens (dpkg, flatpak or snap
 //! answer at once); the words are worked out here, so the tests can check them.
 
+use crate::mode::Mode;
 use dot_core::applist::{App, Source, State};
 use dot_core::step::output;
 use std::path::{Path, PathBuf};
@@ -138,8 +139,10 @@ pub fn size_from_kib(kib: u64) -> String {
     }
 }
 
-/// The details, in order.
-pub fn rows(app: &App, f: &Facts) -> Vec<Row> {
+/// The details, in order. Plain leaves out the package's name (a monospace row) and says
+/// "Get it too" where Developer names the list that saves it.
+pub fn rows(app: &App, f: &Facts, mode: Mode) -> Vec<Row> {
+    let plain = mode == Mode::Plain;
     let row = |what, value: String| Row {
         what,
         value,
@@ -155,8 +158,8 @@ pub fn rows(app: &App, f: &Facts) -> Vec<Row> {
             (false, _) => "Not installed".into(),
         },
     ));
-    rows.push(row("New computers", new_computers(app)));
-    rows.push(row("Comes from", comes_from(app.source).into()));
+    rows.push(row("New computers", new_computers(app, mode)));
+    rows.push(row("Comes from", comes_from(app.source, mode).into()));
     rows.push(Row {
         what: "Package",
         value: app.id.clone(),
@@ -165,16 +168,26 @@ pub fn rows(app: &App, f: &Facts) -> Vec<Row> {
     if let Some(size) = &f.size {
         rows.push(row("Size on disk", size.clone()));
     }
-    if let Some(u) = updates(app.source) {
+    if let Some(u) = updates(app.source, mode) {
         rows.push(row("Updates", u.into()));
     }
     rows.push(row("Category", app.category.title().into()));
+    if plain {
+        rows.retain(|r| !r.mono);
+    }
     rows
 }
 
-fn new_computers(app: &App) -> String {
+fn new_computers(app: &App, mode: Mode) -> String {
     if app.state == State::OnlyHere {
         return "Don't get it: it's only on this computer".into();
+    }
+    if mode == Mode::Plain {
+        match app.source {
+            Source::Maker => return "Installed for you".into(),
+            Source::Ubuntu | Source::Flathub => return "Get it too".into(),
+            Source::Snap | Source::Other => {}
+        }
     }
     match app.source {
         Source::Maker => "Get it: dot apps installs it".into(),
@@ -184,7 +197,15 @@ fn new_computers(app: &App) -> String {
     }
 }
 
-fn comes_from(source: Source) -> &'static str {
+fn comes_from(source: Source, mode: Mode) -> &'static str {
+    if mode == Mode::Plain {
+        match source {
+            Source::Maker => return "Its maker's own update source",
+            Source::Ubuntu => return "Ubuntu's Repositories",
+            Source::Other => return "A source you added yourself",
+            Source::Flathub | Source::Snap => {}
+        }
+    }
     match source {
         Source::Maker => "Its maker's own update source, as a .deb",
         Source::Ubuntu => "Ubuntu's Repositories, as a .deb",
@@ -194,8 +215,12 @@ fn comes_from(source: Source) -> &'static str {
     }
 }
 
-fn updates(source: Source) -> Option<&'static str> {
+fn updates(source: Source, mode: Mode) -> Option<&'static str> {
+    let plain = mode == Mode::Plain;
     match source {
+        Source::Maker | Source::Ubuntu | Source::Flathub if plain => {
+            Some("Every week, with the system update")
+        }
         Source::Maker | Source::Ubuntu => Some("Every week, with the system update (apt)"),
         Source::Flathub => Some("Every week, with the system update (flatpak update)"),
         Source::Snap => Some("The Snap Store updates it by itself"),
@@ -304,13 +329,15 @@ pub fn extension_info(text: &str) -> ExtensionInfo {
     }
 }
 
-/// A GNOME extension's details, in order.
+/// A GNOME extension's details, in order; Plain leaves out its ID.
 pub fn extension_rows(
     installed: bool,
     enabled: bool,
     version: Option<&str>,
     uuid: &str,
+    mode: Mode,
 ) -> Vec<Row> {
+    let plain = mode == Mode::Plain;
     let row = |what, value: String| Row {
         what,
         value,
@@ -324,11 +351,15 @@ pub fn extension_rows(
             None => "Installed and on".to_owned(),
         },
     };
-    vec![
+    let mut rows = vec![
         row("On this computer", here),
         row(
             "New computers",
-            "Get it: saved in setup/gnome-extensions.txt".into(),
+            if plain {
+                "Get it too".into()
+            } else {
+                "Get it: saved in setup/gnome-extensions.txt".into()
+            },
         ),
         row("Comes from", "extensions.gnome.org".into()),
         Row {
@@ -340,13 +371,19 @@ pub fn extension_rows(
             "Updates",
             "GNOME updates it from extensions.gnome.org, from the next login".into(),
         ),
-    ]
+    ];
+    if plain {
+        rows.retain(|r| !r.mono);
+    }
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mode::Mode;
     use dot_core::applist::Category;
+    use dot_core::plain::is_plain;
 
     fn app(source: Source, state: State, installed: bool) -> App {
         App {
@@ -434,14 +471,20 @@ mod tests {
             ExtensionInfo::default(),
             "not installed: nothing"
         );
-        let rows = extension_rows(true, true, Some("61"), "caffeine@patapon.info");
+        let rows = extension_rows(
+            true,
+            true,
+            Some("61"),
+            "caffeine@patapon.info",
+            Mode::Developer,
+        );
         assert_eq!(rows[0].value, "Installed and on, version 61");
         assert_eq!(
-            extension_rows(true, false, None, "x@y")[0].value,
+            extension_rows(true, false, None, "x@y", Mode::Developer)[0].value,
             "Installed, but turned off"
         );
         assert_eq!(
-            extension_rows(false, false, None, "x@y")[0].value,
+            extension_rows(false, false, None, "x@y", Mode::Developer)[0].value,
             "Not installed"
         );
         assert!(rows.iter().any(|r| r.what == "ID" && r.mono));
@@ -454,7 +497,11 @@ mod tests {
             size: Some("198 kB".into()),
             site: None,
         };
-        let vlc = rows(&app(Source::Ubuntu, State::Installed, true), &f);
+        let vlc = rows(
+            &app(Source::Ubuntu, State::Installed, true),
+            &f,
+            Mode::Developer,
+        );
         let text: Vec<String> = vlc
             .iter()
             .map(|r| format!("{}: {}", r.what, r.value))
@@ -476,6 +523,7 @@ mod tests {
         let gone = rows(
             &app(Source::Flathub, State::UninstalledHere, false),
             &Facts::default(),
+            Mode::Developer,
         );
         assert_eq!(gone[0].value, "Removed here");
         assert_eq!(
@@ -487,16 +535,118 @@ mod tests {
         let mine = rows(
             &app(Source::Ubuntu, State::OnlyHere, true),
             &Facts::default(),
+            Mode::Developer,
         );
         assert_eq!(mine[1].value, "Don't get it: it's only on this computer");
         let ppa = rows(
             &app(Source::Other, State::OnlyHere, true),
             &Facts::default(),
+            Mode::Developer,
         );
         assert!(
             !ppa.iter().any(|r| r.what == "Updates"),
             "a PPA's updates aren't ours to promise"
         );
         assert_eq!(chip(Source::Ubuntu), "From Ubuntu's Repositories");
+    }
+
+    fn facts_for_vlc() -> Facts {
+        Facts {
+            version: Some("3.0.23".into()),
+            size: Some("198 kB".into()),
+            site: None,
+        }
+    }
+
+    fn value<'a>(rows: &'a [Row], what: &str) -> &'a str {
+        &rows.iter().find(|r| r.what == what).unwrap().value
+    }
+
+    #[test]
+    fn plain_details_for_an_ubuntu_app() {
+        let r = rows(
+            &app(Source::Ubuntu, State::Installed, true),
+            &facts_for_vlc(),
+            Mode::Plain,
+        );
+        assert!(!r.iter().any(|r| r.mono), "no monospace names in Plain");
+        assert_eq!(value(&r, "New computers"), "Get it too");
+        assert_eq!(value(&r, "Comes from"), "Ubuntu's Repositories");
+        assert_eq!(value(&r, "Updates"), "Every week, with the system update");
+        for row in &r {
+            assert!(is_plain(&row.value), "{}: {}", row.what, row.value);
+        }
+        let flathub = rows(
+            &app(Source::Flathub, State::Installed, true),
+            &facts_for_vlc(),
+            Mode::Plain,
+        );
+        assert_eq!(value(&flathub, "New computers"), "Get it too");
+        assert_eq!(value(&flathub, "Comes from"), "Flathub, as a Flatpak");
+        assert_eq!(
+            value(&flathub, "Updates"),
+            "Every week, with the system update"
+        );
+        let only = rows(
+            &app(Source::Ubuntu, State::OnlyHere, true),
+            &facts_for_vlc(),
+            Mode::Plain,
+        );
+        assert_eq!(
+            value(&only, "New computers"),
+            "Don't get it: it's only on this computer"
+        );
+    }
+
+    #[test]
+    fn plain_details_for_a_maker_app() {
+        let r = rows(
+            &app(Source::Maker, State::Installed, true),
+            &facts_for_vlc(),
+            Mode::Plain,
+        );
+        assert_eq!(value(&r, "New computers"), "Installed for you");
+        assert_eq!(value(&r, "Comes from"), "Its maker's own update source");
+        let ppa = rows(
+            &app(Source::Other, State::Installed, true),
+            &facts_for_vlc(),
+            Mode::Plain,
+        );
+        assert_eq!(value(&ppa, "Comes from"), "A source you added yourself");
+    }
+
+    #[test]
+    fn plain_details_for_an_extension() {
+        let r = extension_rows(true, true, Some("61"), "caffeine@patapon.info", Mode::Plain);
+        assert!(!r.iter().any(|r| r.what == "ID" || r.mono));
+        assert_eq!(value(&r, "New computers"), "Get it too");
+        for row in &r {
+            assert!(is_plain(&row.value), "{}: {}", row.what, row.value);
+        }
+    }
+
+    #[test]
+    fn developer_details_are_today() {
+        let r = rows(
+            &app(Source::Maker, State::Installed, true),
+            &facts_for_vlc(),
+            Mode::Developer,
+        );
+        assert_eq!(value(&r, "New computers"), "Get it: dot apps installs it");
+        assert_eq!(
+            value(&r, "Comes from"),
+            "Its maker's own update source, as a .deb"
+        );
+        assert_eq!(
+            value(&r, "Updates"),
+            "Every week, with the system update (apt)"
+        );
+        assert!(r.iter().any(|r| r.what == "Package" && r.mono));
+        let e = extension_rows(true, true, None, "x@y", Mode::Developer);
+        assert_eq!(
+            value(&e, "New computers"),
+            "Get it: saved in setup/gnome-extensions.txt"
+        );
+        assert!(e.iter().any(|r| r.what == "ID" && r.mono));
     }
 }

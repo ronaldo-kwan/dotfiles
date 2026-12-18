@@ -1,16 +1,19 @@
 //! The Overview: one big icon and one sentence for where the dotfiles and the notes stand
 //! against GitHub, the one button that fits (Get Changes while GitHub has something new,
 //! then Review and Save… while anything is unsaved, none when everything is saved), and
-//! round buttons for Apps, Add-ons, Health, VS Code and GitHub. When GitHub can't be reached, a
+//! round buttons for Apps, Add-ons, Health, VS Code and GitHub. Plain mode says "your
+//! settings" and "new changes from your other computers", and has no VS Code or GitHub
+//! button (the yellow bar's words change too). When GitHub can't be reached, a
 //! yellow bar says so (what's shown is what this computer last heard), with a plain Try Again.
 //! A newer dot app pinned is a quiet row under the round buttons: the big button stays the
 //! only blue one.
 
+use crate::mode::Mode;
 use crate::{Ui, words};
 use adw::prelude::*;
 use dot_core::repo::{self, State, Status};
 use gtk::glib;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub(crate) struct Overview {
@@ -30,9 +33,110 @@ pub(crate) struct Overview {
     step: Cell<&'static str>,
     /// The notes' folder: which repo is which.
     vault: std::path::PathBuf,
+    /// The yellow bar's sentence.
+    offline_label: gtk::Label,
+    /// The round buttons only a developer uses (VS Code, GitHub): hidden in Plain.
+    developer_items: RefCell<Vec<gtk::Widget>>,
+    /// The window, for the mode the words are in.
+    ui: std::rc::Weak<Ui>,
+    /// The last statuses shown, to draw the sentences again when the mode changes. None
+    /// until GitHub has answered once: until then the page says it's looking, and a
+    /// change of mode leaves it so.
+    statuses: RefCell<Option<Vec<Status>>>,
+}
+
+/// Which repo it is, in words: the notes, or the dotfiles (Plain: "your settings").
+fn what(s: &Status, vault: &std::path::Path, mode: Mode) -> &'static str {
+    match (s.dir == vault, mode) {
+        (true, _) => "your notes",
+        (false, Mode::Plain) => "your settings",
+        (false, Mode::Developer) => "your dotfiles",
+    }
+}
+
+/// The sentence when everything is saved.
+pub(crate) fn saved_sentence(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Plain => "Your settings and notes are saved",
+        Mode::Developer => "Your dotfiles and notes are saved",
+    }
+}
+
+/// The yellow bar's sentence when GitHub can't be reached.
+pub(crate) fn offline_sentence(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Plain => "Couldn't reach GitHub, so this may be out of date",
+        Mode::Developer => "Couldn't reach GitHub: what you see is what this computer last heard",
+    }
+}
+
+/// The sentences under the big icon: what's new on GitHub, and what isn't saved yet
+/// (empty when there's none), each joined with " · ". Plain says "new changes from your
+/// other computers" once, however many repos are behind, and no repo name on what's not
+/// sent yet.
+pub(crate) fn overview_sentences(
+    statuses: &[Status],
+    vault: &std::path::Path,
+    mode: Mode,
+) -> (String, String) {
+    let s = |n: u32| if n == 1 { "" } else { "s" };
+    let what = |st: &Status| what(st, vault, mode);
+    let behind: Vec<String> = match mode {
+        Mode::Plain => {
+            let n: u32 = statuses
+                .iter()
+                .filter_map(|st| match st.state {
+                    State::Behind(n) => Some(n),
+                    _ => None,
+                })
+                .sum();
+            if n == 0 {
+                vec![]
+            } else {
+                vec![format!("{n} new change{} from your other computers", s(n))]
+            }
+        }
+        Mode::Developer => statuses
+            .iter()
+            .filter_map(|st| match st.state {
+                State::Behind(n) => Some(format!("{n} new commit{} for {}", s(n), what(st))),
+                _ => None,
+            })
+            .collect(),
+    };
+    let unsaved: Vec<String> = statuses
+        .iter()
+        .filter(|st| st.unsaved || matches!(st.state, State::Unsaved(_) | State::Ahead(_)))
+        .map(|st| match (st.state.clone(), mode) {
+            (State::Unsaved(_) | State::Ahead(_), Mode::Plain) => {
+                format!("{} in {}", st.plain_summary(), what(st))
+            }
+            (State::Unsaved(_) | State::Ahead(_), Mode::Developer) => {
+                format!("{} in {}", st.summary(), what(st))
+            }
+            _ => format!("changes in {}", what(st)),
+        })
+        .collect();
+    (behind.join(" · "), unsaved.join(" · "))
 }
 
 impl Overview {
+    /// The window's mode (Plain if the window is gone).
+    fn mode(&self) -> Mode {
+        self.ui.upgrade().map(|ui| ui.mode()).unwrap_or_default()
+    }
+
+    /// Shows its words again in the window's mode: no VS Code or GitHub buttons in Plain,
+    /// and the sentences drawn again from the last statuses.
+    pub(crate) fn apply_mode(&self) {
+        let mode = self.mode();
+        for w in self.developer_items.borrow().iter() {
+            w.set_visible(mode == Mode::Developer);
+        }
+        self.offline_label.set_label(offline_sentence(mode));
+        self.draw();
+    }
+
     pub(crate) fn new(ui: &Rc<Ui>) -> Rc<Overview> {
         let icon = gtk::Image::builder().pixel_size(64).build();
         let icon_box = gtk::Box::builder()
@@ -124,12 +228,11 @@ impl Overview {
         let offline_icon = gtk::Image::from_icon_name("network-offline-symbolic");
         offline_icon.add_css_class("warning");
         offline_text.append(&offline_icon);
-        offline_text.append(
-            &gtk::Label::builder()
-                .label("Couldn't reach GitHub: what you see is what this computer last heard")
-                .wrap(true)
-                .build(),
-        );
+        let offline_label = gtk::Label::builder()
+            .label(offline_sentence(ui.mode()))
+            .wrap(true)
+            .build();
+        offline_text.append(&offline_label);
         offline_text.append(
             &gtk::Button::builder()
                 .label("Try Again")
@@ -172,6 +275,10 @@ impl Overview {
             button,
             step: Cell::new("push"),
             vault: ui.paths.vault.clone(),
+            offline_label,
+            developer_items: RefCell::default(),
+            ui: Rc::downgrade(ui),
+            statuses: RefCell::new(None),
         });
         o.button.connect_clicked(glib::clone!(
             #[weak]
@@ -241,8 +348,14 @@ impl Overview {
                     .build(),
             );
             round.append(&item);
+            if label == "VS Code" || label == "GitHub" {
+                item.set_visible(ui.mode() == Mode::Developer);
+                o.developer_items.borrow_mut().push(item.upcast());
+            }
         }
-        o.show(&[], Some(true));
+        o.spinner.set_visible(false);
+        o.offline.set_visible(false);
+        o.draw_from(&[]);
         o.title.set_label("Looking…");
         o.about.set_label("Asking GitHub what's new");
         o
@@ -269,32 +382,22 @@ impl Overview {
         if let Some(reached) = reached {
             self.offline.set_visible(!reached);
         }
-        let what = |s: &Status| {
-            if s.dir == self.vault {
-                "your notes"
-            } else {
-                "your dotfiles"
-            }
-        };
-        let behind: Vec<String> = statuses
-            .iter()
-            .filter_map(|s| match s.state {
-                State::Behind(n) => Some(format!(
-                    "{n} new commit{} for {}",
-                    if n == 1 { "" } else { "s" },
-                    what(s)
-                )),
-                _ => None,
-            })
-            .collect();
-        let unsaved: Vec<String> = statuses
-            .iter()
-            .filter(|s| s.unsaved || matches!(s.state, State::Unsaved(_) | State::Ahead(_)))
-            .map(|s| match s.state {
-                State::Unsaved(_) | State::Ahead(_) => format!("{} in {}", s.summary(), what(s)),
-                _ => format!("changes in {}", what(s)),
-            })
-            .collect();
+        *self.statuses.borrow_mut() = Some(statuses.to_vec());
+        self.draw();
+    }
+
+    /// The big icon, the sentence and the button, from the last statuses in the mode;
+    /// nothing before the first ones.
+    fn draw(&self) {
+        let statuses = self.statuses.borrow();
+        if let Some(statuses) = statuses.as_deref() {
+            self.draw_from(statuses);
+        }
+    }
+
+    fn draw_from(&self, statuses: &[Status]) {
+        let mode = self.mode();
+        let (behind, unsaved) = overview_sentences(statuses, &self.vault, mode);
         for class in ["behind", "unsaved", "saved"] {
             self.icon_box.remove_css_class(class);
         }
@@ -305,9 +408,9 @@ impl Overview {
                     "dot-cloud-down-symbolic",
                     "New on GitHub",
                     if unsaved.is_empty() {
-                        behind.join(" · ")
+                        behind
                     } else {
-                        format!("{} · then save your changes", behind.join(" · "))
+                        format!("{behind} · then save your changes")
                     },
                     Some(("pull", "Get Changes")),
                 ),
@@ -315,14 +418,14 @@ impl Overview {
                     "unsaved",
                     "dot-cloud-up-symbolic",
                     "Not saved yet",
-                    words::sentence(&unsaved.join(" · ")),
+                    words::sentence(&unsaved),
                     Some(("push", "Review and Save…")),
                 ),
                 _ => (
                     "saved",
                     "dot-done-symbolic",
                     "Everything is on GitHub",
-                    "Your dotfiles and notes are saved".into(),
+                    saved_sentence(mode).into(),
                     None,
                 ),
             };
@@ -337,6 +440,112 @@ impl Overview {
                 self.button.set_visible(true);
             }
             None => self.button.set_visible(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dot_core::plain::is_plain;
+    use std::path::Path;
+
+    #[test]
+    fn plain_overview_words() {
+        assert_eq!(
+            saved_sentence(Mode::Plain),
+            "Your settings and notes are saved"
+        );
+        assert_eq!(
+            saved_sentence(Mode::Developer),
+            "Your dotfiles and notes are saved"
+        );
+        assert_eq!(
+            offline_sentence(Mode::Plain),
+            "Couldn't reach GitHub, so this may be out of date"
+        );
+        assert_eq!(
+            offline_sentence(Mode::Developer),
+            "Couldn't reach GitHub: what you see is what this computer last heard"
+        );
+        let s = Status {
+            dir: "/home/x/dotfiles".into(),
+            name: "dotfiles".into(),
+            state: State::Saved { last_push: None },
+            unsaved: false,
+        };
+        assert_eq!(
+            what(&s, Path::new("/home/x/notes"), Mode::Plain),
+            "your settings"
+        );
+        assert_eq!(
+            what(&s, Path::new("/home/x/notes"), Mode::Developer),
+            "your dotfiles"
+        );
+        assert_eq!(
+            what(&s, Path::new("/home/x/dotfiles"), Mode::Plain),
+            "your notes"
+        );
+        for text in [saved_sentence(Mode::Plain), offline_sentence(Mode::Plain)] {
+            assert!(is_plain(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn overview_sentences_follow_the_mode() {
+        let vault = Path::new("/n");
+        let st = |dir: &str, state, unsaved| Status {
+            dir: dir.into(),
+            name: "x".into(),
+            state,
+            unsaved,
+        };
+        let behind = [
+            st("/d", State::Behind(3), false),
+            st("/n", State::Behind(2), true),
+        ];
+        let (b, u) = overview_sentences(&behind, vault, Mode::Plain);
+        assert_eq!(b, "5 new changes from your other computers");
+        assert_eq!(u, "changes in your notes");
+        let (b, _) = overview_sentences(&behind[..1], vault, Mode::Plain);
+        assert_eq!(b, "3 new changes from your other computers");
+        let one = [st("/d", State::Behind(1), false)];
+        assert_eq!(
+            overview_sentences(&one, vault, Mode::Plain).0,
+            "1 new change from your other computers"
+        );
+        let (b, u) = overview_sentences(&behind, vault, Mode::Developer);
+        assert_eq!(
+            b,
+            "3 new commits for your dotfiles · 2 new commits for your notes"
+        );
+        assert_eq!(u, "changes in your notes");
+
+        let ahead = [
+            st("/d", State::Ahead(1), false),
+            st("/n", State::Unsaved(2), false),
+        ];
+        let (_, u) = overview_sentences(&ahead, vault, Mode::Plain);
+        assert_eq!(
+            u,
+            "1 change saved here, not sent yet in your settings · 2 unsaved changes in your notes"
+        );
+        let (_, u) = overview_sentences(&ahead[..1], vault, Mode::Plain);
+        assert_eq!(u, "1 change saved here, not sent yet in your settings");
+        let unsaved = [st("/d", State::Unsaved(2), false)];
+        let (_, u) = overview_sentences(&unsaved, vault, Mode::Plain);
+        assert_eq!(u, "2 unsaved changes in your settings");
+        let (_, u) = overview_sentences(&ahead, vault, Mode::Developer);
+        assert_eq!(
+            u,
+            "1 commit not on GitHub yet in your dotfiles · 2 unsaved changes in your notes"
+        );
+        for text in [
+            overview_sentences(&behind, vault, Mode::Plain).0,
+            overview_sentences(&ahead, vault, Mode::Plain).1,
+            overview_sentences(&unsaved, vault, Mode::Plain).1,
+        ] {
+            assert!(is_plain(&text), "{text}");
         }
     }
 }

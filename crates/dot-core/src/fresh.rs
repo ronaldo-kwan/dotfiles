@@ -17,7 +17,7 @@ use crate::install;
 use crate::paths::Paths;
 use crate::root::Root;
 use crate::step::{Ctx, cmd, have};
-use crate::ui::{Answer, Event, Nested, Outcome, Question, Ui};
+use crate::ui::{Answer, Event, Nested, Outcome, Question, StepName, Ui};
 use dot_privileged::{AptAction, Op};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -370,6 +370,29 @@ impl Ui for Quiet {
     }
 }
 
+/// The steps, in order.
+const STEP_TITLES: [&str; 6] = [
+    "Update the system",
+    "Firmware updates",
+    "Terminal tools and Flathub",
+    "Configs, fonts, Flatpak apps, extensions, settings (dot install)",
+    "Apps, NVIDIA driver, weekly updates (dot apps)",
+    "VS Code extensions, Flatpak apps and Obsidian (dot install again)",
+];
+
+/// A step's name for the window: its plain words when the title has commands in it.
+fn step_name(title: &str) -> StepName {
+    let plain = [
+        (2, "Terminal tools and Flathub apps"),
+        (3, "Settings, fonts, apps and extensions"),
+        (4, "Apps, NVIDIA driver, weekly updates"),
+        (5, "VS Code extensions, Flatpak apps and Obsidian"),
+    ]
+    .into_iter()
+    .find_map(|(i, p)| (STEP_TITLES[i] == title).then_some(p));
+    StepName::maybe_plain(title, plain)
+}
+
 /// Runs dot fresh. The exit code: 0 worked (or you chose to stop), 1 a step failed.
 pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     let choices = Choices::load(&paths.choices_file());
@@ -426,29 +449,22 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         yes: o.yes,
     };
     let steps: [(&str, &dyn Fn() -> Outcome); 6] = [
-        ("Update the system", &|| fresh.update_system()),
-        ("Firmware updates", &|| fresh.firmware()),
-        ("Terminal tools and Flathub", &|| fresh.tools()),
-        (
-            "Configs, fonts, Flatpak apps, extensions, settings (dot install)",
-            &|| fresh.install(false),
-        ),
-        ("Apps, NVIDIA driver, weekly updates (dot apps)", &|| {
-            fresh.apps()
-        }),
-        (
-            "VS Code extensions, Flatpak apps and Obsidian (dot install again)",
-            &|| fresh.install(true),
-        ),
+        (STEP_TITLES[0], &|| fresh.update_system()),
+        (STEP_TITLES[1], &|| fresh.firmware()),
+        (STEP_TITLES[2], &|| fresh.tools()),
+        (STEP_TITLES[3], &|| fresh.install(false)),
+        (STEP_TITLES[4], &|| fresh.apps()),
+        (STEP_TITLES[5], &|| fresh.install(true)),
     ];
     ui.event(Event::Plan(
-        steps.iter().map(|(t, _)| t.to_string()).collect(),
+        steps.iter().map(|(t, _)| step_name(t)).collect(),
     ));
     let mut results = Vec::new();
     for (i, (label, step)) in steps.iter().enumerate() {
         ui.event(Event::Begin {
             id: i.to_string(),
             label: label.to_string(),
+            plain: step_name(label).plain,
         });
         let t0 = std::time::Instant::now();
         let outcome = step();
@@ -545,6 +561,16 @@ mod tests {
         }
     }
     use crate::ui::Recorder;
+
+    /// Every step the window lists reads in plain words when shown in Plain mode. (The
+    /// steps themselves need a real system and root, so this checks their names.)
+    #[test]
+    fn step_names_are_plain_when_shown() {
+        for label in STEP_TITLES {
+            let n = step_name(label);
+            assert!(crate::plain::is_plain(n.shown(true)), "{n:?}");
+        }
+    }
 
     /// restart_now with the restart refused this many times: (restarted, tries, what it said).
     fn restarts(refused: usize) -> (bool, usize, Vec<String>) {

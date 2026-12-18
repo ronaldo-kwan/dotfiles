@@ -14,5 +14,8 @@ adw.workspace = true
 vte4.workspace = true
 async-channel.workspace = true
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

@@ -13,7 +13,7 @@ use crate::fonts;
 use crate::links;
 use crate::paths::Paths;
 use crate::step::{self, Ctx, cmd, env_on, have};
-use crate::ui::{Answer, Event, Outcome, Question, Ui};
+use crate::ui::{Answer, Event, Outcome, Question, StepName, Ui};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -141,10 +141,26 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
     code
 }
 
+/// A step's plain name, when its title has commits, commands or the like in it.
+fn plain_step(title: &str) -> Option<&'static str> {
+    Some(match title {
+        "Claude Code settings, with no AI credit in commits" => {
+            "Claude Code settings, with no AI credit in your work"
+        }
+        "Secret check, signed commits and weekly reminder" => {
+            "Safety checks and the weekly reminder"
+        }
+        _ => return None,
+    })
+}
+
 /// Runs steps in order, each to the end even when one fails, then the summary.
 pub fn run_steps(ctx: &Ctx, steps: &[(&str, Step)]) -> u8 {
     ctx.ui.event(Event::Plan(
-        steps.iter().map(|(t, _)| t.to_string()).collect(),
+        steps
+            .iter()
+            .map(|(t, _)| StepName::maybe_plain(*t, plain_step(t)))
+            .collect(),
     ));
     let mut results = Vec::new();
     for (i, (title, step)) in steps.iter().enumerate() {
@@ -152,6 +168,7 @@ pub fn run_steps(ctx: &Ctx, steps: &[(&str, Step)]) -> u8 {
         ctx.ui.event(Event::Begin {
             id: id.clone(),
             label: title.to_string(),
+            plain: plain_step(title).map(Into::into),
         });
         let t0 = Instant::now();
         let outcome = step(ctx);
@@ -1364,6 +1381,37 @@ fn reminder_folder(ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every step the window lists reads in plain words when shown in Plain mode.
+    #[test]
+    fn step_names_are_plain_when_shown() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().join("home"),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = crate::ui::Recorder::default();
+        let all = Choices::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &all,
+            ui: &ui,
+            dry_run: true,
+        };
+        // The real titles, with steps that do nothing.
+        let nothing: Vec<(&str, Step)> = STEPS
+            .iter()
+            .chain(DESKTOP_ONLY)
+            .map(|(t, _)| (*t, (|_: &Ctx| Outcome::Done) as Step))
+            .collect();
+        run_steps(&ctx, &nothing);
+        let names = ui.step_names();
+        assert!(names.len() >= STEPS.len() * 2, "{names:?}");
+        for n in names {
+            assert!(crate::plain::is_plain(n.shown(true)), "{n:?}");
+        }
+    }
 
     #[test]
     fn claude_settings_are_put_back_whole_with_the_credit_off() {

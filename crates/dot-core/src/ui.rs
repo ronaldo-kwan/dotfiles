@@ -9,7 +9,12 @@ use std::process::{Command, ExitStatus, Stdio};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A step begins: the window lists it with a spinner; the terminal shows nothing.
-    Begin { id: String, label: String },
+    /// `plain` is its name in plain words, when `label` isn't ([`StepName`]).
+    Begin {
+        id: String,
+        label: String,
+        plain: Option<String>,
+    },
     /// That step ended.
     End { id: String, outcome: Outcome },
     /// It worked: "✔ notes saved to GitHub".
@@ -33,7 +38,7 @@ pub enum Event {
     /// The title and what a setup command does, before it starts (the terminal's box).
     Header { title: String, lines: Vec<String> },
     /// The steps about to run, in order (the terminal numbers them: [3/11]).
-    Plan(Vec<String>),
+    Plan(Vec<StepName>),
     /// How each step went, with its time in seconds, at the end.
     Summary(Vec<(String, Outcome, u64)>),
     /// A fix step, for the window, before its question (the terminal prints the ✘ lines
@@ -42,13 +47,63 @@ pub enum Event {
     /// A part of a check, with its title: "Config links".
     Section(String),
     /// One line of a check: what was looked at and how it is; for a problem, why it matters
-    /// in a plain sentence and what fixes it ("dot install").
+    /// in a plain sentence and what fixes it ("dot install"). `text` is the technical title
+    /// (paths and lists); `plain` says the same in plain words, and `plain_fix` says what to
+    /// do for a fix with no button; `dev` is a row only a developer needs.
     Check {
         mark: Mark,
         text: String,
         why: Option<String>,
+        /// The same sentence in plain words, when `why` has developer's words in it.
+        plain_why: Option<String>,
         fix: Option<String>,
+        plain: String,
+        plain_fix: Option<String>,
+        dev: bool,
     },
+}
+
+/// A step's name: `label` is the technical one (the terminal prints it, the summary keeps
+/// it); `plain` says the same in plain words, for the window's Plain mode, when `label`
+/// has paths, commands or file names in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepName {
+    pub label: String,
+    pub plain: Option<String>,
+}
+
+impl StepName {
+    /// A name that reads the same in both modes.
+    pub fn new(label: impl Into<String>) -> StepName {
+        StepName {
+            label: label.into(),
+            plain: None,
+        }
+    }
+
+    pub fn with_plain(label: impl Into<String>, plain: impl Into<String>) -> StepName {
+        StepName {
+            label: label.into(),
+            plain: Some(plain.into()),
+        }
+    }
+
+    /// A name with its plain words if it has any (a module's lookup gives `None` for a
+    /// label that reads the same in both modes).
+    pub fn maybe_plain(label: impl Into<String>, plain: Option<&str>) -> StepName {
+        StepName {
+            label: label.into(),
+            plain: plain.map(Into::into),
+        }
+    }
+
+    /// The name to show: the plain one in Plain mode when there is one, else the label.
+    pub fn shown(&self, plain_mode: bool) -> &str {
+        match &self.plain {
+            Some(p) if plain_mode => p,
+            _ => &self.label,
+        }
+    }
 }
 
 /// How one thing a check looked at is.
@@ -79,13 +134,39 @@ pub struct Fixing {
     pub does: String,
     /// While it runs: "Setting up the apps…"
     pub busy: String,
+    /// The same three in plain words, for the window's Plain mode: none of them has a
+    /// command, a path or a file name in it.
+    pub plain_ask: String,
+    pub plain_does: String,
+    pub plain_busy: String,
     /// The check's ✘ lines it fixes.
     pub fixes: Vec<String>,
+    /// The plain titles of the ones that aren't a developer's: Plain mode lists these.
+    pub plain_fixes: Vec<String>,
+    /// How many of `fixes` are a developer's (Plain mode says how many, not which).
+    pub dev_fixes: usize,
     /// What's still yours to do once it has run ("Turn on Back Up Automatically"): it only
     /// opens something.
     pub yours: Option<String>,
     /// The command that fixes it by hand ("dot apps"): the window's button for it, after.
     pub hint: String,
+}
+
+impl Fixing {
+    /// The question, as the mode says it.
+    pub fn ask_in(&self, plain: bool) -> &str {
+        if plain { &self.plain_ask } else { &self.ask }
+    }
+
+    /// What it does, as the mode says it.
+    pub fn does_in(&self, plain: bool) -> &str {
+        if plain { &self.plain_does } else { &self.does }
+    }
+
+    /// What it shows while it runs, as the mode says it.
+    pub fn busy_in(&self, plain: bool) -> &str {
+        if plain { &self.plain_busy } else { &self.busy }
+    }
 }
 
 /// What a save would commit, in one repo.
@@ -246,7 +327,7 @@ impl Ui for Nested<'_> {
     fn event(&self, event: Event) {
         match event {
             Event::Header { .. } | Event::Plan(_) | Event::Summary(_) => {}
-            Event::Begin { id, label } => {
+            Event::Begin { id, label, .. } => {
                 self.labels.borrow_mut().insert(id, label);
             }
             Event::End { id, outcome } => {
@@ -289,6 +370,20 @@ impl Recorder {
 
     pub fn events(&self) -> Vec<Event> {
         self.events.lock().unwrap().clone()
+    }
+
+    /// Every step name it was given, from the plan and from each step that began: how the
+    /// window would list them.
+    pub fn step_names(&self) -> Vec<StepName> {
+        let mut names = Vec::new();
+        for e in self.events() {
+            match e {
+                Event::Plan(plan) => names.extend(plan),
+                Event::Begin { label, plain, .. } => names.push(StepName { label, plain }),
+                _ => {}
+            }
+        }
+        names
     }
 
     /// The messages (done, warnings, errors, hints, text), in order, as the terminal would
@@ -339,6 +434,17 @@ impl Ui for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_name() {
+        assert_eq!(
+            StepName::new("Install: Steam").shown(true),
+            "Install: Steam"
+        );
+        let n = StepName::with_plain("Refresh the snapshots", "Gather your latest settings");
+        assert_eq!(n.shown(true), "Gather your latest settings");
+        assert_eq!(n.shown(false), "Refresh the snapshots");
+    }
 
     #[test]
     fn caught_output_comes_line_by_line_from_stdout_and_stderr() {

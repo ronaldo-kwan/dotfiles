@@ -285,6 +285,35 @@ fn a_dry_run_fails_no_step() {
     }
 }
 
+/// Every step the window lists reads in plain words when shown in Plain mode: the name of
+/// every entry, and what a run of two of them records. (A run of them all downloads, so it
+/// isn't made here.)
+#[test]
+fn step_names_are_plain_when_shown() {
+    for e in apps::entries() {
+        let n = apps::step_name(&e);
+        assert!(dot_core::plain::is_plain(n.shown(true)), "{n:?}");
+        assert_eq!(n.label, apps::title(&e), "the terminal keeps the label");
+    }
+    let (p, ui) = (paths(), Recorder::default());
+    let code = apps::run(
+        &p,
+        &ui,
+        &Root::new(true),
+        &apps::Options {
+            dry_run: true,
+            only: Some("updates".into()),
+            ..apps::Options::default()
+        },
+    );
+    assert_eq!(code, 0, "{:?}", ui.events());
+    let names = ui.step_names();
+    assert_eq!(names.len(), 4, "{names:?}");
+    for n in names {
+        assert!(dot_core::plain::is_plain(n.shown(true)), "{n:?}");
+    }
+}
+
 /// The window's Set up and Install buttons: dot apps with just that one, whatever the
 /// computer's choices say, and no checklist (the button was the go-ahead).
 #[test]
@@ -295,7 +324,9 @@ fn only_the_one_asked_for() {
         ui.events()
             .iter()
             .find_map(|e| match e {
-                Event::Plan(titles) => Some(titles.clone()),
+                Event::Plan(titles) => {
+                    Some(titles.iter().map(|t| t.label.clone()).collect::<Vec<_>>())
+                }
                 _ => None,
             })
             .unwrap()
@@ -339,7 +370,7 @@ fn only_the_one_asked_for() {
     let plan = events
         .iter()
         .find_map(|e| match e {
-            Event::Plan(titles) => Some(titles.clone()),
+            Event::Plan(titles) => Some(titles.iter().map(|t| t.label.clone()).collect::<Vec<_>>()),
             _ => None,
         })
         .unwrap();

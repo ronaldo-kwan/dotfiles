@@ -57,6 +57,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> Pulled {
     ui.event(Event::Begin {
         id: "fetch".into(),
         label: "Ask GitHub what's new".into(),
+        plain: None,
     });
     let reached = repo::fetch(&repos, FETCH_TIMEOUT);
     ui.event(Event::End {
@@ -96,6 +97,14 @@ fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Result<bo
     ui.event(Event::Begin {
         id: id.clone(),
         label: format!("Update {name}"),
+        plain: Some(
+            if dir == paths.vault {
+                "Update your notes"
+            } else {
+                "Update your settings"
+            }
+            .into(),
+        ),
     });
     let fail = |why: &str| {
         ui.event(Event::End {

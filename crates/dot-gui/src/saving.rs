@@ -7,25 +7,115 @@
 //! nothing saved, each with its button.
 
 use crate::Ui;
+use crate::mode::Mode;
 use crate::native::Kind;
 use adw::prelude::*;
+use dot_core::plain::is_plain;
 use dot_core::ui::{Answer, Change, Outcome, Preview};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// The save page's words in a mode: Developer's are today's, Plain's say it without
+/// "commit" or "dotfiles".
+pub(crate) struct SaveWords {
+    /// The message's label, for screen readers and the empty box.
+    pub message_label: &'static str,
+    pub message_tip: &'static str,
+    /// The group and the row for commits saved here but not on GitHub yet.
+    pub not_sent_title: &'static str,
+    pub not_sent_row: &'static str,
+    /// A repo's row while it's saved, and for the saved commits that are sent now.
+    pub sending: &'static str,
+    pub sent_before: &'static str,
+    /// What the dotfiles' repo is called.
+    pub repo_settings: &'static str,
+    pub send_title: &'static str,
+    pub to_send: &'static str,
+    pub sends_saved: &'static str,
+    pub offline: &'static str,
+    pub unsent_about: &'static str,
+    /// A repo's row once saved (Plain leaves the commit's hash out).
+    pub saved_to_github: Option<&'static str>,
+    /// A repo's row when saving it failed with words that aren't plain.
+    pub save_failed: Option<&'static str>,
+    /// "3 files in your dotfiles": what follows the count.
+    pub in_settings: &'static str,
+    pub no_changes_notes: &'static str,
+    pub no_changes_settings: &'static str,
+}
+
+pub(crate) fn words(mode: Mode) -> SaveWords {
+    match mode {
+        Mode::Developer => SaveWords {
+            message_label: "Commit message",
+            message_tip: "The commit message for your dotfiles",
+            not_sent_title: "Commits not on GitHub yet",
+            not_sent_row: "Committed on this computer; not sent to GitHub",
+            sending: "Committing and sending to GitHub…",
+            sent_before: "Saved on this computer before; they're sent now",
+            repo_settings: "Your Dotfiles",
+            send_title: "Send Your Commits to GitHub?",
+            to_send: "Commits to send",
+            sends_saved: "Sends the commits saved on this computer.",
+            offline: "GitHub can't be reached: Save commits here, and Try Again sends it once you're online.",
+            unsent_about: "GitHub couldn't be reached, so the commits wait on this computer. Nothing is lost: Try Again sends them once you're online.",
+            saved_to_github: None,
+            save_failed: None,
+            in_settings: "in your dotfiles",
+            no_changes_notes: "commits in your notes not on GitHub yet",
+            no_changes_settings: "commits in your dotfiles not on GitHub yet",
+        },
+        Mode::Plain => SaveWords {
+            message_label: "Describe This Save",
+            message_tip: "Say what you changed, in a few words",
+            not_sent_title: "Changes Saved Here, Not Sent Yet",
+            not_sent_row: "Saved on this computer; not sent to GitHub yet",
+            sending: "Saving and sending to GitHub…",
+            sent_before: "Saved here before; they're sent now",
+            repo_settings: "Your Settings",
+            send_title: "Send Your Saved Changes to GitHub?",
+            to_send: "Saved changes to send",
+            sends_saved: "Sends the changes saved on this computer.",
+            offline: "GitHub can't be reached: Save keeps your changes here, and Try Again sends them once you're online.",
+            unsent_about: "GitHub couldn't be reached, so your changes wait on this computer. Nothing is lost: Try Again sends them once you're online.",
+            saved_to_github: Some("Saved and sent to GitHub"),
+            save_failed: Some("This couldn't be saved. The Details below say why."),
+            in_settings: "in your settings",
+            no_changes_notes: "saved changes in your notes not sent to GitHub yet",
+            no_changes_settings: "saved changes in your settings not sent to GitHub yet",
+        },
+    }
+}
+
+/// A change's name as the mode shows it: Plain never shows words like "commits" or a file's
+/// own name that isn't plain.
+fn shown_name(name: &str, note: bool, mode: Mode) -> String {
+    // A note's title is the person's own words.
+    if mode == Mode::Developer || note || is_plain(name) {
+        return name.to_owned();
+    }
+    if name == "Name and email for commits" {
+        "Your name and email".to_owned()
+    } else {
+        "Another setting".to_owned()
+    }
+}
+
 /// What the window shows for a repo dot saves: "notes" is your notes, the rest your dotfiles.
-fn repo_title(name: &str) -> &'static str {
+fn repo_title(name: &str, w: &SaveWords) -> &'static str {
     if name == "notes" {
         "Your Notes"
     } else {
-        "Your Dotfiles"
+        w.repo_settings
     }
 }
 
 pub(crate) struct Saving {
     ui: Rc<Ui>,
+    /// The mode the page opened with: an open save keeps it.
+    mode: Mode,
     /// Everything this view shows in the page: the line, the summary, the progress and the
     /// end.
     pub(crate) top: gtk::Box,
@@ -41,6 +131,10 @@ pub(crate) struct Saving {
     steps: gtk::ListBox,
     rows: RefCell<HashMap<String, (adw::ActionRow, adw::Spinner)>>,
     end: gtk::Box,
+    /// Plain: every change's file name and lines, folded under the page (the rows don't
+    /// open), and what a failed save said.
+    details: gtk::Expander,
+    details_box: gtk::Box,
     /// GitHub answered when asked what's new (until it's asked: yes).
     reached: Cell<bool>,
     refreshed: Cell<bool>,
@@ -54,7 +148,7 @@ pub(crate) struct Saving {
 }
 
 impl Saving {
-    pub(crate) fn new(ui: &Rc<Ui>) -> Rc<Saving> {
+    pub(crate) fn new(ui: &Rc<Ui>, mode: Mode) -> Rc<Saving> {
         let line_icon = gtk::Image::from_icon_name("object-select-symbolic");
         let line_text = gtk::Label::builder()
             .xalign(0.0)
@@ -109,6 +203,17 @@ impl Saving {
         top.append(&review);
         top.append(&progress);
         top.append(&end);
+        let details_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(8)
+            .build();
+        let details = gtk::Expander::builder()
+            .label("Details")
+            .child(&details_box)
+            .visible(false)
+            .build();
+        top.append(&details);
         let bar = gtk::Box::builder()
             .spacing(12)
             .margin_top(12)
@@ -119,6 +224,7 @@ impl Saving {
             .build();
         Rc::new(Saving {
             ui: ui.clone(),
+            mode,
             top,
             bar,
             line,
@@ -130,6 +236,8 @@ impl Saving {
             steps,
             rows: RefCell::default(),
             end,
+            details,
+            details_box,
             reached: Cell::new(true),
             refreshed: Cell::new(false),
             previews: RefCell::default(),
@@ -145,8 +253,8 @@ impl Saving {
             return matches!(id, "fetch" | "snapshot");
         };
         let row = adw::ActionRow::builder()
-            .title(repo_title(name))
-            .subtitle("Committing and sending to GitHub…")
+            .title(repo_title(name, &words(self.mode)))
+            .subtitle(words(self.mode).sending)
             .build();
         let spinner = adw::Spinner::new();
         row.add_prefix(&spinner);
@@ -189,7 +297,15 @@ impl Saving {
                     match outcome {
                         Outcome::Failed(why) if why.contains("push") => {
                             self.unsent.set(true);
-                            row.set_subtitle("Committed on this computer; not sent to GitHub");
+                            row.set_subtitle(words(self.mode).not_sent_row);
+                        }
+                        Outcome::Failed(why) if self.mode == Mode::Plain && !is_plain(why) => {
+                            // The words are a developer's: a short line here, the rest
+                            // with the other details.
+                            row.set_subtitle(words(self.mode).save_failed.unwrap_or_default());
+                            self.details_box
+                                .append(&detail_label(why, &["monospace", "caption"]));
+                            self.details.set_visible(true);
                         }
                         Outcome::Failed(why) => row.set_subtitle(&glib::markup_escape_text(why)),
                         _ => {}
@@ -215,9 +331,7 @@ impl Saving {
         } else {
             self.line_icon
                 .set_icon_name(Some("network-offline-symbolic"));
-            self.line_text.set_label(
-                "GitHub can't be reached: Save commits here, and Try Again sends it once you're online.",
-            );
+            self.line_text.set_label(words(self.mode).offline);
             self.line.set_css_classes(&["card", "save-offline"]);
         }
         self.line.set_visible(true);
@@ -227,7 +341,9 @@ impl Saving {
     pub(crate) fn preview(&self, previews: &[Preview]) {
         let count = |p: &Preview| p.changes.len().max(1);
         let total: usize = previews.iter().map(count).sum();
-        let what: Vec<String> = previews.iter().map(what_it_saves).collect();
+        let w = words(self.mode);
+        let plain = self.mode == Mode::Plain;
+        let what: Vec<String> = previews.iter().map(|p| what_it_saves(p, &w)).collect();
         let what = what.join(" and ");
         let mut first = what.chars();
         let what: String = first
@@ -243,7 +359,7 @@ impl Saving {
                 .label(
                     match previews.iter().map(|p| p.changes.len()).sum::<usize>() {
                         // Nothing new to commit: only commits saved here before, to send.
-                        0 => "Send Your Commits to GitHub?".to_owned(),
+                        0 => w.send_title.to_owned(),
                         _ => format!(
                             "Save {total} Change{} to GitHub?",
                             if total == 1 { "" } else { "s" }
@@ -272,9 +388,9 @@ impl Saving {
                 .push((p.name.clone(), !p.changes.is_empty()));
             let n = p.changes.len();
             let group = adw::PreferencesGroup::builder()
-                .title(repo_title(&p.name))
+                .title(repo_title(&p.name, &w))
                 .description(match (n, p.name == "notes") {
-                    (0, _) => "Commits to send".to_owned(),
+                    (0, _) => w.to_send.to_owned(),
                     (1, true) => "1 note".to_owned(),
                     (_, true) => format!("{n} notes"),
                     (1, false) => "1 file".to_owned(),
@@ -282,18 +398,30 @@ impl Saving {
                 })
                 .build();
             for c in &p.changes {
-                group.add(&change_row(c, p.name == "notes"));
+                group.add(&change_row(c, p.name == "notes", self.mode));
+                if plain {
+                    self.details_box
+                        .append(&detail_label(&c.name, &["heading"]));
+                    self.details_box
+                        .append(&detail_label(&c.path, &["monospace", "caption"]));
+                    for l in &c.lines {
+                        self.details_box.append(&line_label(l));
+                    }
+                }
             }
             if p.changes.is_empty() {
                 group.add(
                     &adw::ActionRow::builder()
-                        .title("Commits not on GitHub yet")
-                        .subtitle("Saved on this computer before; they're sent now")
+                        .title(w.not_sent_title)
+                        .subtitle(w.sent_before)
                         .build(),
                 );
             }
             self.review.append(&group);
         }
+        // The file names and lines every row would have shown, in one place at the bottom.
+        self.details
+            .set_visible(plain && self.details_box.first_child().is_some());
         self.review.set_visible(true);
     }
 
@@ -311,21 +439,22 @@ impl Saving {
             .borrow()
             .iter()
             .any(|(n, changed)| n == "notes" && *changed);
+        let w = words(self.mode);
         let entry = gtk::Entry::builder()
             .text(message)
             .hexpand(true)
             .valign(gtk::Align::Center)
             .primary_icon_name("document-edit-symbolic")
-            .placeholder_text("Commit message")
-            .tooltip_text("The commit message for your dotfiles")
+            .placeholder_text(w.message_label)
+            .tooltip_text(w.message_tip)
             .visible(dotfiles)
             .build();
-        entry.update_property(&[gtk::accessible::Property::Label("Commit message")]);
+        entry.update_property(&[gtk::accessible::Property::Label(w.message_label)]);
         let notes_only = gtk::Label::builder()
             .label(if notes {
                 "Notes are saved as “Update notes”."
             } else {
-                "Sends the commits saved on this computer."
+                w.sends_saved
             })
             .xalign(0.0)
             .hexpand(true)
@@ -378,8 +507,13 @@ impl Saving {
     pub(crate) fn done(&self, text: &str) -> bool {
         if let Some((name, commit)) = text.split_once(" saved to GitHub: ") {
             if let Some((row, _)) = self.rows.borrow().get(name) {
-                row.set_subtitle(&glib::markup_escape_text(commit));
-                row.add_css_class("monospace-subtitle");
+                if self.mode == Mode::Plain {
+                    // Not the commit's hash and subject: it's saved and sent.
+                    row.set_subtitle(words(self.mode).saved_to_github.unwrap_or_default());
+                } else {
+                    row.set_subtitle(&glib::markup_escape_text(commit));
+                    row.add_css_class("monospace-subtitle");
+                }
             }
             self.saved
                 .borrow_mut()
@@ -425,8 +559,7 @@ impl Saving {
                 "network-offline-symbolic",
                 "warning",
                 "Saved Here, Not on GitHub Yet",
-                "GitHub couldn't be reached, so the commits wait on this computer. Nothing is \
-                 lost: Try Again sends them once you're online.",
+                words(self.mode).unsent_about,
                 Some(("Try Again", true)),
             )
         } else {
@@ -498,20 +631,43 @@ impl Saving {
 
 /// What a repo would save, for the line under the question: "2 notes", "3 files in your
 /// dotfiles", "commits in your dotfiles not on GitHub yet".
-fn what_it_saves(p: &Preview) -> String {
+fn what_it_saves(p: &Preview, w: &SaveWords) -> String {
     let n = p.changes.len();
     let s = if n == 1 { "" } else { "s" };
     match (n, p.name == "notes") {
-        (0, true) => "commits in your notes not on GitHub yet".to_owned(),
-        (0, false) => "commits in your dotfiles not on GitHub yet".to_owned(),
+        (0, true) => w.no_changes_notes.to_owned(),
+        (0, false) => w.no_changes_settings.to_owned(),
         (_, true) => format!("{n} note{s}"),
-        (_, false) => format!("{n} file{s} in your dotfiles"),
+        (_, false) => format!("{n} file{s} {}", w.in_settings),
     }
 }
 
-/// A change: its name, its path, and its counts; a row that opens to show its lines when it
-/// has them.
-fn change_row(c: &Change, note: bool) -> gtk::Widget {
+/// A label of the folded Details.
+fn detail_label(text: &str, classes: &[&str]) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(classes.to_vec())
+        .build()
+}
+
+/// A changed line, coloured: added, removed, or around them.
+fn line_label(l: &str) -> gtk::Label {
+    let class = match l.chars().next() {
+        Some('+') => "save-add",
+        Some('-') => "save-del",
+        _ => "dim-label",
+    };
+    detail_label(l, &["monospace", "caption", class])
+}
+
+/// A change: its name, its path, and its counts; in Developer a row that opens to show its
+/// lines when it has them. In Plain only its name and counts: no path, nothing to open
+/// (the lines and the file's name are in the Details under the list).
+fn change_row(c: &Change, note: bool, mode: Mode) -> gtk::Widget {
     let counts = gtk::Box::builder()
         .spacing(6)
         .valign(gtk::Align::Center)
@@ -549,9 +705,13 @@ fn change_row(c: &Change, note: bool) -> gtk::Widget {
     } else {
         "text-x-generic-symbolic"
     });
-    let subtitle = glib::markup_escape_text(&c.path);
-    let title = glib::markup_escape_text(&c.name);
-    if c.lines.is_empty() {
+    let subtitle = if mode == Mode::Plain {
+        "".into()
+    } else {
+        glib::markup_escape_text(&c.path)
+    };
+    let title = glib::markup_escape_text(&shown_name(&c.name, note, mode));
+    if c.lines.is_empty() || mode == Mode::Plain {
         let row = adw::ActionRow::builder()
             .title(title)
             .subtitle(subtitle)
@@ -575,22 +735,121 @@ fn change_row(c: &Change, note: bool) -> gtk::Widget {
         .margin_end(12)
         .build();
     for l in &c.lines {
-        let class = match l.chars().next() {
-            Some('+') => "save-add",
-            Some('-') => "save-del",
-            _ => "dim-label",
-        };
-        lines.append(
-            &gtk::Label::builder()
-                .label(l)
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .selectable(true)
-                .css_classes(["monospace", "caption", class])
-                .build(),
-        );
+        lines.append(&line_label(l));
     }
     row.add_row(&lines);
     row.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dot_core::plain::is_plain;
+
+    fn texts(w: &SaveWords) -> Vec<&'static str> {
+        vec![
+            w.message_label,
+            w.message_tip,
+            w.not_sent_title,
+            w.not_sent_row,
+            w.sending,
+            w.sent_before,
+            w.repo_settings,
+            w.send_title,
+            w.to_send,
+            w.sends_saved,
+            w.offline,
+            w.unsent_about,
+            w.in_settings,
+            w.no_changes_notes,
+            w.no_changes_settings,
+        ]
+    }
+
+    #[test]
+    fn plain_save_words() {
+        let w = words(Mode::Plain);
+        for t in [w.saved_to_github, w.save_failed] {
+            assert!(is_plain(t.expect("Plain has it")));
+        }
+        assert_eq!(w.message_label, "Describe This Save");
+        assert_eq!(w.not_sent_title, "Changes Saved Here, Not Sent Yet");
+        assert_eq!(
+            w.not_sent_row,
+            "Saved on this computer; not sent to GitHub yet"
+        );
+        assert_eq!(w.sending, "Saving and sending to GitHub…");
+        assert_eq!(w.sent_before, "Saved here before; they're sent now");
+        assert_eq!(w.repo_settings, "Your Settings");
+        for t in texts(&w) {
+            assert!(is_plain(t), "{t:?} isn't plain");
+        }
+    }
+
+    #[test]
+    fn developer_save_words_are_today() {
+        let w = words(Mode::Developer);
+        assert_eq!(w.message_label, "Commit message");
+        assert_eq!(w.message_tip, "The commit message for your dotfiles");
+        assert_eq!(w.not_sent_title, "Commits not on GitHub yet");
+        assert_eq!(
+            w.not_sent_row,
+            "Committed on this computer; not sent to GitHub"
+        );
+        assert_eq!(w.sending, "Committing and sending to GitHub…");
+        assert_eq!(w.repo_settings, "Your Dotfiles");
+        assert_eq!(w.send_title, "Send Your Commits to GitHub?");
+    }
+
+    fn preview(name: &str, n: usize) -> Preview {
+        Preview {
+            name: name.into(),
+            message: String::new(),
+            files: vec![],
+            diff: None,
+            changes: (0..n)
+                .map(|_| Change {
+                    path: "setup/apps/x".into(),
+                    name: "X".into(),
+                    new: false,
+                    gone: false,
+                    added: 1,
+                    removed: 0,
+                    lines: vec![],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn what_it_saves_reads_plain_in_plain() {
+        for (name, n) in [("notes", 0), ("dotfiles", 0), ("notes", 2), ("dotfiles", 3)] {
+            let text = what_it_saves(&preview(name, n), &words(Mode::Plain));
+            assert!(is_plain(&text), "{text:?}");
+        }
+        assert_eq!(
+            what_it_saves(&preview("dotfiles", 3), &words(Mode::Developer)),
+            "3 files in your dotfiles"
+        );
+        assert_eq!(
+            what_it_saves(&preview("dotfiles", 0), &words(Mode::Developer)),
+            "commits in your dotfiles not on GitHub yet"
+        );
+    }
+
+    #[test]
+    fn plain_names_are_plain() {
+        assert_eq!(
+            shown_name("Name and email for commits", false, Mode::Plain),
+            "Your name and email"
+        );
+        assert_eq!(
+            shown_name("kde.conf", false, Mode::Plain),
+            "Another setting"
+        );
+        assert_eq!(shown_name("Commit plan", true, Mode::Plain), "Commit plan");
+        assert_eq!(shown_name("notes.txt", true, Mode::Plain), "notes.txt");
+        assert_eq!(shown_name("Dock", false, Mode::Plain), "Dock");
+        assert_eq!(shown_name("kde.conf", false, Mode::Developer), "kde.conf");
+    }
 }

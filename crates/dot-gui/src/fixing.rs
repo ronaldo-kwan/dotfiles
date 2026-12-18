@@ -4,11 +4,13 @@
 //! spinner while it runs. At the end: how many problems it fixed, and what's left for you,
 //! each with its button.
 
-use crate::native::{mono, preview_group, said};
+use crate::mode::Mode;
+use crate::native::{Say, mono, plain_or_short, preview_group, said};
 use crate::{Ui, health, words};
 use adw::prelude::*;
 use dot_core::check::NEEDS_TERMINAL;
-use dot_core::ui::{Answer, Fixing, Outcome, Preview};
+use dot_core::plain::is_plain;
+use dot_core::ui::{Answer, Fixing, Outcome, Preview, StepName};
 use gtk::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +39,8 @@ struct Current {
 
 pub(crate) struct Steps {
     ui: Rc<Ui>,
+    /// The mode it opened with: the page keeps it while it runs.
+    mode: Mode,
     /// The bar, "Step 2 of 5" and the step: while it runs.
     pub(crate) top: gtk::Box,
     bar: gtk::Box,
@@ -83,6 +87,7 @@ impl Steps {
         end.append(&left);
         let s = Rc::new(Steps {
             ui: ui.clone(),
+            mode: ui.mode(),
             top,
             bar,
             segments: RefCell::default(),
@@ -98,17 +103,20 @@ impl Steps {
         s
     }
 
-    /// A segment for each step the window does (not the ones that need a terminal).
-    pub(crate) fn plan(&self, titles: &[String]) {
-        for title in titles
+    /// A segment for each step the window does (not the ones that need a terminal), named
+    /// in the mode the page opened with.
+    pub(crate) fn plan(&self, names: &[StepName]) {
+        let plain = self.mode == Mode::Plain;
+        for title in names
             .iter()
-            .filter(|t| !NEEDS_TERMINAL.contains(&t.as_str()))
+            .filter(|n| !NEEDS_TERMINAL.contains(&n.label.as_str()))
+            .map(|n| n.shown(plain))
         {
             let segment = gtk::Box::builder().css_classes(["fix-segment"]).build();
             self.bar.append(&segment);
             self.segments
                 .borrow_mut()
-                .push((title.clone(), segment.clone()));
+                .push((title.to_owned(), segment.clone()));
         }
         let any = !self.segments.borrow().is_empty();
         self.bar.set_visible(any);
@@ -116,8 +124,12 @@ impl Steps {
         self.busy("");
     }
 
-    pub(crate) fn begin(&self, id: &str, title: &str) {
-        let terminal = NEEDS_TERMINAL.contains(&title);
+    pub(crate) fn begin(&self, id: &str, label: &str, plain: Option<&str>) {
+        let terminal = NEEDS_TERMINAL.contains(&label);
+        let title = match plain {
+            Some(p) if self.mode == Mode::Plain => p,
+            _ => label,
+        };
         let shows = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let more = gtk::Expander::builder()
             .label("Show What It Does")
@@ -151,7 +163,7 @@ impl Steps {
         clear(&self.stage);
         self.stage.append(
             &gtk::Label::builder()
-                .label(said(title))
+                .label(said(title, self.mode))
                 .wrap(true)
                 .justify(gtk::Justification::Center)
                 .css_classes(["heading", "dim-label"])
@@ -168,7 +180,7 @@ impl Steps {
         if !c.terminal {
             self.stage.append(
                 &gtk::Label::builder()
-                    .label(&f.ask)
+                    .label(f.ask_in(self.mode == Mode::Plain))
                     .wrap(true)
                     .justify(gtk::Justification::Center)
                     .css_classes(["title-1"])
@@ -176,27 +188,28 @@ impl Steps {
             );
             self.stage.append(
                 &gtk::Label::builder()
-                    .label(said(&f.does))
+                    .label(said(f.does_in(self.mode == Mode::Plain), self.mode))
                     .wrap(true)
                     .justify(gtk::Justification::Center)
                     .css_classes(["dim-label"])
                     .build(),
             );
-            if !f.fixes.is_empty() {
+            let lines = fix_list(&f, self.mode);
+            if !lines.is_empty() {
                 let group = adw::PreferencesGroup::builder()
                     .title("What This Fixes")
                     .margin_top(6)
                     .build();
                 // A few, and the rest folded: the buttons stay in view.
-                for line in f.fixes.iter().take(SHOWN) {
-                    group.add(&problem_row(line));
+                for line in lines.iter().take(SHOWN) {
+                    group.add(&problem_row(line, self.mode));
                 }
-                if f.fixes.len() > SHOWN {
+                if lines.len() > SHOWN {
                     let more = adw::ExpanderRow::builder()
-                        .title(format!("{} More", f.fixes.len() - SHOWN))
+                        .title(format!("{} More", lines.len() - SHOWN))
                         .build();
-                    for line in &f.fixes[SHOWN..] {
-                        more.add_row(&problem_row(line));
+                    for line in &lines[SHOWN..] {
+                        more.add_row(&problem_row(line, self.mode));
                     }
                     group.add(&more);
                 }
@@ -215,7 +228,7 @@ impl Steps {
     pub(crate) fn preview(&self, previews: &[Preview]) -> bool {
         let mut shown = false;
         for p in previews {
-            shown |= self.shows(|| preview_group(p).upcast());
+            shown |= self.shows(|| preview_group(p, self.mode).upcast());
         }
         shown
     }
@@ -282,7 +295,7 @@ impl Steps {
                     c.answered = true;
                     c.fixing
                         .as_ref()
-                        .map(|f| f.busy.clone())
+                        .map(|f| f.busy_in(steps.mode == Mode::Plain).to_owned())
                         .unwrap_or_default()
                 };
                 steps.busy(if yes { &busy } else { "" });
@@ -357,7 +370,7 @@ impl Steps {
 
     /// The end: the bar and the step go, what's left for you comes. How it ended, for the
     /// top of the page: None when no step ran.
-    pub(crate) fn finish(&self, problems: usize) -> Option<(String, String)> {
+    pub(crate) fn finish(&self, problems: usize, log: &dyn Fn(&str)) -> Option<(String, String)> {
         self.top.set_visible(false);
         self.end.set_visible(true);
         let ended = self.ended.borrow();
@@ -381,7 +394,21 @@ impl Steps {
                     None => continue,
                 },
                 Outcome::Skipped(why) if why == "you chose not to" => "You skipped it.".into(),
-                Outcome::Skipped(why) => said(why),
+                Outcome::Skipped(why) => {
+                    let (shown, to_log) =
+                        plain_or_short(Say::Warn, &said(why, self.mode), self.mode);
+                    if to_log {
+                        log(&said(why, self.mode));
+                    }
+                    shown
+                }
+                Outcome::Failed(why) if self.mode == Mode::Plain && !is_plain(why) => {
+                    let (shown, to_log) = plain_or_short(Say::Error, why, self.mode);
+                    if to_log {
+                        log(why);
+                    }
+                    shown
+                }
                 Outcome::Failed(why) => format!("It didn't work: {why}"),
             };
             self.left.add(&self.left_row(e, &why));
@@ -409,11 +436,12 @@ impl Steps {
 
     /// A step that's still yours: what it's about, why it's left, and its button.
     fn left_row(&self, e: &Ended, why: &str) -> adw::ActionRow {
-        let fixes = e.fixing.as_ref().map(|f| f.fixes.as_slice()).unwrap_or(&[]);
-        let title = match fixes {
-            [one] => said(&words::split(one).0),
-            _ => said(&e.title),
-        };
+        let fixes = e
+            .fixing
+            .as_ref()
+            .map(|f| fix_list(f, self.mode))
+            .unwrap_or_default();
+        let title = left_title(e.fixing.as_ref(), &fixes, &e.title, self.mode);
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(&title))
             .title_lines(0)
@@ -440,15 +468,48 @@ impl Steps {
     }
 }
 
+/// The problems a step fixes, as the mode lists them. Developer: the check's lines. Plain:
+/// the plain titles, then a line saying how many developer ones it fixes too.
+pub(crate) fn fix_list(f: &Fixing, mode: Mode) -> Vec<String> {
+    if mode == Mode::Developer {
+        return f.fixes.clone();
+    }
+    let dev = match f.dev_fixes {
+        0 => None,
+        1 => Some("And 1 developer item".to_owned()),
+        n => Some(format!("And {n} developer items")),
+    };
+    f.plain_fixes.iter().cloned().chain(dev).collect()
+}
+
+/// A left-over step's title: the one problem it fixes, or "N developer items need you" when
+/// they are all a developer's (Plain), else the step's own name.
+fn left_title(f: Option<&Fixing>, fixes: &[String], step: &str, mode: Mode) -> String {
+    match f {
+        Some(f)
+            if mode == Mode::Plain
+                && f.plain_fixes.is_empty()
+                && f.dev_fixes > 0
+                && fixes.len() == 1 =>
+        {
+            health::quiet_title(f.dev_fixes)
+        }
+        _ => match fixes {
+            [one] => said(&words::split(one).0, mode),
+            _ => said(step, mode),
+        },
+    }
+}
+
 /// How many of the problems a step fixes it shows before "N More".
 const SHOWN: usize = 4;
 
 /// A problem the step fixes, as the check said it; a long list it names goes under it, in
 /// two lines at most (Health has all of it).
-fn problem_row(line: &str) -> adw::ActionRow {
+fn problem_row(line: &str, mode: Mode) -> adw::ActionRow {
     let (title, list) = words::split(line);
     let row = adw::ActionRow::builder()
-        .title(glib::markup_escape_text(&said(&title)))
+        .title(glib::markup_escape_text(&said(&title, mode)))
         .title_lines(0)
         .subtitle(glib::markup_escape_text(&list.unwrap_or_default()))
         .subtitle_lines(2)
@@ -482,7 +543,78 @@ fn clear(b: &gtk::Box) {
 
 #[cfg(test)]
 mod tests {
-    use super::dedent;
+    use super::{dedent, fix_list, left_title};
+    use crate::mode::Mode;
+    use dot_core::ui::Fixing;
+
+    fn fixing(fixes: &[&str], plain: &[&str], dev: usize) -> Fixing {
+        Fixing {
+            ask: String::new(),
+            does: String::new(),
+            busy: String::new(),
+            plain_ask: String::new(),
+            plain_does: String::new(),
+            plain_busy: String::new(),
+            fixes: fixes.iter().map(|s| (*s).to_owned()).collect(),
+            plain_fixes: plain.iter().map(|s| (*s).to_owned()).collect(),
+            dev_fixes: dev,
+            yours: None,
+            hint: String::new(),
+        }
+    }
+
+    #[test]
+    fn plain_fix_list_ends_with_dev_line() {
+        let f = fixing(
+            &["onlyoffice: missing", "bat: missing"],
+            &["ONLYOFFICE isn't installed"],
+            1,
+        );
+        assert_eq!(
+            fix_list(&f, Mode::Plain),
+            ["ONLYOFFICE isn't installed", "And 1 developer item"]
+        );
+    }
+
+    #[test]
+    fn a_step_of_only_developer_items_is_titled_quietly() {
+        let f = fixing(&["a", "b"], &[], 2);
+        let lines = fix_list(&f, Mode::Plain);
+        assert_eq!(
+            left_title(Some(&f), &lines, "Step", Mode::Plain),
+            "2 developer items need you"
+        );
+        let f = fixing(&["a"], &[], 1);
+        let lines = fix_list(&f, Mode::Plain);
+        assert_eq!(
+            left_title(Some(&f), &lines, "Step", Mode::Plain),
+            "1 developer item needs you"
+        );
+        let f = fixing(&["a"], &["Apple"], 0);
+        assert_eq!(
+            left_title(Some(&f), &["Apple".into()], "Step", Mode::Plain),
+            "Apple"
+        );
+        assert_eq!(left_title(None, &[], "Step", Mode::Plain), "Step");
+        // Developer mode is today's.
+        let f = fixing(&["a"], &[], 1);
+        assert_eq!(
+            left_title(Some(&f), &["a".into()], "Step", Mode::Developer),
+            "A"
+        );
+    }
+
+    #[test]
+    fn only_dev_fix() {
+        let f = fixing(&["a", "b"], &[], 2);
+        assert_eq!(fix_list(&f, Mode::Plain), ["And 2 developer items"]);
+    }
+
+    #[test]
+    fn developer_fix_list_is_today() {
+        let f = fixing(&["a", "b"], &["A"], 1);
+        assert_eq!(fix_list(&f, Mode::Developer), f.fixes);
+    }
 
     #[test]
     fn previews_lose_the_terminals_indent() {
