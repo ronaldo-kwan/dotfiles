@@ -399,6 +399,7 @@ mod tests {
             icon: None,
             desktop_needs: false,
             category: Category::Media,
+            elsewhere: false,
         }
     }
 

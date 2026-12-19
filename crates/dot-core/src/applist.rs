@@ -74,11 +74,6 @@ impl Lists {
     pub fn choices(&self) -> Choices {
         Choices::from("", "", self.choices.clone())
     }
-
-    /// Does setup/apt-packages.txt have this package (saved, or kept off new computers)?
-    pub fn knows_package(&self, package: &str) -> bool {
-        lines(&self.ubuntu).any(|l| l.id == package)
-    }
 }
 
 /// An entry of a list: its ID, whether it's a "-id" line, and its comment.
@@ -119,7 +114,9 @@ pub fn comment_kind(comment: &str) -> String {
 /// maker's app is saved by being dot apps' own; a snap or a package from a source you
 /// added can't be got on a new computer.
 pub fn can_save(app: &App) -> bool {
-    app.state == State::OnlyHere && matches!(app.source, Source::Ubuntu | Source::Flathub)
+    app.state == State::OnlyHere
+        && matches!(app.source, Source::Ubuntu | Source::Flathub)
+        && !app.elsewhere
 }
 
 /// The lists with the app saved: its "-id" line (kept off new computers) becomes "id", or
@@ -577,6 +574,9 @@ pub struct App {
     pub desktop_needs: bool,
     /// What it's for, which also says its page ([`Category::shelf`]).
     pub category: Category,
+    /// A Flatpak installed from somewhere other than Flathub (another remote, or a bundle):
+    /// flatpaks.txt can't get it again, so it can't be saved.
+    pub elsewhere: bool,
 }
 
 /// What a button does.
@@ -677,6 +677,9 @@ pub struct Facts {
     pub ubuntus: BTreeSet<String>,
     /// The Flatpak apps installed: ID → name.
     pub flatpaks: BTreeMap<String, String>,
+    /// The installed ones from somewhere other than Flathub (another remote, or a bundle):
+    /// a new computer can't get them from flatpaks.txt.
+    pub flatpaks_elsewhere: BTreeSet<String>,
     /// From the .desktop files: package → (name, icon).
     pub desktop: BTreeMap<String, (String, Option<String>)>,
     /// The installed packages Ubuntu's desktop can't do without ([`DESKTOP`] and what they
@@ -750,6 +753,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 installed,
                 desktop_needs: here.iter().any(|p| f.desktop_needs.contains(p)),
                 category: Category::Other,
+                elsewhere: false,
                 packages: if installed {
                     here
                 } else {
@@ -777,7 +781,7 @@ pub fn list(f: &Facts) -> Vec<App> {
     for p in &f.by_hand {
         ubuntu.entry(p.clone()).or_default();
     }
-    for (id, (saved, off, comment)) in ubuntu {
+    for (id, (saved, _, comment)) in ubuntu {
         if maker_parts.contains(id.as_str()) {
             continue; // its maker's app has a row
         }
@@ -787,7 +791,8 @@ pub fn list(f: &Facts) -> Vec<App> {
         let Some(st) = state(&word, saved, installed) else {
             continue;
         };
-        let source = if saved || off || f.ubuntus.contains(&id) {
+        // A "-name" line doesn't say it's Ubuntu's: a downloaded .deb can have one.
+        let source = if saved || f.ubuntus.contains(&id) {
             Source::Ubuntu
         } else {
             Source::Other
@@ -812,6 +817,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 packages: vec![id],
                 icon,
                 category: Category::Other,
+                elsewhere: false,
             },
         );
     }
@@ -836,6 +842,7 @@ pub fn list(f: &Facts) -> Vec<App> {
     for (id, (saved, _, comment)) in flathub {
         let word = format!("flatpak:{id}");
         let installed = f.flatpaks.contains_key(&id);
+        let elsewhere = f.flatpaks_elsewhere.contains(&id);
         let Some(st) = state(&word, saved, installed) else {
             continue;
         };
@@ -860,6 +867,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 icon: installed.then_some(id),
                 desktop_needs: false,
                 category: Category::Other,
+                elsewhere,
             },
         );
     }
@@ -882,6 +890,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 icon: icon.clone(),
                 desktop_needs: false,
                 category: Category::Other,
+                elsewhere: false,
             },
         );
     }
@@ -915,22 +924,23 @@ pub fn list(f: &Facts) -> Vec<App> {
 pub fn read(paths: &Paths) -> Facts {
     // The slow questions (each one a program that reads apt's or dpkg's whole database)
     // don't need each other's answers: asked at once, the page fills in sooner.
-    let (by_hand, launchers, desktop_needs, flatpaks) = std::thread::scope(|scope| {
-        let launchers = scope.spawn(|| {
-            let mut kinds = BTreeMap::new();
-            let (desktop, categories) = desktop_files(&mut kinds);
-            (desktop, categories, kinds)
+    let (by_hand, launchers, desktop_needs, (flatpaks, flatpaks_elsewhere)) =
+        std::thread::scope(|scope| {
+            let launchers = scope.spawn(|| {
+                let mut kinds = BTreeMap::new();
+                let (desktop, categories) = desktop_files(&mut kinds);
+                (desktop, categories, kinds)
+            });
+            let desktop_needs = scope.spawn(desktop_needs);
+            let flatpaks = scope.spawn(installed_flatpaks);
+            let by_hand: BTreeSet<String> = crate::check::by_hand(paths).into_iter().collect();
+            (
+                by_hand,
+                launchers.join().unwrap_or_default(),
+                desktop_needs.join().unwrap_or_default(),
+                flatpaks.join().unwrap_or_default(),
+            )
         });
-        let desktop_needs = scope.spawn(desktop_needs);
-        let flatpaks = scope.spawn(installed_flatpaks);
-        let by_hand: BTreeSet<String> = crate::check::by_hand(paths).into_iter().collect();
-        (
-            by_hand,
-            launchers.join().unwrap_or_default(),
-            desktop_needs.join().unwrap_or_default(),
-            flatpaks.join().unwrap_or_default(),
-        )
-    });
     let (desktop, mut categories, mut kinds) = launchers;
     let lists = Lists::read(paths);
     let mut candidates: BTreeSet<String> = lines(&lists.ubuntu)
@@ -946,10 +956,17 @@ pub fn read(paths: &Paths) -> Facts {
         .into_iter()
         .filter(|p| apps::installed(p))
         .collect();
-    let unsure: Vec<String> = by_hand
-        .iter()
-        .filter(|p| !lists.knows_package(p))
-        .cloned()
+    // Ubuntu's archive is asked about every installed package that isn't saved: the ones
+    // you installed yourself, and those with a "-name" line (a downloaded .deb can have one).
+    let saved = words(&lists.ubuntu);
+    let unsure: Vec<String> = lines(&lists.ubuntu)
+        .filter(|l| l.off)
+        .map(|l| l.id.to_owned())
+        .filter(|p| packages.contains(p))
+        .chain(by_hand.iter().cloned())
+        .filter(|p| !saved.contains(p))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     let ubuntus = crate::check::ubuntus_own(&unsure);
     let snaps = installed_snaps(&mut categories, &mut kinds);
@@ -989,6 +1006,7 @@ pub fn read(paths: &Paths) -> Facts {
         by_hand,
         ubuntus,
         flatpaks,
+        flatpaks_elsewhere,
         desktop,
         desktop_needs,
         snaps,
@@ -1416,17 +1434,35 @@ pub fn takes_desktop(goes: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// The Flatpak apps installed: ID → name.
-fn installed_flatpaks() -> BTreeMap<String, String> {
-    crate::step::output("flatpak", &["list", "--app", "--columns=application,name"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let (id, name) = l.split_once('\t').unwrap_or((l, ""));
-            let id = id.trim();
-            (!id.is_empty()).then(|| (id.to_owned(), name.trim().to_owned()))
-        })
-        .collect()
+/// The Flatpak apps installed (ID → name), and those from somewhere other than Flathub.
+fn installed_flatpaks() -> (BTreeMap<String, String>, BTreeSet<String>) {
+    flatpak_list(
+        &crate::step::output(
+            "flatpak",
+            &["list", "--app", "--columns=application,name,origin"],
+        )
+        .unwrap_or_default(),
+    )
+}
+
+/// `flatpak list --app --columns=application,name,origin`, read: ID → name, and the IDs whose
+/// origin isn't flathub.
+pub(crate) fn flatpak_list(text: &str) -> (BTreeMap<String, String>, BTreeSet<String>) {
+    let mut apps = BTreeMap::new();
+    let mut elsewhere = BTreeSet::new();
+    for l in text.lines() {
+        let mut cols = l.split('\t').map(str::trim);
+        let id = cols.next().unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let name = cols.next().unwrap_or_default();
+        if cols.next().is_some_and(|origin| origin != "flathub") {
+            elsewhere.insert(id.to_owned());
+        }
+        apps.insert(id.to_owned(), name.to_owned());
+    }
+    (apps, elsewhere)
 }
 
 /// The apps' names and icons, from the .desktop files the packages put in

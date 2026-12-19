@@ -1338,6 +1338,7 @@ mod tests {
                     icon: None,
                     desktop_needs: false,
                     category: Category::Media,
+                    elsewhere: false,
                 };
                 all.extend(
                     rows(&app, &Facts::default(), Mode::Plain)

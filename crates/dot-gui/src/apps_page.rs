@@ -2025,6 +2025,7 @@ mod tests {
             icon: None,
             desktop_needs: false,
             category,
+            elsewhere: false,
         }
     }
 

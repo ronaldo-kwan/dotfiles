@@ -1201,6 +1201,23 @@ impl<'a> Apps<'a> {
 
     fn install_ubuntu_apps(&self) -> Result<(), String> {
         let wanted = self.ubuntu_apps();
+        // The rehearsal (GitHub's clean-Ubuntu check runs it) checks every name is Ubuntu's
+        // own: one that isn't, like a downloaded .deb's, would make apt refuse them all on a
+        // new computer. (Not on a real run: a new computer's apt lists may not be read yet.)
+        if self.ctx.dry_run {
+            let ubuntus = crate::check::ubuntus_own(&wanted);
+            let not_ubuntus: Vec<&str> = wanted
+                .iter()
+                .filter(|p| !ubuntus.contains(*p))
+                .map(String::as_str)
+                .collect();
+            if !not_ubuntus.is_empty() {
+                return Err(format!(
+                    "Ubuntu's archive doesn't have {}: setup/apt-packages.txt holds only Ubuntu's own packages",
+                    not_ubuntus.join(", ")
+                ));
+            }
+        }
         let missing: Vec<&String> = wanted.iter().filter(|p| !installed(p)).collect();
         if missing.is_empty() {
             if self.ctx.dry_run {

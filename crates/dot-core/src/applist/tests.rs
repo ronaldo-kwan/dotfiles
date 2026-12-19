@@ -29,6 +29,8 @@ struct Pak {
     /// 0 not in the list, 1 saved, 2 "-id".
     listed: u8,
     installed: bool,
+    /// Installed from somewhere other than Flathub (only when installed).
+    elsewhere: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +62,13 @@ fn deb() -> impl Strategy<Value = Deb> {
 }
 
 fn pak() -> impl Strategy<Value = Pak> {
-    (0..3u8, any::<bool>()).prop_map(|(listed, installed)| Pak { listed, installed })
+    (0..3u8, any::<bool>(), proptest::bool::weighted(0.2)).prop_map(
+        |(listed, installed, elsewhere)| Pak {
+            listed,
+            installed,
+            elsewhere: elsewhere && installed,
+        },
+    )
 }
 
 fn maker() -> impl Strategy<Value = Maker> {
@@ -148,6 +156,9 @@ fn facts() -> impl Strategy<Value = Facts> {
                 }
                 if p.installed {
                     f.flatpaks.insert((*id).into(), format!("{id} app"));
+                }
+                if p.elsewhere {
+                    f.flatpaks_elsewhere.insert((*id).into());
                 }
             }
             for (word, m) in MAKERS.iter().zip(&makers) {
@@ -294,12 +305,19 @@ proptest! {
                 _ if a.installed => prop_assert!(a.packages.iter().all(|p| f.packages.contains(p)), "{:?}", a),
                 _ => {}
             }
-            // Ubuntu's own, or one its list names: else it came from elsewhere.
+            // Only on this computer and Ubuntu's: Ubuntu's archive has it. A "-name" line
+            // in its list doesn't make it Ubuntu's: a downloaded .deb can have one.
             if a.state == State::OnlyHere && a.source == Source::Ubuntu {
-                prop_assert!(
-                    f.ubuntus.contains(&a.id) || lines(&f.lists.ubuntu).any(|l| l.id == a.id),
-                    "{:?}", a
-                );
+                prop_assert!(f.ubuntus.contains(&a.id), "{:?}", a);
+            }
+            // Save puts only what a new computer can get from its list: from Ubuntu's
+            // archive or from Flathub, never a .deb, a PPA's, a snap or another remote's.
+            if can_save(a) {
+                match a.source {
+                    Source::Ubuntu => prop_assert!(f.ubuntus.contains(&a.id), "{:?}", a),
+                    Source::Flathub => prop_assert!(!f.flatpaks_elsewhere.contains(&a.id), "{:?}", a),
+                    _ => prop_assert!(false, "{:?} can't be saved", a),
+                }
             }
         }
     }
@@ -576,6 +594,48 @@ fn a_comments_kind() {
     assert_eq!(comment_kind(""), "");
 }
 
+/// What you downloaded yourself can't be saved: a .deb with a "-name" line in the Ubuntu
+/// list, one with none, and a Flatpak from another remote. Ubuntu's own and Flathub's can.
+#[test]
+fn apps_from_elsewhere_cant_be_saved() {
+    let mut f = Facts::default();
+    f.lists.ubuntu = "-localsend                     # LocalSend, sends files\n-gimp\n".into();
+    for p in ["localsend", "gimp", "mytool"] {
+        f.packages.insert(p.into());
+        f.by_hand.insert(p.into());
+    }
+    f.ubuntus.insert("gimp".into());
+    f.flatpaks.insert("org.gnome.Maps".into(), "Maps".into());
+    f.flatpaks.insert("com.example.Tool".into(), "Tool".into());
+    f.flatpaks_elsewhere.insert("com.example.Tool".into());
+    let apps = list(&f);
+    let app = |w: &str| {
+        apps.iter()
+            .find(|a| a.word == w)
+            .unwrap_or_else(|| panic!("{w}"))
+    };
+    assert_eq!(app("pkg:localsend").source, Source::Other);
+    assert!(!can_save(app("pkg:localsend")));
+    assert!(!can_save(app("pkg:mytool")));
+    assert!(!can_save(app("flatpak:com.example.Tool")));
+    assert_eq!(app("pkg:gimp").source, Source::Ubuntu);
+    assert!(can_save(app("pkg:gimp")));
+    assert!(can_save(app("flatpak:org.gnome.Maps")));
+}
+
+#[test]
+fn flatpaks_from_another_remote() {
+    let (apps, elsewhere) = crate::applist::flatpak_list(
+        "org.gnome.Maps\tMaps\tflathub\ncom.example.Tool\tTool\texample-repo\n\n",
+    );
+    assert_eq!(apps.len(), 2);
+    assert_eq!(apps["org.gnome.Maps"], "Maps");
+    assert_eq!(
+        elsewhere.into_iter().collect::<Vec<_>>(),
+        ["com.example.Tool"]
+    );
+}
+
 fn only_here(word: &str, id: &str, source: Source) -> App {
     App {
         word: word.into(),
@@ -590,6 +650,7 @@ fn only_here(word: &str, id: &str, source: Source) -> App {
         icon: None,
         desktop_needs: false,
         category: Category::System,
+        elsewhere: false,
     }
 }
 
@@ -655,6 +716,7 @@ fn uninstalling_a_saved_app_here_keeps_it_saved() {
         icon: None,
         desktop_needs: false,
         category: Category::Media,
+        elsewhere: false,
     };
     let lists = Lists {
         ubuntu: "vlc                            # VLC media player\n".into(),
