@@ -411,6 +411,42 @@ proptest! {
     }
 }
 
+/// dot push writes flatpaks.txt again from what's installed: every app keeps its comment,
+/// installed or not, kept off new computers or not, and a second push changes nothing.
+#[test]
+fn dot_push_keeps_the_flatpaks_comments() {
+    let saved = "com.bilingify.readest          # Readest, e-book reader\n\
+                 org.gnome.Boxes\n\
+                 md.obsidian.Obsidian           # Obsidian, notes\n\
+                 -org.gnome.Maps                # Maps, finds places\n";
+    let installed = "com.bilingify.readest\norg.gnome.Boxes\norg.gnome.Calendar\n";
+    // Obsidian is saved but not chosen here, so it stays for other computers.
+    let choices = Choices::from(
+        "flatpak:com.bilingify.readest flatpak:org.gnome.Boxes",
+        "",
+        None,
+    );
+    let out = crate::snapshot::flatpak_lines(installed, saved, &choices);
+    let mut got: Vec<&str> = out.lines().collect();
+    got.sort();
+    got.dedup();
+    assert_eq!(
+        got,
+        [
+            "-org.gnome.Maps                # Maps, finds places",
+            "com.bilingify.readest          # Readest, e-book reader",
+            "md.obsidian.Obsidian           # Obsidian, notes",
+            "org.gnome.Boxes",
+            "org.gnome.Calendar",
+        ]
+    );
+    let again = crate::snapshot::flatpak_lines(installed, &(got.join("\n") + "\n"), &choices);
+    let mut again: Vec<&str> = again.lines().collect();
+    again.sort();
+    again.dedup();
+    assert_eq!(again, got);
+}
+
 #[test]
 fn desktop_entries() {
     let vlc = "[Desktop Entry]\nVersion=1.0\nName=VLC media player\nName[fr]=Lecteur\nIcon=vlc\nType=Application\n\n[Desktop Action play]\nName=Play\n";
@@ -569,7 +605,7 @@ fn save_adds_an_app_thats_only_here_to_its_list() {
     let after = saved(&lists, &app).unwrap();
     assert_eq!(
         after.ubuntu,
-        "vlc                            # VLC media player\nlocalsend                     # LocalSend, sends files\n"
+        "vlc                            # VLC media player\nlocalsend                      # LocalSend, sends files\n"
     );
     assert_eq!(after.flatpaks, lists.flatpaks);
     // Not in its list: a line at the end, with its name.

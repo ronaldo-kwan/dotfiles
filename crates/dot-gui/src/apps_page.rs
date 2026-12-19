@@ -1133,7 +1133,9 @@ impl AppsPage {
                 self.ui.toast(&format!(
                     "{name} is saved: new computers get it too once you Save to GitHub"
                 ));
-                self.load();
+                // The list changed: the Overview, the badge and Health say there's
+                // something to save, and this page reloads.
+                self.ui.after_command();
             }
             Err(why) => self.failed(&format!("Couldn't save {name}"), &why),
         }

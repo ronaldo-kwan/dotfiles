@@ -145,8 +145,16 @@ fn with_saved_line(text: &str, id: &str, name: &str) -> String {
         .map(|line| match entry_of(line) {
             Some(e) if e.id == id && e.off => {
                 found = true;
+                // Without its "-", and a space after the ID, so its comment stays in line
+                // with the others.
                 let at = line.find('-').unwrap_or(0);
-                format!("{}{}", &line[..at], &line[at + 1..])
+                let rest = &line[at + 1 + id.len()..];
+                let pad = if rest.starts_with([' ', '\t']) {
+                    " "
+                } else {
+                    ""
+                };
+                format!("{}{id}{pad}{rest}", &line[..at])
             }
             Some(e) if e.id == id => {
                 found = true;

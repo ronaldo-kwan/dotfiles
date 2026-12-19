@@ -210,25 +210,33 @@ fn flatpaks(choices: &Choices, dir: &Path) {
 /// flatpaks.txt's lines, before sorting: the apps installed here; the saved ones this
 /// computer doesn't take (not chosen, or left off here), so another computer still gets
 /// them; and the "-id" lines (kept off new computers). Never an app kept off new computers,
-/// even if it's installed here.
+/// even if it's installed here. Each keeps its comment ("# Readest, e-book reader"), which
+/// the Apps page and the website read for its name and what it does.
 pub(crate) fn flatpak_lines(installed: &str, saved: &str, choices: &Choices) -> String {
     let off: std::collections::BTreeSet<&str> = applist::lines(saved)
         .filter(|l| l.off)
         .map(|l| l.id)
         .collect();
+    let comments: std::collections::BTreeMap<&str, &str> = applist::lines(saved)
+        .filter(|l| !l.comment.is_empty())
+        .map(|l| (l.id, l.comment))
+        .collect();
+    // The same line for the same app every time, so sort -u keeps one.
+    let line = |word: &str, id: &str| match comments.get(id) {
+        Some(c) => format!("{word:<30} # {c}\n"),
+        None => format!("{word}\n"),
+    };
     let mut all = String::new();
     for id in installed.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if !off.contains(id) {
-            all += id;
-            all += "\n";
+            all += &line(id, id);
         }
     }
     for l in applist::lines(saved) {
         if l.off {
-            all += &format!("-{}\n", l.id);
+            all += &line(&format!("-{}", l.id), l.id);
         } else if !off.contains(l.id) && !choices.chosen(&format!("flatpak:{}", l.id)) {
-            all += l.id;
-            all += "\n";
+            all += &line(l.id, l.id);
         }
     }
     all

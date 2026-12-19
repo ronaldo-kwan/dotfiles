@@ -101,7 +101,7 @@ LOOK = {
     "pkg:gnome-shell-extension-manager": ("system", "puzzle"), "pkg:gnome-software": ("system", "bag"),
     "pkg:gnome-software-plugin-flatpak": ("addons", "bag"), "pkg:gnome-tweaks": ("system", "sliders"),
     "pkg:gnome-backgrounds": ("addons", "image"), "pkg:sound-theme-freedesktop": ("addons", "sound"),
-    "pkg:qbittorrent": ("internet", "download"), "pkg:vlc": ("media", "play"), "pkg:vainfo": ("dev", "gauge"),
+    "pkg:localsend": ("internet", "swap"), "pkg:qbittorrent": ("internet", "download"), "pkg:vlc": ("media", "play"), "pkg:vainfo": ("dev", "gauge"),
     "pkg:fonts-roboto": ("addons", "font"), "pkg:ubuntu-restricted-extras": ("addons", "film"),
     "pkg:docker.io": ("dev", "box"), "pkg:docker-compose-v2": ("dev", "layers"),
     "flatpak:com.bilingify.readest": ("office", "book"), "flatpak:com.discordapp.Discord": ("internet", "chat"),

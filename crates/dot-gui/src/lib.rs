@@ -497,7 +497,7 @@ impl Ui {
         None
     }
 
-    /// After a command's page closes: where things stand now.
+    /// After a command's page closes, or Save changes a list: where things stand now.
     fn after_command(self: &Rc<Self>) {
         self.refresh(false);
         if let Some(health) = self.health.borrow().as_ref() {
