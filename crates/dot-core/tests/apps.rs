@@ -111,6 +111,47 @@ fn key(gnupg: &Path, who: &str) -> (PathBuf, String) {
     (file, fpr)
 }
 
+/// A file:// update source whose InRelease has a binary signature in a text frame, as Claude
+/// Desktop's had from December 2026: gpgv refuses the file as it is, apt checks the signature
+/// against the text and trusts it. `text`: what the frame holds (the signed text, else).
+fn binary_inrelease(
+    root: &Path,
+    gnupg: &Path,
+    name: &str,
+    who: &str,
+    text: Option<&str>,
+) -> String {
+    let dists = root.join(name).join("dists/s");
+    std::fs::create_dir_all(&dists).unwrap();
+    let signed = dists.join("signed");
+    std::fs::write(&signed, "Suite: s\nOrigin: T").unwrap();
+    let out = Command::new("gpg")
+        .arg("--homedir")
+        .arg(gnupg)
+        .args([
+            "--batch",
+            "--quiet",
+            "--armor",
+            "--detach-sign",
+            "--local-user",
+        ])
+        .arg(format!("{who}@test.invalid"))
+        .arg("--output")
+        .arg("-")
+        .arg(&signed)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    std::fs::remove_file(&signed).unwrap();
+    let file = format!(
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n{}\n{}",
+        text.unwrap_or("Suite: s\nOrigin: T"),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    std::fs::write(dists.join("InRelease"), file).unwrap();
+    format!("file://{}", root.join(name).display())
+}
+
 /// A file:// update source with a Release signed by `who`: inside (InRelease) or beside it.
 fn source(root: &Path, gnupg: &Path, name: &str, who: &str, inline: bool) -> String {
     let dists = root.join(name).join("dists/s");
@@ -233,6 +274,31 @@ fn update_sources_are_checked_against_the_makers_key() {
     let theirs_detached = source(&repos, &gnupg, "theirs-detached", "x", false);
     assert!(check("theirs-det", &key_a, &fpr_a, &theirs_detached).is_err());
     assert!(!work.join("theirs-det.Release").exists());
+    // A binary signature in InRelease's frame: checked against the text, as apt does.
+    let binary = binary_inrelease(&repos, &gnupg, "binary", "a", None);
+    let refused_by_gpgv = Command::new("gpgv")
+        .arg("--keyring")
+        .arg(&key_a)
+        .arg(repos.join("binary/dists/s/InRelease"))
+        .output()
+        .unwrap();
+    assert!(!refused_by_gpgv.status.success());
+    assert_eq!(check("bin", &key_a, &fpr_a, &binary), Ok(()));
+    assert_eq!(
+        std::fs::read_to_string(work.join("bin.Release")).unwrap(),
+        "Suite: s\nOrigin: T\n"
+    );
+    // ...but not when the text was changed after signing, or by someone else's key.
+    let changed = binary_inrelease(&repos, &gnupg, "changed", "a", Some("Suite: s\nOrigin: U"));
+    assert!(check("changed", &key_a, &fpr_a, &changed).is_err());
+    assert!(!work.join("changed.Release").exists());
+    let theirs_binary = binary_inrelease(&repos, &gnupg, "theirs-binary", "x", None);
+    assert!(check("theirs-bin", &key_a, &fpr_a, &theirs_binary).is_err());
+    // The clear-signed one leaves its text too, as it always did.
+    assert_eq!(
+        std::fs::read_to_string(work.join("in.Release")).unwrap(),
+        "Suite: s\n"
+    );
     // Nothing signed at all.
     let bare = repos.join("bare/dists/s");
     std::fs::create_dir_all(&bare).unwrap();

@@ -905,7 +905,10 @@ impl<'a> Apps<'a> {
     /// A maker's key and its update source, checked: the key file holds exactly the keys
     /// with these fingerprints (apt trusts every key in it, so an extra key mustn't pass),
     /// and the source's package list is signed with one of them, InRelease or Release with
-    /// Release.gpg. Done in dry runs too, so a maker changing its key or its source fails the
+    /// Release.gpg. InRelease is read the way apt reads it ([`split_clearsigned`]): its
+    /// signature is checked against the list's text, so a list apt trusts passes even when
+    /// gpgv alone would refuse it (Claude Desktop's, from December 2026, has a binary
+    /// signature in place of a text one). Done in dry runs too, so a maker changing its key or its source fails the
     /// weekly check, not a new computer. Leaves <tmp>/<name>.key (as given), .gpg (binary)
     /// and .Release (only the signed part of the list).
     pub fn signed_source(
@@ -944,13 +947,21 @@ impl<'a> Apps<'a> {
         let dists = release_dir(repo, suite, deb_arch());
         let mut signed = false;
         if fetch(&format!("{dists}/InRelease"), &t("InRelease")).is_ok() {
-            let mut v = Command::new("gpgv");
-            v.arg("--keyring")
-                .arg(t("gpg"))
-                .arg("--output")
-                .arg(t("Release"))
-                .arg(t("InRelease"));
-            signed = self.ctx.run_quiet_ok(v);
+            let (text, signature) = (t("InRelease.text"), t("InRelease.sig"));
+            let split = std::fs::read_to_string(t("InRelease"))
+                .ok()
+                .and_then(|file| split_clearsigned(&file));
+            if let Some((content, sig)) = split
+                && std::fs::write(&text, &content).is_ok()
+                && std::fs::write(&signature, sig).is_ok()
+            {
+                let mut v = Command::new("gpgv");
+                v.arg("--keyring").arg(t("gpg")).arg(&signature).arg(&text);
+                signed = self.ctx.run_quiet_ok(v)
+                    && std::fs::write(t("Release"), format!("{content}\n")).is_ok();
+            }
+            let _ = std::fs::remove_file(&text);
+            let _ = std::fs::remove_file(&signature);
         } else if fetch(&format!("{dists}/Release"), &t("Release")).is_ok()
             && fetch(&format!("{dists}/Release.gpg"), &t("Release.gpg")).is_ok()
         {
@@ -1590,6 +1601,49 @@ pub(crate) fn deb_arch() -> &'static str {
         "aarch64" => "arm64",
         _ => "amd64",
     }
+}
+
+/// A clear-signed file (InRelease) split the way apt splits it before checking it: the
+/// signed text (its lines joined by line breaks, with no break after the last, and "- "
+/// taken off the lines that start with it) and the signature, armoured. None for anything
+/// that isn't exactly one signed text and its signature, with only blank lines around them.
+pub fn split_clearsigned(file: &str) -> Option<(String, String)> {
+    let mut lines = file.lines().map(|l| l.trim_end_matches('\r'));
+    let mut lines = lines.by_ref().skip_while(|l| l.trim().is_empty());
+    if lines.next()? != "-----BEGIN PGP SIGNED MESSAGE-----" {
+        return None;
+    }
+    // The armour headers ("Hash: SHA512"), up to a blank line.
+    for l in lines.by_ref() {
+        if l.is_empty() {
+            break;
+        }
+        l.split_once(": ")?;
+    }
+    let mut text = Vec::new();
+    loop {
+        let l = lines.next()?;
+        if l == "-----BEGIN PGP SIGNATURE-----" {
+            break;
+        }
+        match l.strip_prefix("- ") {
+            Some(rest) => text.push(rest),
+            None if l.starts_with('-') => return None,
+            None => text.push(l),
+        }
+    }
+    let mut signature = vec!["-----BEGIN PGP SIGNATURE-----"];
+    loop {
+        let l = lines.next()?;
+        signature.push(l);
+        if l == "-----END PGP SIGNATURE-----" {
+            break;
+        }
+    }
+    if lines.any(|l| !l.trim().is_empty()) {
+        return None;
+    }
+    Some((text.join("\n"), signature.join("\n") + "\n"))
 }
 
 /// Where a source's signed list (InRelease, Release) is: dists/<suite> under the URI, or, for
@@ -2425,6 +2479,39 @@ mod tests {
         assert_eq!(
             release_dir("https://x.org/repo", "sub/", "arm64"),
             "https://x.org/repo/sub"
+        );
+    }
+
+    #[test]
+    fn a_clear_signed_list_split_as_apt_does() {
+        let sig = "-----BEGIN PGP SIGNATURE-----\n\nabc=\n-----END PGP SIGNATURE-----\n";
+        let file = format!(
+            "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: X\n- -dash\n  sha  1 main\n{sig}"
+        );
+        assert_eq!(
+            split_clearsigned(&file),
+            Some(("Origin: X\n-dash\n  sha  1 main".into(), sig.into()))
+        );
+        // Carriage returns and blank lines around it are fine.
+        let crlf = format!("\n{}\n\n", file.replace('\n', "\r\n"));
+        assert_eq!(split_clearsigned(&crlf), split_clearsigned(&file));
+        // Anything else refused: no frame, text after the signature, an unescaped dash
+        // line, a second message, no end, a header that isn't one.
+        assert_eq!(split_clearsigned("Origin: X\n"), None);
+        assert_eq!(split_clearsigned(&format!("{file}Origin: Y\n")), None);
+        assert_eq!(split_clearsigned(&file.replace("- -dash", "-dash")), None);
+        assert_eq!(split_clearsigned(&format!("{file}{file}")), None);
+        assert_eq!(
+            split_clearsigned(&file.replace("-----END PGP SIGNATURE-----\n", "")),
+            None
+        );
+        assert_eq!(
+            split_clearsigned(&file.replace("Hash: SHA512", "Hash")),
+            None
+        );
+        assert_eq!(
+            split_clearsigned(&file.replace("-----BEGIN PGP SIGNATURE-----", "x")),
+            None
         );
     }
 
