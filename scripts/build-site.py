@@ -53,17 +53,81 @@ APP_DESCRIPTIONS = {
     "app:steam": "Valve's game store",
 }
 
+# A name and a line for each Flatpak whose flatpaks.txt comment doesn't give one ("# Name, what it does").
 FLATPAK_NAMES = {
     "com.discordapp.Discord": ("Discord", "Chat and voice"),
     "com.github.tchx84.Flatseal": ("Flatseal", "Manage Flatpak app permissions"),
     "md.obsidian.Obsidian": ("Obsidian", "Notes in Markdown"),
     "org.gnome.Boxes": ("Boxes", "Virtual machines"),
     "org.gnome.Calendar": ("Calendar", "GNOME's calendar"),
-    "org.gnome.Decibels": ("Decibels", "Audio player"),
     "org.gnome.Music": ("Music", "GNOME's music player"),
-    "org.gnome.Showtime": ("Showtime", "Video player"),
     "org.mozilla.firefox": ("Firefox", "Mozilla's browser"),
 }
+
+# The same for Ubuntu's packages whose apt-packages.txt comment isn't "Name, what it does".
+PACKAGE_NAMES = {
+    "rclone": ("Google Drive for Backups", "Lets Backups reach Google Drive"),
+    "qbittorrent": ("qBittorrent", "Downloads torrents"),
+    "vlc": ("VLC media player", "Plays almost any video or music file"),
+    "vainfo": ("Video acceleration check", "Checks that the graphics card plays video"),
+    "docker.io": ("Docker", "Runs containers"),
+    "docker-compose-v2": ("Docker Compose", "Runs groups of containers"),
+}
+
+# The picker's categories, in order, like the dot app's Apps page; then each thing's category
+# and icon (a symbol in site/app.js). A new thing in a list stops the build until it's added here.
+CATEGORIES = [
+    ("setup", "Setup", "What gets set up on the system"),
+    ("ai", "AI", "Assistants on the desktop"),
+    ("development", "Development", "Code and virtual machines"),
+    ("games", "Games", ""),
+    ("internet", "Internet", "Browsers, chat, VPN and downloads"),
+    ("media", "Media", "Video, music and recording"),
+    ("office", "Office and Notes", "Documents, notes, books and the calendar"),
+    ("system", "System", "Backups, settings and apps"),
+    ("addons", "Add-ons", "No window of their own: fonts, wallpapers, sounds and helpers"),
+    ("dev", "For developers", "For a computer you build on; the first two are off unless you switch them on"),
+]
+LOOK = {
+    "terminal": ("setup", "terminal"), "desktop": ("setup", "palette"), "updates": ("setup", "refresh"),
+    "firewall": ("setup", "shield"), "dns": ("setup", "globe"), "nvidia": ("setup", "chip"),
+    "firmware": ("setup", "bolt"), "safety": ("setup", "lock"), "notes": ("setup", "note"),
+    "nosnapfirefox": ("setup", "swap"), "dev": ("dev", "code"), "claude-md": ("dev", "sparkle"),
+    "app:chrome": ("internet", "globe"), "app:brave-origin": ("internet", "shield"), "app:code": ("development", "code"),
+    "app:claude": ("ai", "sparkle"), "app:claude-code": ("development", "terminal"), "app:chatgpt": ("ai", "chat"),
+    "app:protonvpn": ("internet", "lock"), "app:obs": ("media", "record"), "app:onlyoffice": ("office", "doc"),
+    "app:steam": ("games", "gamepad"),
+    "pkg:deja-dup": ("system", "archive"), "pkg:rclone": ("addons", "cloud"),
+    "pkg:gnome-shell-extension-manager": ("system", "puzzle"), "pkg:gnome-software": ("system", "bag"),
+    "pkg:gnome-software-plugin-flatpak": ("addons", "bag"), "pkg:gnome-tweaks": ("system", "sliders"),
+    "pkg:gnome-backgrounds": ("addons", "image"), "pkg:sound-theme-freedesktop": ("addons", "sound"),
+    "pkg:qbittorrent": ("internet", "download"), "pkg:vlc": ("media", "play"), "pkg:vainfo": ("dev", "gauge"),
+    "pkg:fonts-roboto": ("addons", "font"), "pkg:ubuntu-restricted-extras": ("addons", "film"),
+    "pkg:docker.io": ("dev", "box"), "pkg:docker-compose-v2": ("dev", "layers"),
+    "flatpak:com.bilingify.readest": ("office", "book"), "flatpak:com.discordapp.Discord": ("internet", "chat"),
+    "flatpak:com.github.tchx84.Flatseal": ("system", "key"), "flatpak:md.obsidian.Obsidian": ("office", "note"),
+    "flatpak:org.gnome.Boxes": ("development", "monitor"), "flatpak:org.gnome.Calendar": ("office", "calendar"),
+    "flatpak:org.gnome.Decibels": ("media", "wave"), "flatpak:org.gnome.Music": ("media", "music"),
+    "flatpak:org.gnome.Showtime": ("media", "play"), "flatpak:org.mozilla.firefox": ("internet", "globe"),
+}
+
+
+def name_and_line(comment):
+    """A list comment's "Name, what it does": the name and the line, or None without a comma."""
+    name, sep, line = comment.partition(", ")
+    if not sep or not name:
+        return None
+    return name[:1].upper() + name[1:], line[:1].upper() + line[1:]
+
+
+def look(items):
+    """Each thing's category and icon, from LOOK."""
+    missing = [i["token"] for i in items if i["token"] not in LOOK]
+    if missing:
+        sys.exit(f"build-site.py: add a category and icon to LOOK for: {', '.join(missing)}")
+    for i in items:
+        i["cat"], i["icon"] = LOOK[i["token"]]
+    return items
 
 
 def outside_apps():
@@ -77,8 +141,9 @@ def outside_apps():
             continue
         if token not in APP_DESCRIPTIONS:
             sys.exit(f"build-site.py: dot apps has a new app '{token}': add it to APP_DESCRIPTIONS")
-        apps.append({"token": token, "name": name, "desc": APP_DESCRIPTIONS[token]})
-    return apps
+        # The dot app's name, without its note in brackets: "Claude Code (the claude command)".
+        apps.append({"token": token, "name": re.sub(r" \(.*\)$", "", name), "desc": APP_DESCRIPTIONS[token]})
+    return look(apps)
 
 
 def ubuntu_apps():
@@ -86,8 +151,10 @@ def ubuntu_apps():
     for line in (SETUP / "apt-packages.txt").read_text().splitlines():
         m = re.match(r"\s*([a-z0-9][a-z0-9.+-]*)\s*(?:#\s*(.*))?$", line)
         if m:
-            apps.append({"token": f"pkg:{m.group(1)}", "name": m.group(1), "desc": (m.group(2) or "").strip()})
-    return apps
+            pkg, comment = m.group(1), (m.group(2) or "").strip()
+            name, desc = PACKAGE_NAMES.get(pkg) or name_and_line(comment) or (pkg, comment)
+            apps.append({"token": f"pkg:{pkg}", "name": name, "desc": desc, "id": pkg})
+    return look(apps)
 
 
 def flatpaks():
@@ -98,9 +165,10 @@ def flatpaks():
         if not words or words[0].startswith("-"):
             continue
         fid = words[0]
-        name, desc = FLATPAK_NAMES.get(fid, (fid.rsplit(".", 1)[-1], ""))
+        comment = line.split("#", 1)[1].strip() if "#" in line else ""
+        name, desc = name_and_line(comment) or FLATPAK_NAMES.get(fid) or (fid.rsplit(".", 1)[-1], "")
         apps.append({"token": f"flatpak:{fid}", "name": name, "desc": desc, "id": fid})
-    return apps
+    return look(apps)
 
 
 def latest_release():
@@ -419,7 +487,8 @@ def main():
         # with "latest release" ticked, it then sets up from that release.
         "raw": "https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main",
         "release": latest_release(),
-        "groups": [{"token": t, "name": n, "desc": d, "default": t not in GROUP_DEFAULT_OFF} for t, n, d in GROUPS],
+        "categories": [{"id": i, "name": n, "note": note} for i, n, note in CATEGORIES],
+        "groups": look([{"token": t, "name": n, "desc": d, "default": t not in GROUP_DEFAULT_OFF} for t, n, d in GROUPS]),
         "apps": outside_apps(),
         "ubuntu": ubuntu_apps(),
         "flatpaks": flatpaks(),
@@ -430,6 +499,7 @@ def main():
     (site / "options.json").write_text(json.dumps(data, indent=1) + "\n")
     (site / "docs").mkdir(exist_ok=True)
     (site / "docs" / "docs.json").write_text(json.dumps({"pages": docs}, indent=1, ensure_ascii=False) + "\n")
+    IMAGES.add("docs/images/desktop.webp")   # the installer page's picture, next to what it says
     images = site / "docs" / "images"
     shutil.rmtree(images, ignore_errors=True)
     images.mkdir()
