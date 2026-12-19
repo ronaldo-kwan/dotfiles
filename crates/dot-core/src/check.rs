@@ -942,6 +942,22 @@ fn check_tools(f: &mut Found, choices: &Choices) {
     }
 }
 
+/// The saved GNOME extensions (setup/gnome-extensions.txt) that aren't as saved here, from
+/// `gnome-extensions list --enabled`: the ones that should be on and aren't, and the ones
+/// switched off for every computer (a "-uuid" line) that are on.
+pub(crate) fn extensions_out_of_step(list: &str, enabled: &str) -> (Vec<String>, Vec<String>) {
+    let on = |uuid: &str| enabled.lines().any(|l| l.trim() == uuid);
+    let (mut should_be_on, mut should_be_off) = (Vec::new(), Vec::new());
+    for l in crate::applist::lines(list) {
+        if l.off && on(l.id) {
+            should_be_off.push(l.id.to_owned());
+        } else if !l.off && !on(l.id) {
+            should_be_on.push(l.id.to_owned());
+        }
+    }
+    (should_be_on, should_be_off)
+}
+
 /// Why an app or system job that isn't set up matters.
 const APP_WHY: Why<'static> = Why::both(
     "Your dotfiles set it up, but it isn't on this computer yet.",
@@ -1166,19 +1182,30 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
         );
     }
     if let Some(enabled) = enabled {
-        // Not one switched off on this computer (the Add-ons page's switch).
-        let missing: Vec<String> = list("gnome-extensions.txt")
-            .into_iter()
-            .filter(|u| !enabled.lines().any(|l| l == u) && !choices.extension_off_here(u))
-            .collect();
+        let saved = std::fs::read_to_string(f.paths.setup().join("gnome-extensions.txt"))
+            .unwrap_or_default();
+        let (should_be_on, should_be_off) = extensions_out_of_step(&saved, &enabled);
         f.missing(
             "GNOME extensions enabled",
             "Your desktop add-ons are switched on",
             "Some desktop add-ons are switched off",
             "Your desktop is missing what they add, like the clipboard history.",
             Fix::Install,
-            &missing,
+            &should_be_on,
         );
+        // Switched off on the Add-ons page for every computer, but on here (switched off on
+        // another computer, say): dot install switches them off.
+        if !should_be_off.is_empty() {
+            f.bad(
+                format!(
+                    "GNOME extensions saved as off, but on: {}",
+                    should_be_off.join(" ")
+                ),
+                "Some desktop add-ons should be switched off",
+                "You switched them off on the Add-ons page for every computer.",
+                Some(Fix::Install),
+            );
+        }
     }
     if have("code") && choices.chosen("app:code") {
         let installed = crate::step::vscode_extensions().unwrap_or_default();
@@ -2886,6 +2913,24 @@ Commandline: packagekit role='install-packages'
 Install: gnome-tweaks:amd64 (46)
 ";
         assert_eq!(installed_by_hand(history), ["gnome-tweaks", "htop", "vlc"]);
+    }
+
+    #[test]
+    fn extensions_out_of_step_with_the_list() {
+        let list = "blur-my-shell@aunetx\n-caffeine@patapon.info  # off on every computer\nclipboard-indicator@tudmotu.com\n# tiling-assistant@ubuntu.com\n";
+        // Caffeine is saved as off but is on here; Clipboard Indicator should be on.
+        let (should_be_on, should_be_off) = extensions_out_of_step(
+            list,
+            "blur-my-shell@aunetx\ncaffeine@patapon.info\ntiling-assistant@ubuntu.com\n",
+        );
+        assert_eq!(should_be_on, ["clipboard-indicator@tudmotu.com"]);
+        assert_eq!(should_be_off, ["caffeine@patapon.info"]);
+        // All as saved: nothing.
+        let (on, off) = extensions_out_of_step(
+            list,
+            "blur-my-shell@aunetx\nclipboard-indicator@tudmotu.com\n",
+        );
+        assert!(on.is_empty() && off.is_empty());
     }
 
     #[test]

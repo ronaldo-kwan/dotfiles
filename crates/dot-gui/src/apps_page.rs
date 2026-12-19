@@ -263,9 +263,9 @@ struct Extension {
     prefs: bool,
     installed: bool,
     enabled: bool,
-    /// Switched off on this computer with the page's switch: dot install and Health leave
-    /// it off.
-    off_here: bool,
+    /// Switched off with the page's switch, for every computer: a "-uuid" line in
+    /// setup/gnome-extensions.txt. dot install downloads it but leaves it off.
+    saved_off: bool,
 }
 
 impl Extension {
@@ -318,6 +318,8 @@ pub(crate) struct AppsPage {
     layout: Cell<Layout>,
     /// Being read again: a second read waits for this one.
     loading: Cell<bool>,
+    /// Asked to read again while it was reading.
+    again: Cell<bool>,
 }
 
 impl AppsPage {
@@ -430,6 +432,7 @@ impl AppsPage {
             shelf: Cell::new(Shelf::Apps),
             layout: Cell::new(Layout::Category),
             loading: Cell::new(false),
+            again: Cell::new(false),
         });
         let layout = gio::SimpleAction::new_stateful(
             "layout",
@@ -535,7 +538,10 @@ impl AppsPage {
 
     /// Reads the apps again (in the background), then shows them.
     pub(crate) fn load(self: &Rc<Self>) {
+        // Asked again while it reads: read again once it's done, as that read may have
+        // started before the change.
         if self.loading.replace(true) {
+            self.again.set(true);
             return;
         }
         if self.shown.borrow().apps.is_empty() {
@@ -557,6 +563,9 @@ impl AppsPage {
                 }
                 p.stack.set_visible_child_name("list");
                 p.render();
+                if p.again.replace(false) {
+                    p.load();
+                }
             }
         ));
     }
@@ -849,8 +858,8 @@ impl AppsPage {
             let switch = gtk::Switch::builder()
                 .active(e.enabled)
                 .valign(gtk::Align::Center)
-                .tooltip_text(if e.off_here {
-                    format!("{name}: off on this computer, so Your Settings and Desktop and Health leave it off")
+                .tooltip_text(if e.saved_off {
+                    format!("{name}: switched off on every computer you set up")
                 } else {
                     format!("{name}: on or off")
                 })
@@ -872,11 +881,10 @@ impl AppsPage {
             card.append(&switch);
         } else {
             let b = install_button(&name);
-            let uuid = e.uuid.clone();
             b.connect_clicked(glib::clone!(
                 #[weak(rename_to = p)]
                 self,
-                move |_| p.download_extension(&uuid)
+                move |_| p.download_extension()
             ));
             card.append(&b);
         }
@@ -897,8 +905,9 @@ impl AppsPage {
         card
     }
 
-    /// Switches an extension on or off here and remembers it (dot_core::applist::
-    /// switch_extension), then reads the page again.
+    /// Switches an extension on or off, here and in the saved list for every computer
+    /// (dot_core::applist::switch_extension), then reads every page again: the list is a
+    /// change to save, and Health checks against it.
     fn switch_extension(self: &Rc<Self>, uuid: String, on: bool) {
         let paths = self.ui.paths.clone();
         glib::spawn_future_local(glib::clone!(
@@ -917,18 +926,14 @@ impl AppsPage {
                         &why,
                     );
                 }
-                p.load();
+                p.ui.after_command();
             }
         ));
     }
 
-    /// Downloads an extension that isn't here: Your Settings and Desktop does it, once
-    /// it's no longer switched off here.
-    fn download_extension(&self, uuid: &str) {
-        if let Err(why) = applist::remember_switch(&self.ui.paths, uuid, true) {
-            self.failed("Couldn't download it", &why);
-            return;
-        }
+    /// Downloads an extension that isn't here: Your Settings and Desktop does it (one
+    /// switched off for every computer comes down off).
+    fn download_extension(&self) {
         self.ui.start("install");
     }
 
@@ -1291,7 +1296,7 @@ impl AppsPage {
                     if installed {
                         p.switch_extension(uuid.clone(), true);
                     } else {
-                        p.download_extension(&uuid);
+                        p.download_extension();
                     }
                 }
             ));
@@ -1601,13 +1606,12 @@ impl AppsPage {
                 .unwrap_or_else(|_| Err("it stopped partway".into()));
                 p.ui.running.set(false);
                 match result {
-                    Ok(()) => {
-                        p.ui.toasts.add_toast(adw::Toast::new(&done));
-                        p.ui.refresh(false);
-                    }
+                    Ok(()) => p.ui.toasts.add_toast(adw::Toast::new(&done)),
                     Err(e) => p.failed(&format!("Couldn't change {name}"), &e),
                 }
-                p.load();
+                // Every page, even when it failed partway: the Overview and Health show
+                // what's on this computer now, not just this page.
+                p.ui.after_command();
             }
         ));
     }
@@ -1971,15 +1975,17 @@ fn extensions(paths: &dot_core::paths::Paths) -> Vec<Extension> {
     if !have("gnome-extensions") {
         return Vec::new();
     }
-    let choices = dot_core::choices::Choices::load(&paths.choices_file());
-    let saved = dot_core::choices::list_of(
-        &std::fs::read_to_string(paths.setup().join("gnome-extensions.txt")).unwrap_or_default(),
-    );
+    let text =
+        std::fs::read_to_string(paths.setup().join("gnome-extensions.txt")).unwrap_or_default();
+    // Every saved one, those switched off for every computer ("-uuid") too.
+    let saved: Vec<(String, bool)> = applist::lines(&text)
+        .map(|l| (l.id.to_owned(), l.off))
+        .collect();
     let installed = output("gnome-extensions", &["list"]).unwrap_or_default();
     let enabled = output("gnome-extensions", &["list", "--enabled"]).unwrap_or_default();
     saved
         .into_iter()
-        .map(|uuid| {
+        .map(|(uuid, saved_off)| {
             let info = details::extension_info(
                 &output("gnome-extensions", &["info", &uuid]).unwrap_or_default(),
             );
@@ -1993,7 +1999,7 @@ fn extensions(paths: &dot_core::paths::Paths) -> Vec<Extension> {
                 version: info.version,
                 url: info.url,
                 prefs: info.path.is_some_and(|p| p.join("prefs.js").exists()),
-                off_here: choices.extension_off_here(&uuid),
+                saved_off,
                 uuid,
             }
         })
@@ -2118,7 +2124,7 @@ mod tests {
             prefs: false,
             installed: true,
             enabled: true,
-            off_here: false,
+            saved_off: false,
         }
     }
 

@@ -214,20 +214,46 @@ pub fn left_off_here(choices: Option<&str>, word: &str) -> Option<String> {
     Some(out)
 }
 
-/// The choices file after a GNOME extension is switched on or off on the Add-ons page:
-/// off adds "-ext:<uuid>" (dot install and Health then leave it off), on takes it away.
-/// None: there's no file and nothing to write.
-pub fn choices_after_switch(choices: Option<&str>, uuid: &str, on: bool) -> Option<String> {
-    let word = crate::choices::extension_word(uuid);
+/// setup/gnome-extensions.txt after a GNOME extension is switched on or off on the Add-ons
+/// page, for every computer: off makes its line "-uuid" (dot install downloads it but leaves
+/// it off, and Health doesn't ask for it), on takes the "-" away. Its comment stays in line.
+pub fn extensions_after_switch(text: &str, uuid: &str, on: bool) -> String {
     if on {
-        not_left_off(choices, &word)
-    } else {
-        left_off_here(choices, &word)
+        return with_saved_line(text, uuid, uuid);
     }
+    let mut found = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .map(|line| match entry_of(line) {
+            Some(e) if e.id == uuid && !e.off => {
+                found = true;
+                // A "-" in front, and a space less after the ID when there's room, so its
+                // comment stays in line with the others.
+                let at = line.find(uuid).unwrap_or(0);
+                let rest = &line[at + uuid.len()..];
+                let rest = rest
+                    .strip_prefix("  ")
+                    .map_or(rest.to_owned(), |r| format!(" {r}"));
+                format!("{}-{uuid}{rest}", &line[..at])
+            }
+            Some(e) if e.id == uuid => {
+                found = true;
+                line.to_owned()
+            }
+            _ => line.to_owned(),
+        })
+        .collect();
+    if !found {
+        out.push(format!("-{uuid}"));
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
 }
 
-/// Switches a saved GNOME extension on or off on this computer (gnome-extensions), then
-/// remembers it in the choices file ([`choices_after_switch`]).
+/// Switches a saved GNOME extension on or off here (gnome-extensions), and in
+/// setup/gnome-extensions.txt, so every computer follows once it's saved to GitHub
+/// ([`extensions_after_switch`]).
 pub fn switch_extension(paths: &Paths, uuid: &str, on: bool) -> Result<(), String> {
     let verb = if on { "enable" } else { "disable" };
     let out = Command::new("gnome-extensions")
@@ -243,22 +269,12 @@ pub fn switch_extension(paths: &Paths, uuid: &str, on: bool) -> Result<(), Strin
             said
         });
     }
-    remember_switch(paths, uuid, on)
-}
-
-/// Writes down in the choices file that a GNOME extension is switched on or off here
-/// ([`choices_after_switch`]), without switching it (Download clears an "off" first, so
-/// dot install doesn't leave it out).
-pub fn remember_switch(paths: &Paths, uuid: &str, on: bool) -> Result<(), String> {
-    let file = paths.choices_file();
-    let before = std::fs::read_to_string(&file).ok();
-    if let Some(text) = choices_after_switch(before.as_deref(), uuid, on)
-        && Some(&text) != before.as_ref()
-    {
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&file, text)
+    let file = paths.setup().join("gnome-extensions.txt");
+    let before = std::fs::read_to_string(&file)
+        .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
+    let after = extensions_after_switch(&before, uuid, on);
+    if after != before {
+        std::fs::write(&file, after)
             .map_err(|e| format!("couldn't write {}: {e}", file.display()))?;
     }
     Ok(())

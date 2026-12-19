@@ -993,23 +993,25 @@ fn remembered_sections_and_commands() {
     ));
 }
 
+/// The Add-ons page's switch saves it for every computer: off is a "-uuid" line in
+/// setup/gnome-extensions.txt (dot install downloads it but leaves it off), on takes the "-"
+/// away; the rest of the file, its comment column included, stays as it was.
 #[test]
 fn switching_an_extension_off_and_on_again() {
     let uuid = "caffeine@patapon.info";
-    // No choices file: off makes one with just that line; on leaves nothing to write.
-    let off = choices_after_switch(None, uuid, false);
-    assert_eq!(off.as_deref(), Some("-ext:caffeine@patapon.info\n"));
-    assert_eq!(choices_after_switch(None, uuid, true), None);
-    // The website's choices stay; on again takes only that line away.
-    let file = "desktop terminal\n-pkg:vlc\n";
-    let off = choices_after_switch(Some(file), uuid, false).unwrap();
+    let list = "# GNOME Shell extensions\nblur-my-shell@aunetx\ncaffeine@patapon.info          # keeps the screen on\n\n# These come with Ubuntu:\n# tiling-assistant@ubuntu.com\n";
+    let off = extensions_after_switch(list, uuid, false);
     assert_eq!(
         off,
-        "desktop terminal\n-pkg:vlc\n-ext:caffeine@patapon.info\n"
+        list.replace(
+            "\ncaffeine@patapon.info          #",
+            "\n-caffeine@patapon.info         #"
+        )
     );
-    assert!(Choices::from("", "", Some(off.clone())).extension_off_here(uuid));
-    assert!(Choices::from("", "", Some(off.clone())).chosen("desktop"));
-    assert_eq!(choices_after_switch(Some(&off), uuid, true).unwrap(), file);
-    // Off twice is still one line.
-    assert_eq!(choices_after_switch(Some(&off), uuid, false).unwrap(), off);
+    assert!(lines(&off).any(|l| l.id == uuid && l.off));
+    assert!(lines(&off).any(|l| l.id == "blur-my-shell@aunetx" && !l.off));
+    // Off twice is still one "-"; on again is as it was.
+    assert_eq!(extensions_after_switch(&off, uuid, false), off);
+    assert_eq!(extensions_after_switch(&off, uuid, true), list);
+    assert_eq!(extensions_after_switch(list, uuid, true), list);
 }

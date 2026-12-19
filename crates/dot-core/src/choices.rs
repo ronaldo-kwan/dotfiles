@@ -81,14 +81,6 @@ impl Choices {
         self.only.is_empty() || self.only.iter().any(|c| c.starts_with(prefix))
     }
 
-    /// Switched off on this computer, and left off: a "-ext:<uuid>" line in the choices
-    /// file (the Add-ons page's switch). dot install and Health leave such an extension
-    /// alone; new computers still get it, as the website's choices never name one.
-    pub fn extension_off_here(&self, uuid: &str) -> bool {
-        let word = extension_word(uuid);
-        self.skip.contains(&word)
-    }
-
     /// The entries of a list in setup/ that were chosen as `<prefix><entry>`
     /// (flatpaks.txt with "flatpak:", apt-packages.txt with "pkg:").
     pub fn chosen_from(&self, list: &[String], prefix: &str) -> Vec<String> {
@@ -115,11 +107,6 @@ impl Choices {
             })
             .collect()
     }
-}
-
-/// A GNOME extension's word in the choices file: "ext:<uuid>".
-pub fn extension_word(uuid: &str) -> String {
-    format!("ext:{uuid}")
 }
 
 /// The entries of a list in setup/: the first word of each line, without comments, blank
@@ -287,16 +274,5 @@ mod tests {
         assert_eq!(list_of(text), ["vlc", "gimp"]);
         let only = c("pkg:gimp", "");
         assert_eq!(only.chosen_from(&list_of(text), "pkg:"), ["gimp"]);
-    }
-
-    #[test]
-    fn an_extension_switched_off_here() {
-        let file = |t: &str| Choices::from("", "", Some(t.into()));
-        let off = file("desktop terminal\n-ext:caffeine@patapon.info\n");
-        assert!(off.extension_off_here("caffeine@patapon.info"));
-        assert!(!off.extension_off_here("blur-my-shell@aunetx"));
-        // The website names only some things: an extension that isn't named isn't off.
-        assert!(!file("desktop terminal\n").extension_off_here("caffeine@patapon.info"));
-        assert!(!Choices::default().extension_off_here("caffeine@patapon.info"));
     }
 }

@@ -240,6 +240,9 @@ struct Ui {
     mode_switch: RefCell<Option<adw::ToggleGroup>>,
     /// A command is running in a page of its own.
     running: Cell<bool>,
+    /// How many refreshes are asking GitHub right now: the Overview's spinner shows until
+    /// the last one answers.
+    fetching: Cell<u32>,
     /// The sidebar: the pages, and while you search, what matches.
     sidebar: gtk::ListBox,
     search: gtk::SearchEntry,
@@ -309,6 +312,7 @@ impl Ui {
             mode_switch: RefCell::new(None),
             paths,
             running: Cell::new(false),
+            fetching: Cell::new(0),
             sidebar,
             search,
             results,
@@ -331,6 +335,17 @@ impl Ui {
                 .build(),
         ));
         ui.add_actions(app);
+        // Back to the window after working elsewhere (a dot push in a terminal, say): where
+        // the repos stand now, without asking GitHub.
+        ui.window.connect_is_active_notify(glib::clone!(
+            #[weak(rename_to = ui)]
+            ui,
+            move |w| {
+                if w.is_active() && !ui.running.get() {
+                    ui.refresh(false);
+                }
+            }
+        ));
         // Back from a command: what it changed (a push, say) shows at once.
         ui.nav.connect_popped(glib::clone!(
             #[weak(rename_to = ui)]
@@ -711,8 +726,11 @@ impl Ui {
     /// Reads where the repos stand again, first asking GitHub what's new if `fetch`; the
     /// Overview shows it.
     fn refresh(self: &Rc<Self>, fetch: bool) {
-        if let Some(o) = self.overview.borrow().as_ref() {
-            o.checking(fetch);
+        if fetch {
+            self.fetching.set(self.fetching.get() + 1);
+            if let Some(o) = self.overview.borrow().as_ref() {
+                o.checking(true);
+            }
         }
         let paths = self.paths.clone();
         glib::spawn_future_local(glib::clone!(
@@ -729,6 +747,9 @@ impl Ui {
                 })
                 .await
                 .unwrap_or_default();
+                if fetch {
+                    ui.fetching.set(ui.fetching.get().saturating_sub(1));
+                }
                 ui.show_statuses(&statuses, reached);
                 if let Some(o) = ui.overview.borrow().as_ref() {
                     o.show_update(update.as_ref());
@@ -745,6 +766,9 @@ impl Ui {
         self.set_badge("overview", usize::from(behind) + usize::from(unsaved));
         if let Some(o) = self.overview.borrow().as_ref() {
             o.show(statuses, reached);
+            // A quick refresh that ends first doesn't stop the spinner of one still
+            // asking GitHub.
+            o.checking(self.fetching.get() > 0);
         }
     }
 

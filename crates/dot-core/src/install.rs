@@ -602,12 +602,14 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
     let there = ctx
         .output_of(cmd("gnome-extensions", &["list"]))
         .unwrap_or_default();
-    for uuid in setup_list(ctx, "gnome-extensions.txt") {
-        // Switched off on the Add-ons page: left as it is.
-        if ctx.choices.extension_off_here(&uuid) {
-            ctx.line(format!("{uuid}: switched off on this computer, left off"));
-            continue;
-        }
+    // Each saved one, downloaded; a "-uuid" line (switched off on the Add-ons page, for every
+    // computer) is downloaded too, but left off.
+    let saved =
+        std::fs::read_to_string(ctx.paths.setup().join("gnome-extensions.txt")).unwrap_or_default();
+    let saved: Vec<(String, bool)> = crate::applist::lines(&saved)
+        .map(|l| (l.id.to_owned(), l.off))
+        .collect();
+    for (uuid, off) in saved {
         let was_there = there.lines().any(|l| l.trim() == uuid);
         let reinstall = env_on("REINSTALL_EXTENSIONS")
             || REINSTALL_EXTENSIONS.load(std::sync::atomic::Ordering::Relaxed);
@@ -643,6 +645,23 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
             ))
             .unwrap_or_default();
         let mut enabled = gvariant_strings(&now);
+        if off {
+            // Saved as off: switched off here too, if it's on.
+            if enabled.contains(&uuid) {
+                enabled.retain(|u| *u != uuid);
+                ctx.run(cmd(
+                    "gsettings",
+                    &[
+                        "set",
+                        "org.gnome.shell",
+                        "enabled-extensions",
+                        &gvariant_list(&enabled),
+                    ],
+                ));
+                ctx.did(format!("{uuid}: switched off, as saved"));
+            }
+            continue;
+        }
         if enabled.contains(&uuid) {
             continue;
         }
