@@ -89,6 +89,84 @@ pub struct Line<'a> {
     pub comment: &'a str,
 }
 
+/// What kind of app a list's comment says it is: the words after its name and a comma,
+/// without anything in brackets, starting with a capital ("Backups, backs up your files" →
+/// "Backs up your files"). Empty when the comment is just a name.
+pub fn comment_kind(comment: &str) -> String {
+    let Some((_, rest)) = comment.split_once(',') else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in rest.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = out.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// Whether Save can add an app that's only on this computer to the saved lists: one from
+/// Ubuntu's repositories (setup/apt-packages.txt) or Flathub (setup/flatpaks.txt). A
+/// maker's app is saved by being dot apps' own; a snap or a package from a source you
+/// added can't be got on a new computer.
+pub fn can_save(app: &App) -> bool {
+    app.state == State::OnlyHere && matches!(app.source, Source::Ubuntu | Source::Flathub)
+}
+
+/// The lists with the app saved: its "-id" line (kept off new computers) becomes "id", or
+/// a line "id  # Name" goes at the end of its list. None when it can't be saved
+/// ([`can_save`]).
+pub fn saved(lists: &Lists, app: &App) -> Option<Lists> {
+    if !can_save(app) {
+        return None;
+    }
+    let mut l = lists.clone();
+    let text = match app.source {
+        Source::Ubuntu => &mut l.ubuntu,
+        _ => &mut l.flatpaks,
+    };
+    *text = with_saved_line(text, &app.id, &app.name);
+    Some(l)
+}
+
+fn with_saved_line(text: &str, id: &str, name: &str) -> String {
+    let mut found = false;
+    let mut out: Vec<String> = text
+        .lines()
+        .map(|line| match entry_of(line) {
+            Some(e) if e.id == id && e.off => {
+                found = true;
+                let at = line.find('-').unwrap_or(0);
+                format!("{}{}", &line[..at], &line[at + 1..])
+            }
+            Some(e) if e.id == id => {
+                found = true;
+                line.to_owned()
+            }
+            _ => line.to_owned(),
+        })
+        .collect();
+    if !found {
+        out.push(if name == id {
+            id.to_owned()
+        } else {
+            format!("{id:<30} # {name}")
+        });
+    }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
 /// A list's entries (not its comment lines and blank lines).
 pub fn lines(text: &str) -> impl Iterator<Item = Line<'_>> {
     text.lines().filter_map(entry_of)
@@ -731,7 +809,8 @@ pub fn list(f: &Facts) -> Vec<App> {
     }
 
     // Flathub's.
-    let mut flathub: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+    // (id → saved, kept off, comment)
+    let mut flathub: BTreeMap<String, (bool, bool, String)> = BTreeMap::new();
     for l in lines(&f.lists.flatpaks) {
         let e = flathub.entry(l.id.to_owned()).or_default();
         if l.off {
@@ -739,11 +818,14 @@ pub fn list(f: &Facts) -> Vec<App> {
         } else {
             e.0 = true;
         }
+        if e.2.is_empty() {
+            e.2 = l.comment.to_owned();
+        }
     }
     for id in f.flatpaks.keys() {
         flathub.entry(id.clone()).or_default();
     }
-    for (id, (saved, _)) in flathub {
+    for (id, (saved, _, comment)) in flathub {
         let word = format!("flatpak:{id}");
         let installed = f.flatpaks.contains_key(&id);
         let Some(st) = state(&word, saved, installed) else {
@@ -761,7 +843,7 @@ pub fn list(f: &Facts) -> Vec<App> {
                 word,
                 id: id.clone(),
                 name,
-                about: String::new(),
+                about: comment,
                 kind: String::new(),
                 source: Source::Flathub,
                 state: st,
@@ -805,6 +887,15 @@ pub fn list(f: &Facts) -> Vec<App> {
             .find_map(|w| f.kinds.get(&w))
             .cloned()
             .unwrap_or_default();
+        // An app whose launcher doesn't say: dot apps' own word for a maker's app, else the
+        // list's comment after the name ("Backups, backs up your files").
+        if a.kind.is_empty() && a.category.shelf() == Shelf::Apps {
+            a.kind = apps::APP_KINDS
+                .iter()
+                .find(|(w, _)| *w == a.word)
+                .map(|(_, k)| (*k).to_owned())
+                .unwrap_or_else(|| comment_kind(&a.about));
+        }
     }
     out.sort_by_key(|a| (a.source, a.name.to_lowercase(), a.word.clone()));
     out

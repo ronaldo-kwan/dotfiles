@@ -150,6 +150,8 @@ progressbar.fine-bar.bad > trough > progress { background-image: none; backgroun
 .done-chip { border-radius: 999px; padding: 3px 10px; font-size: 12px; background-color: alpha(currentColor, 0.08); }
 .addon-chip { padding: 2px 10px; border-radius: 999px; font-size: 0.85em; font-weight: 700; background-color: alpha(currentColor, 0.1); }
 .addon-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
+.faded { opacity: 0.5; filter: grayscale(0.7); }
+.quiet-card { padding: 8px 8px 8px 4px; }
 .addon-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
 .small-pill { padding: 4px 16px; min-height: 30px; }
 .app-card-name { font-weight: 600; }
@@ -601,6 +603,11 @@ impl Ui {
     }
 
     /// The window's mode.
+    /// Shows a short note at the bottom of the window.
+    fn toast(&self, text: &str) {
+        self.toasts.add_toast(adw::Toast::new(text));
+    }
+
     fn mode(&self) -> mode::Mode {
         self.mode.get()
     }

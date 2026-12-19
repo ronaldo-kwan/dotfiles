@@ -496,6 +496,106 @@ fn apps_say_their_kind() {
 }
 
 #[test]
+fn an_app_whose_launcher_doesnt_say_gets_its_kind_from_the_list_or_dot_apps() {
+    let mut f = Facts::default();
+    f.lists.ubuntu = "deja-dup  # Backups, backs up your files\ngnome-tweaks  # Tweaks\n".into();
+    f.lists.flatpaks = "md.obsidian.Obsidian  # Obsidian, notes (Markdown)\n".into();
+    for p in ["deja-dup", "gnome-tweaks", "steam-launcher"] {
+        f.packages.insert(p.into());
+    }
+    f.desktop
+        .insert("deja-dup".into(), ("Backups".into(), None));
+    f.desktop
+        .insert("gnome-tweaks".into(), ("Tweaks".into(), None));
+    f.flatpaks
+        .insert("md.obsidian.Obsidian".into(), "Obsidian".into());
+    let kind = |f: &Facts, word: &str| list(f).into_iter().find(|a| a.word == word).map(|a| a.kind);
+    assert_eq!(
+        kind(&f, "pkg:deja-dup").as_deref(),
+        Some("Backs up your files")
+    );
+    assert_eq!(kind(&f, "pkg:gnome-tweaks").as_deref(), Some(""));
+    assert_eq!(
+        kind(&f, "flatpak:md.obsidian.Obsidian").as_deref(),
+        Some("Notes")
+    );
+    assert_eq!(kind(&f, "app:steam").as_deref(), Some("Game store"));
+    // A launcher's own kind wins.
+    f.kinds.insert("pkg:deja-dup".into(), "Backup tool".into());
+    assert_eq!(kind(&f, "pkg:deja-dup").as_deref(), Some("Backup tool"));
+}
+
+#[test]
+fn a_comments_kind() {
+    assert_eq!(
+        comment_kind("Backups, backs up your files"),
+        "Backs up your files"
+    );
+    assert_eq!(
+        comment_kind("Software, GNOME's app store"),
+        "GNOME's app store"
+    );
+    assert_eq!(comment_kind("Obsidian, notes (Markdown)"), "Notes");
+    assert_eq!(comment_kind("Tweaks"), "");
+    assert_eq!(comment_kind(""), "");
+}
+
+fn only_here(word: &str, id: &str, source: Source) -> App {
+    App {
+        word: word.into(),
+        id: id.into(),
+        name: "LocalSend".into(),
+        about: String::new(),
+        kind: String::new(),
+        source,
+        state: State::OnlyHere,
+        installed: true,
+        packages: vec![id.into()],
+        icon: None,
+        desktop_needs: false,
+        category: Category::System,
+    }
+}
+
+#[test]
+fn save_adds_an_app_thats_only_here_to_its_list() {
+    let lists = Lists {
+        ubuntu: "vlc                            # VLC media player\n-localsend                     # LocalSend, sends files\n".into(),
+        flatpaks: "org.gnome.Boxes\n".into(),
+        ..Lists::default()
+    };
+    // Kept off new computers: its "-" goes, its comment stays.
+    let app = only_here("pkg:localsend", "localsend", Source::Ubuntu);
+    let after = saved(&lists, &app).unwrap();
+    assert_eq!(
+        after.ubuntu,
+        "vlc                            # VLC media player\nlocalsend                     # LocalSend, sends files\n"
+    );
+    assert_eq!(after.flatpaks, lists.flatpaks);
+    // Not in its list: a line at the end, with its name.
+    let app = only_here("pkg:gimp", "gimp", Source::Ubuntu);
+    let after = saved(&lists, &app).unwrap();
+    assert!(
+        after
+            .ubuntu
+            .ends_with("\ngimp                           # LocalSend\n")
+    );
+    assert!(lines(&after.ubuntu).any(|l| l.id == "gimp" && !l.off));
+    // A Flatpak goes in flatpaks.txt.
+    let app = only_here("flatpak:org.gnome.Maps", "org.gnome.Maps", Source::Flathub);
+    let after = saved(&lists, &app).unwrap();
+    assert!(lines(&after.flatpaks).any(|l| l.id == "org.gnome.Maps" && !l.off));
+    assert_eq!(after.ubuntu, lists.ubuntu);
+    // Snaps, a package from a source you added, and saved apps can't be saved here.
+    assert!(saved(&lists, &only_here("snap:spotify", "spotify", Source::Snap)).is_none());
+    assert!(saved(&lists, &only_here("pkg:mytool", "mytool", Source::Other)).is_none());
+    let mut saved_app = only_here("pkg:vlc", "vlc", Source::Ubuntu);
+    saved_app.state = State::Installed;
+    assert!(!can_save(&saved_app));
+    assert!(saved(&lists, &saved_app).is_none());
+}
+
+#[test]
 fn what_apt_would_remove() {
     let sim = "NOTE: This is only a simulation!\nReading package lists...\nRemv ubuntu-desktop [1.539]\nRemv deja-dup [46.1-1]\nRemv libfoo1:amd64 [2.0]\n";
     assert_eq!(

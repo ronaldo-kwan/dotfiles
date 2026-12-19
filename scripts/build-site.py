@@ -91,7 +91,12 @@ def ubuntu_apps():
 
 def flatpaks():
     apps = []
-    for fid in (SETUP / "flatpaks.txt").read_text().split():
+    for line in (SETUP / "flatpaks.txt").read_text().splitlines():
+        # "id  # comment", like apt-packages.txt; "-id" keeps it off new computers.
+        words = line.split("#", 1)[0].split()
+        if not words or words[0].startswith("-"):
+            continue
+        fid = words[0]
         name, desc = FLATPAK_NAMES.get(fid, (fid.rsplit(".", 1)[-1], ""))
         apps.append({"token": f"flatpak:{fid}", "name": name, "desc": desc, "id": fid})
     return apps

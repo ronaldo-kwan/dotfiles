@@ -106,6 +106,7 @@ pub const APP_PARTS: &[(&str, &[&str])] = &[
         "app:protonvpn",
         &[
             "proton-vpn-gnome-desktop",
+            "proton-vpn-gtk-app",
             "protonvpn-stable-release",
             "protonvpn-beta-release",
         ],
@@ -113,6 +114,14 @@ pub const APP_PARTS: &[(&str, &[&str])] = &[
     ("app:obs", &["obs-studio"]),
     ("app:onlyoffice", &["onlyoffice-desktopeditors"]),
     ("app:steam", &["steam-installer", "steam-launcher"]),
+];
+
+/// What kind of app each maker's app is, for the ones whose launcher doesn't say (no
+/// GenericName), or that have no launcher: the Apps page says it under the name.
+pub const APP_KINDS: &[(&str, &str)] = &[
+    ("app:claude-code", "Coding assistant in the terminal"),
+    ("app:protonvpn", "VPN"),
+    ("app:steam", "Game store"),
 ];
 
 /// The tools to build the dot app, from setup/dev-packages.txt (the "dev" choice).

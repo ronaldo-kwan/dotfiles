@@ -66,26 +66,6 @@ pub(crate) fn small_tile(look: (&str, &str)) -> gtk::Box {
     t
 }
 
-/// The Add-ons page's sentence under its title: how many extensions are on, and how many
-/// of the other add-ons (those the mode lists) are on this computer.
-pub(crate) fn addons_count(ext_on: usize, exts: usize, here: usize, others: usize) -> String {
-    let mut parts = Vec::new();
-    if exts > 0 {
-        let noun = if exts == 1 { "extension" } else { "extensions" };
-        parts.push(format!("{ext_on} of {exts} {noun} on"));
-    }
-    if others > 0 {
-        let other = if exts > 0 { "other " } else { "" };
-        let noun = if others == 1 { "add-on" } else { "add-ons" };
-        parts.push(format!("{here} of {others} {other}{noun} on this computer"));
-    }
-    if parts.is_empty() {
-        "Nothing here yet.".into()
-    } else {
-        parts.join(" · ")
-    }
-}
-
 /// An add-on's icon and its tile's colour, from what it is: its package and the list's
 /// comment ("codecs and Microsoft fonts"), or a terminal for a command-line tool.
 pub(crate) fn addon_look(app: &App) -> (&'static str, &'static str) {
@@ -168,26 +148,6 @@ pub(crate) fn tile((icon, colour): (&str, &str)) -> gtk::Box {
             .build(),
     );
     tile
-}
-
-/// The words on an add-on's line for where it stands, and their look.
-fn state_chip(s: State) -> (&'static str, &'static str) {
-    match s {
-        State::Installed => ("Installed", "success"),
-        State::Missing => ("Not here yet", "warning"),
-        State::UninstalledHere => ("Removed here", "dim-label"),
-        State::OnlyHere => ("Only on this computer", "dim-label"),
-    }
-}
-
-/// Under an extension's description, when it isn't on: why.
-fn extension_state(e: &Extension) -> Option<&'static str> {
-    match (e.installed, e.enabled) {
-        (true, true) => None,
-        (false, _) => Some("Not downloaded yet"),
-        (true, false) if e.off_here => Some("Off on this computer"),
-        (true, false) => Some("Off"),
-    }
 }
 
 /// The first letter in capitals: "the desktop font" → "The desktop font".
@@ -322,7 +282,7 @@ struct Shown {
     extensions: Vec<Extension>,
 }
 
-/// How the Filter lays the list out: a heading per category, or per source.
+/// How Group by lays the list out: a heading per kind (category), or per source.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Layout {
     Category,
@@ -334,13 +294,6 @@ impl Layout {
         match self {
             Layout::Category => "category",
             Layout::From => "from",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Layout::Category => "Filter: Category",
-            Layout::From => "Filter: From",
         }
     }
 }
@@ -358,7 +311,7 @@ pub(crate) struct AppsPage {
     search: gtk::SearchEntry,
     title: gtk::Label,
     about: gtk::Label,
-    filter: gtk::MenuButton,
+    group_by: gtk::Box,
     groups: gtk::Box,
     shown: RefCell<Shown>,
     shelf: Cell<Shelf>,
@@ -383,16 +336,31 @@ impl AppsPage {
             .wrap(true)
             .css_classes(["dim-label"])
             .build();
-        // The Filter: two choices, by category or by where they come from.
-        let menu = gio::Menu::new();
-        menu.append(Some("Category"), Some("apps.layout::category"));
-        menu.append(Some("From"), Some("apps.layout::from"));
-        let filter = gtk::MenuButton::builder()
-            .label(Layout::Category.label())
-            .menu_model(&menu)
-            .tooltip_text("Lay the list out by category, or by where each comes from")
+        // Group by: two choices, by kind (category) or by where they come from.
+        let choices = gtk::Box::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["linked"])
+            .build();
+        for (label, layout) in [("Kind", Layout::Category), ("Where From", Layout::From)] {
+            choices.append(
+                &gtk::ToggleButton::builder()
+                    .label(label)
+                    .action_name("apps.layout")
+                    .action_target(&layout.word().to_variant())
+                    .build(),
+            );
+        }
+        let group_by = gtk::Box::builder()
+            .spacing(8)
             .valign(gtk::Align::Center)
             .build();
+        group_by.append(
+            &gtk::Label::builder()
+                .label("Group by")
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
+        group_by.append(&choices);
         let words_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
@@ -402,7 +370,7 @@ impl AppsPage {
         words_box.append(&about);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         top.append(&words_box);
-        top.append(&filter);
+        top.append(&group_by);
         let groups = gtk::Box::new(gtk::Orientation::Vertical, 24);
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -456,7 +424,7 @@ impl AppsPage {
             search,
             title,
             about,
-            filter,
+            group_by,
             groups,
             shown: RefCell::default(),
             shelf: Cell::new(Shelf::Apps),
@@ -482,7 +450,6 @@ impl AppsPage {
                 };
                 action.set_state(&chosen.word().to_variant());
                 p.layout.set(chosen);
-                p.filter.set_label(chosen.label());
                 p.render();
             }
         ));
@@ -595,8 +562,8 @@ impl AppsPage {
     }
 
     /// The shelf's apps (and on Add-ons the extensions) that the search finds, under a
-    /// heading each: by category, or by where they come from. Within one, what isn't here
-    /// first, then by name.
+    /// heading each: by kind, or by where they come from; by name within one. Under the
+    /// title, how many are installed: every app is optional, so nothing warns.
     pub(crate) fn render(self: &Rc<Self>) {
         while let Some(child) = self.groups.first_child() {
             self.groups.remove(&child);
@@ -604,22 +571,26 @@ impl AppsPage {
         let read = self.shown.borrow();
         let shelf = self.shelf.get();
         let mode = self.ui.mode();
-        let (title, about) = match shelf {
-            Shelf::Apps => (
-                "Apps",
-                "Download or remove them on this computer. A saved app stays saved when you remove it, so new computers still get it.",
-            ),
-            Shelf::AddOns => ("Add-ons", ""),
-        };
-        self.title.set_label(title);
-        self.about.set_label(about);
-        // The Filter lays out the apps; the add-ons have one layout.
-        self.filter.set_visible(shelf == Shelf::Apps);
+        self.title.set_label(match shelf {
+            Shelf::Apps => "Apps",
+            Shelf::AddOns => "Add-ons",
+        });
+        // Group by lays out the apps; the add-ons have one layout.
+        self.group_by.set_visible(shelf == Shelf::Apps);
         let query = self.search.text().to_lowercase();
         if shelf == Shelf::AddOns {
             self.render_addons(&read, mode, &query);
             return;
         }
+        let all: Vec<&App> = read
+            .apps
+            .iter()
+            .filter(|a| a.category.shelf() == shelf && shown(a, mode))
+            .collect();
+        self.about.set_label(&installed_count(
+            all.iter().filter(|a| a.installed).count(),
+            all.len(),
+        ));
         let found = |name: &str, id: &str| {
             query.is_empty()
                 || name.to_lowercase().contains(&query)
@@ -637,7 +608,7 @@ impl AppsPage {
                         || found(&a.kind, ""))
             })
             .collect();
-        apps.sort_by_key(|a| (a.installed, display_name(a, mode).to_lowercase()));
+        apps.sort_by_key(|a| display_name(a, mode).to_lowercase());
         let mut extensions: Vec<&Extension> = read
             .extensions
             .iter()
@@ -721,15 +692,8 @@ impl AppsPage {
                         .build(),
                 );
             }
-            // Cards, three to a line (fewer when the window is narrow).
-            let flow = gtk::FlowBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .homogeneous(true)
-                .min_children_per_line(1)
-                .max_children_per_line(3)
-                .column_spacing(8)
-                .row_spacing(8)
-                .build();
+            // Cards, two to a line (one when the window is narrow).
+            let flow = two_a_line();
             for item in items {
                 let card = match item {
                     Item::App(a) => self.app_card(a),
@@ -745,10 +709,10 @@ impl AppsPage {
         }
     }
 
-    /// The Add-ons page: the count under its title; the GNOME extensions first, as compact
-    /// cards two to a line with an on/off switch; then the codecs, fonts and sounds (and in
-    /// Developer mode the command-line tools), one to a line, where they stand, Download
-    /// when they're missing and the rest in a ⋯ menu.
+    /// The Add-ons page: how many are installed under its title; then the codecs, fonts and
+    /// sounds (and in Developer mode the command-line tools) and the GNOME extensions, as
+    /// cards two to a line, by name. An extension has its on/off switch; anything not here
+    /// is faded, with Install.
     fn render_addons(self: &Rc<Self>, read: &Shown, mode: Mode, query: &str) {
         let found = |name: &str, id: &str| {
             query.is_empty()
@@ -760,36 +724,12 @@ impl AppsPage {
             .iter()
             .filter(|a| a.category.shelf() == Shelf::AddOns && shown(a, mode))
             .collect();
-        self.about.set_label(&addons_count(
-            read.extensions.iter().filter(|e| e.ok()).count(),
-            read.extensions.len(),
-            others.iter().filter(|a| a.installed).count(),
-            others.len(),
+        self.about.set_label(&installed_count(
+            others.iter().filter(|a| a.installed).count()
+                + read.extensions.iter().filter(|e| e.installed).count(),
+            others.len() + read.extensions.len(),
         ));
         let mut any = false;
-        let mut extensions: Vec<&Extension> = read
-            .extensions
-            .iter()
-            .filter(|e| found(&e.name, &e.uuid) || found(&extension_name(e, mode), ""))
-            .collect();
-        extensions.sort_by_key(|e| (e.ok(), extension_name(e, mode).to_lowercase()));
-        if !extensions.is_empty() {
-            any = true;
-            let section = section("GNOME Extensions", extensions.len());
-            let flow = gtk::FlowBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .homogeneous(true)
-                .min_children_per_line(1)
-                .max_children_per_line(2)
-                .column_spacing(8)
-                .row_spacing(8)
-                .build();
-            for e in extensions {
-                flow.append(&self.extension_card(e));
-            }
-            section.append(&flow);
-            self.groups.append(&section);
-        }
         for c in Category::ADD_ONS {
             let mut apps: Vec<&App> = others
                 .iter()
@@ -805,16 +745,29 @@ impl AppsPage {
                 continue;
             }
             any = true;
-            apps.sort_by_key(|a| (a.installed, display_name(a, mode).to_lowercase()));
+            apps.sort_by_key(|a| display_name(a, mode).to_lowercase());
             let section = section(c.title(), apps.len());
-            let list = gtk::ListBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .css_classes(["boxed-list"])
-                .build();
+            let flow = two_a_line();
             for a in apps {
-                list.append(&self.addon_row(a));
+                flow.append(&self.app_card(a));
             }
-            section.append(&list);
+            section.append(&flow);
+            self.groups.append(&section);
+        }
+        let mut extensions: Vec<&Extension> = read
+            .extensions
+            .iter()
+            .filter(|e| found(&e.name, &e.uuid) || found(&extension_name(e, mode), ""))
+            .collect();
+        extensions.sort_by_key(|e| extension_name(e, mode).to_lowercase());
+        if !extensions.is_empty() {
+            any = true;
+            let section = section("GNOME Extensions", extensions.len());
+            let flow = two_a_line();
+            for e in extensions {
+                flow.append(&self.extension_card(e));
+            }
+            section.append(&flow);
             self.groups.append(&section);
         }
         if !any {
@@ -823,9 +776,9 @@ impl AppsPage {
         }
     }
 
-    /// An extension's compact card: its tile, name and description (and why, when it isn't
-    /// on), with its switch in the middle of the card's end; Download when it isn't here.
-    /// The card opens its details, where its Settings are.
+    /// An extension's card: its tile, name and description, with its on/off switch at the
+    /// end (the switch says whether it's on); Install, and a faded tile, when it isn't here.
+    /// The card and its ⋯ menu open its details, where its Settings are.
     fn extension_card(self: &Rc<Self>, e: &Extension) -> gtk::Box {
         let mode = self.ui.mode();
         let name = extension_name(e, mode);
@@ -841,6 +794,9 @@ impl AppsPage {
         let inner = gtk::Box::builder().spacing(12).hexpand(true).build();
         let looks = tile(extension_look(e));
         looks.set_valign(gtk::Align::Start);
+        if !e.installed {
+            looks.add_css_class("faded");
+        }
         inner.append(&looks);
         let words = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -853,6 +809,8 @@ impl AppsPage {
                 .label(&name)
                 .xalign(0.0)
                 .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .max_width_chars(14)
                 .css_classes(["heading"])
                 .build(),
         );
@@ -864,17 +822,9 @@ impl AppsPage {
                     .wrap(true)
                     .lines(2)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .max_width_chars(18)
                     .tooltip_text(&about)
                     .css_classes(["dim-label", "caption"])
-                    .build(),
-            );
-        }
-        if let Some(state) = extension_state(e) {
-            words.append(
-                &gtk::Label::builder()
-                    .label(state)
-                    .xalign(0.0)
-                    .css_classes(["caption-heading"])
                     .build(),
             );
         }
@@ -899,7 +849,11 @@ impl AppsPage {
             let switch = gtk::Switch::builder()
                 .active(e.enabled)
                 .valign(gtk::Align::Center)
-                .tooltip_text(format!("{name}: on or off"))
+                .tooltip_text(if e.off_here {
+                    format!("{name}: off on this computer, so Your Settings and Desktop and Health leave it off")
+                } else {
+                    format!("{name}: on or off")
+                })
                 .build();
             switch.update_property(&[gtk::accessible::Property::Label(&format!(
                 "{name}: on or off"
@@ -917,12 +871,7 @@ impl AppsPage {
             ));
             card.append(&switch);
         } else {
-            let b = gtk::Button::builder()
-                .label("Download")
-                .valign(gtk::Align::Center)
-                .tooltip_text(format!("Download {name}"))
-                .css_classes(["pill", "suggested-action", "small-pill"])
-                .build();
+            let b = install_button(&name);
             let uuid = e.uuid.clone();
             b.connect_clicked(glib::clone!(
                 #[weak(rename_to = p)]
@@ -931,6 +880,20 @@ impl AppsPage {
             ));
             card.append(&b);
         }
+        let (menu, more) = more_button(&name);
+        let details = menu_item(&menu, "Details");
+        let shown = e.clone();
+        details.connect_clicked(glib::clone!(
+            #[weak(rename_to = p)]
+            self,
+            #[weak]
+            more,
+            move |_| {
+                more.popdown();
+                p.show_extension_details(&shown);
+            }
+        ));
+        card.append(&more);
         card
     }
 
@@ -969,43 +932,111 @@ impl AppsPage {
         self.ui.start("install");
     }
 
-    /// An add-on's line: its tile, name and what it is; where it stands; Download when it's
-    /// missing; and a ⋯ menu with its details and Remove (or why it can't be removed).
-    fn addon_row(self: &Rc<Self>, app: &App) -> adw::ActionRow {
+    /// An app's or an add-on's card: its icon (an add-on's coloured tile), its name, what
+    /// it is on up to two lines, and a quiet tag when it was removed here or isn't saved.
+    /// At its end, a button only when there's something to do (Install when it isn't here,
+    /// Save when it's here but not saved), then a ⋯ menu with Details and Remove. Every
+    /// app is optional: one that isn't here is faded, never a warning.
+    fn app_card(self: &Rc<Self>, app: &App) -> gtk::Box {
         let mode = self.ui.mode();
         let name = display_name(app, mode);
-        let subtitle = match mode {
-            Mode::Plain => display_about(app, mode),
-            Mode::Developer if !app.about.is_empty() && app.about != app.name => app.about.clone(),
-            Mode::Developer if app.name != app.id => app.id.clone(),
-            Mode::Developer => String::new(),
+        let addon = app.category.shelf() == Shelf::AddOns;
+        let subtitle = if app.desktop_needs {
+            "Ubuntu needs it".to_owned()
+        } else if addon {
+            addon_about(app, mode)
+        } else {
+            app.kind.clone()
         };
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&name))
-            .subtitle(glib::markup_escape_text(&subtitle))
-            .subtitle_lines(2)
-            .activatable(true)
-            .build();
-        row.add_prefix(&tile(addon_look(app)));
-        let (word, look) = state_chip(app.state);
-        let chip = gtk::Label::builder()
-            .label(word)
-            .valign(gtk::Align::Center)
-            .css_classes(["addon-chip", look])
-            .build();
-        if app.state == State::OnlyHere || app.state == State::UninstalledHere {
-            chip.set_tooltip_text(Some(state_about(app.state, mode)));
+        let picture: gtk::Widget = if addon {
+            tile(addon_look(app)).upcast()
+        } else if app.icon.is_some() {
+            let image = icon(app.icon.as_deref(), "application-x-executable");
+            image.set_pixel_size(40);
+            image.upcast()
+        } else {
+            tile(app_stand_in(app)).upcast()
+        };
+        picture.set_valign(gtk::Align::Center);
+        if !app.installed {
+            picture.add_css_class("faded");
         }
-        row.add_suffix(&chip);
-        let spinner = adw::Spinner::builder().visible(false).build();
-        row.add_suffix(&spinner);
+        let card = gtk::Box::builder()
+            .spacing(6)
+            .css_classes(["card", "quiet-card"])
+            .build();
+        if app.desktop_needs {
+            card.set_tooltip_text(Some(
+                "Ubuntu's desktop needs it: removing it would also remove the login screen and the desktop, so it can't be removed here",
+            ));
+        }
+        let inner = gtk::Box::builder().spacing(12).hexpand(true).build();
+        inner.append(&picture);
+        let words = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        words.append(
+            &gtk::Label::builder()
+                .label(&name)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                // Asks for little, so two cards fit a line; it still fills its card.
+                .max_width_chars(14)
+                .css_classes(["heading"])
+                .build(),
+        );
+        if !subtitle.is_empty() {
+            words.append(
+                &gtk::Label::builder()
+                    .label(&subtitle)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .lines(2)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .max_width_chars(18)
+                    .tooltip_text(&subtitle)
+                    .css_classes(["dim-label", "caption"])
+                    .build(),
+            );
+        }
+        if let Some(tag) = quiet_tag(app.state) {
+            words.append(
+                &gtk::Label::builder()
+                    .label(tag)
+                    .halign(gtk::Align::Start)
+                    .margin_top(4)
+                    .tooltip_text(state_about(app.state, mode))
+                    .css_classes(["addon-chip"])
+                    .build(),
+            );
+        }
+        inner.append(&words);
+        let open = gtk::Button::builder()
+            .child(&inner)
+            .hexpand(true)
+            .tooltip_text(format!("{name}: details"))
+            .css_classes(["flat", "app-open"])
+            .build();
+        open.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{name}: details"
+        ))]);
+        card.append(&open);
+        let spinner = adw::Spinner::builder()
+            .visible(false)
+            .valign(gtk::Align::Center)
+            .build();
+        card.append(&spinner);
         let buttons = gtk::Box::builder()
             .spacing(6)
             .valign(gtk::Align::Center)
             .build();
         let actions = applist::actions(app);
         if actions.contains(&Action::Install) {
-            let b = icon_button(Action::Install, &format!("Download {name}"));
+            let b = install_button(&name);
             let shown = app.clone();
             b.connect_clicked(glib::clone!(
                 #[weak(rename_to = p)]
@@ -1017,74 +1048,67 @@ impl AppsPage {
                 move |_| p.act(&shown, Action::Install, &buttons, &spinner)
             ));
             buttons.append(&b);
-        }
-        row.add_suffix(&buttons);
-        // The ⋯ menu: Details, and Remove… (asks first) or why it can't be removed.
-        let menu = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .build();
-        let popover = gtk::Popover::builder().child(&menu).build();
-        let item = |label: &str| {
+        } else if applist::can_save(app) {
             let b = gtk::Button::builder()
-                .label(label)
-                .css_classes(["flat"])
+                .label("Save")
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!("Save {name}, so new computers get it too"))
+                .css_classes(["pill", "small-pill"])
                 .build();
-            if let Some(l) = b.child().and_downcast::<gtk::Label>() {
-                l.set_xalign(0.0);
-            }
-            menu.append(&b);
-            b
-        };
-        let details = item("Details");
+            let shown = app.clone();
+            b.connect_clicked(glib::clone!(
+                #[weak(rename_to = p)]
+                self,
+                move |_| p.save(&shown)
+            ));
+            buttons.append(&b);
+        }
+        card.append(&buttons);
+        // The ⋯ menu: Details, and Remove… (asks first) or why it can't be removed.
+        let (menu, more) = more_button(&name);
+        let details = menu_item(&menu, "Details");
         let shown = app.clone();
         details.connect_clicked(glib::clone!(
             #[weak(rename_to = p)]
             self,
             #[weak]
-            popover,
+            more,
             #[weak]
             buttons,
             #[weak]
             spinner,
             move |_| {
-                popover.popdown();
+                more.popdown();
                 p.show_details(&shown, &buttons, &spinner);
             }
         ));
         if actions.contains(&Action::Uninstall) {
-            let remove = item("Remove…");
+            let remove = menu_item(&menu, "Remove…");
             let shown = app.clone();
             remove.connect_clicked(glib::clone!(
                 #[weak(rename_to = p)]
                 self,
                 #[weak]
-                popover,
+                more,
                 #[weak]
                 buttons,
                 #[weak]
                 spinner,
                 move |_| {
-                    popover.popdown();
+                    more.popdown();
                     p.act(&shown, Action::Uninstall, &buttons, &spinner);
                 }
             ));
         } else if app.desktop_needs {
-            let needs = item("Ubuntu needs it");
+            let needs = menu_item(&menu, "Ubuntu needs it");
             needs.set_sensitive(false);
             needs.set_tooltip_text(Some(
                 "Ubuntu's desktop needs it: removing it would also remove the login screen and the desktop",
             ));
         }
-        let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .popover(&popover)
-            .valign(gtk::Align::Center)
-            .tooltip_text(format!("More for {name}"))
-            .css_classes(["flat"])
-            .build();
-        row.add_suffix(&more);
+        card.append(&more);
         let shown = app.clone();
-        row.connect_activated(glib::clone!(
+        open.connect_clicked(glib::clone!(
             #[weak(rename_to = p)]
             self,
             #[weak]
@@ -1093,79 +1117,26 @@ impl AppsPage {
             spinner,
             move |_| p.show_details(&shown, &buttons, &spinner)
         ));
-        row
+        card
     }
 
-    fn app_card(self: &Rc<Self>, app: &App) -> gtk::Box {
-        // Under the name: why it's different (not saved, Ubuntu needs it). Else, for an app,
-        // what kind it is ("Web browser"), or nothing: never its package. An add-on: what it
-        // is (the list's comment), else its package when that isn't its name.
-        let mode = self.ui.mode();
-        let name = display_name(app, mode);
-        let subtitle = if app.desktop_needs {
-            "Ubuntu needs it".to_owned()
-        } else if app.state == State::OnlyHere {
-            "Only on this computer".to_owned()
-        } else if app.category.shelf() == Shelf::Apps {
-            app.kind.clone()
-        } else if mode == Mode::Plain {
-            display_about(app, mode)
-        } else if !app.about.is_empty() && app.about != app.name {
-            app.about.clone()
-        } else if app.name != app.id {
-            app.id.clone()
-        } else {
-            String::new()
+    /// Saves an app that's only on this computer to its list, so new computers get it too
+    /// (Save to GitHub sends it), then reads the page again.
+    fn save(self: &Rc<Self>, app: &App) {
+        let before = Lists::read(&self.ui.paths);
+        let Some(after) = applist::saved(&before, app) else {
+            return;
         };
-        // An add-on without its own icon: a puzzle piece, or a terminal for a command.
-        let stand_in = match app.category {
-            Category::Codecs => "application-x-addon-symbolic",
-            Category::Tools => "utilities-terminal-symbolic",
-            _ => "application-x-executable",
-        };
-        let (card, open, end) = card(&icon(app.icon.as_deref(), stand_in), &name, &subtitle, true);
-        if app.desktop_needs {
-            card.set_tooltip_text(Some(
-                "Ubuntu's desktop needs it: removing it would also remove the login screen and the desktop, so it can't be removed here",
-            ));
-        } else if app.state == State::OnlyHere {
-            card.set_tooltip_text(Some(state_about(app.state, self.ui.mode())));
+        let name = display_name(app, self.ui.mode());
+        match after.write(&self.ui.paths, &before) {
+            Ok(()) => {
+                self.ui.toast(&format!(
+                    "{name} is saved: new computers get it too once you Save to GitHub"
+                ));
+                self.load();
+            }
+            Err(why) => self.failed(&format!("Couldn't save {name}"), &why),
         }
-        let spinner = adw::Spinner::builder().visible(false).build();
-        end.append(&spinner);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for action in applist::actions(app) {
-            let tip = match action {
-                Action::Install => format!("Download {name}"),
-                Action::Uninstall => format!("Remove {name}"),
-            };
-            let b = icon_button(action, &tip);
-            let app = app.clone();
-            b.connect_clicked(glib::clone!(
-                #[weak(rename_to = p)]
-                self,
-                #[weak]
-                buttons,
-                #[weak]
-                spinner,
-                move |_| p.act(&app, action, &buttons, &spinner)
-            ));
-            buttons.append(&b);
-        }
-        end.append(&buttons);
-        if let Some(open) = open {
-            let app = app.clone();
-            open.connect_clicked(glib::clone!(
-                #[weak(rename_to = p)]
-                self,
-                #[weak]
-                buttons,
-                #[weak]
-                spinner,
-                move |_| p.show_details(&app, &buttons, &spinner)
-            ));
-        }
-        card
     }
 
     /// The app's details, in a dialog: its icon and name, what it is and where it's from,
@@ -1176,7 +1147,12 @@ impl AppsPage {
         let facts = details::facts(app);
         let mode = self.ui.mode();
         let name = display_name(app, mode);
-        let about = display_about(app, mode);
+        // An app: what kind it is, as on its card. An add-on: what its list says.
+        let about = if app.category.shelf() == Shelf::Apps {
+            app.kind.clone()
+        } else {
+            display_about(app, mode)
+        };
         let (dialog, body, actions) = details_top(
             &name,
             icon(app.icon.as_deref(), "application-x-executable").upcast_ref(),
@@ -1218,7 +1194,7 @@ impl AppsPage {
                     .child(
                         &adw::ButtonContent::builder()
                             .icon_name("folder-download-symbolic")
-                            .label("Download")
+                            .label("Install")
                             .build(),
                     )
                     .css_classes(["pill", "suggested-action"])
@@ -1243,6 +1219,25 @@ impl AppsPage {
                 move |_| {
                     dialog.close();
                     p.act(&app, action, &buttons, &spinner);
+                }
+            ));
+            actions.append(&b);
+        }
+        if applist::can_save(app) {
+            let b = gtk::Button::builder()
+                .label("Save")
+                .tooltip_text("Save it, so new computers get it too")
+                .css_classes(["pill"])
+                .build();
+            let shown = app.clone();
+            b.connect_clicked(glib::clone!(
+                #[weak]
+                dialog,
+                #[weak(rename_to = p)]
+                self,
+                move |_| {
+                    dialog.close();
+                    p.save(&shown);
                 }
             ));
             actions.append(&b);
@@ -1817,71 +1812,99 @@ fn icon_button(action: Action, tip: &str) -> gtk::Button {
     b
 }
 
-/// A card: the icon, the name over one line of what it is (both cut short with "…"), and
-/// a box at the end for its button. When `opens`, the icon and words are one flat button
-/// (returned), which opens its details.
-fn card(
-    image: &gtk::Image,
-    name: &str,
-    subtitle: &str,
-    opens: bool,
-) -> (gtk::Box, Option<gtk::Button>, gtk::Box) {
-    let card = gtk::Box::builder()
-        .spacing(6)
-        .css_classes(["card", "app-card"])
-        .build();
-    let inner = gtk::Box::builder().spacing(10).hexpand(true).build();
-    image.set_pixel_size(24);
-    inner.append(image);
-    let words = gtk::Box::builder()
+/// Under the title: how many are installed, and how many more you can install. Every app
+/// is optional, so it's an offer, not a warning.
+pub(crate) fn installed_count(installed: usize, all: usize) -> String {
+    if all == 0 {
+        return "Nothing here yet.".into();
+    }
+    let more = all - installed;
+    if more == 0 {
+        format!("{installed} installed")
+    } else {
+        format!("{installed} installed · {more} more you can install")
+    }
+}
+
+/// The quiet tag under a card's words: only for what isn't simply here and saved and isn't
+/// shown by its button. Not here yet says nothing: it's faded, with Install.
+fn quiet_tag(s: State) -> Option<&'static str> {
+    match s {
+        State::UninstalledHere => Some("Removed here"),
+        State::OnlyHere => Some("Not saved"),
+        State::Installed | State::Missing => None,
+    }
+}
+
+/// What an add-on is, under its name: Plain, the list's comment after its name; Developer,
+/// the comment, else its package when that isn't its name.
+fn addon_about(app: &App, mode: Mode) -> String {
+    match mode {
+        Mode::Plain => display_about(app, mode),
+        Mode::Developer if !app.about.is_empty() && app.about != app.name => app.about.clone(),
+        Mode::Developer if app.name != app.id => app.id.clone(),
+        Mode::Developer => String::new(),
+    }
+}
+
+/// The tile for an app without an icon of its own: a terminal for one you use in the
+/// terminal (Claude Code), else an app grid.
+fn app_stand_in(app: &App) -> (&'static str, &'static str) {
+    if app.kind.to_lowercase().contains("terminal") {
+        ("utilities-terminal-symbolic", "slate")
+    } else {
+        ("view-app-grid-symbolic", "slate")
+    }
+}
+
+/// A list of cards, two to a line (one when the window is narrow).
+fn two_a_line() -> gtk::FlowBox {
+    gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(2)
+        .column_spacing(8)
+        .row_spacing(8)
+        .build()
+}
+
+/// A card's Install button: plain, since installing is an offer.
+fn install_button(name: &str) -> gtk::Button {
+    gtk::Button::builder()
+        .label("Install")
+        .valign(gtk::Align::Center)
+        .tooltip_text(format!("Install {name}"))
+        .css_classes(["pill", "small-pill"])
+        .build()
+}
+
+/// A card's ⋯ button, and the box its menu's items go in.
+fn more_button(name: &str) -> (gtk::Box, gtk::MenuButton) {
+    let menu = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .valign(gtk::Align::Center)
-        .hexpand(true)
         .build();
-    words.append(
-        &gtk::Label::builder()
-            .label(name)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(12) // asks for little, so three fit a line; it still fills its card
-            .tooltip_text(name)
-            .css_classes(["app-card-name"])
-            .build(),
-    );
-    if !subtitle.is_empty() {
-        words.append(
-            &gtk::Label::builder()
-                .label(subtitle)
-                .xalign(0.0)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .max_width_chars(12) // asks for little, so three fit a line; it still fills its card
-                .css_classes(["dim-label", "caption"])
-                .build(),
-        );
-    }
-    inner.append(&words);
-    let open = opens.then(|| {
-        let b = gtk::Button::builder()
-            .child(&inner)
-            .hexpand(true)
-            .tooltip_text(format!("{name}: details"))
-            .css_classes(["flat", "app-open"])
-            .build();
-        b.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{name}: details"
-        ))]);
-        card.append(&b);
-        b
-    });
-    if !opens {
-        card.append(&inner);
-    }
-    let end = gtk::Box::builder()
-        .spacing(6)
+    let more = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .popover(&gtk::Popover::builder().child(&menu).build())
         .valign(gtk::Align::Center)
+        .tooltip_text(format!("More for {name}"))
+        .css_classes(["flat"])
         .build();
-    card.append(&end);
-    (card, open, end)
+    (menu, more)
+}
+
+/// An item of a ⋯ menu.
+fn menu_item(menu: &gtk::Box, label: &str) -> gtk::Button {
+    let b = gtk::Button::builder()
+        .label(label)
+        .css_classes(["flat"])
+        .build();
+    if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+        l.set_xalign(0.0);
+    }
+    menu.append(&b);
+    b
 }
 
 /// An empty page: nothing the search finds, or nothing on this shelf.
@@ -1978,8 +2001,9 @@ fn extensions(paths: &dot_core::paths::Paths) -> Vec<Extension> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Extension, addon_look, addons_count, display_about, display_name, extension_about,
-        extension_look, extension_name, extension_state, failure_text, heading_note, shown,
+        Extension, addon_look, app_stand_in, display_about, display_name, extension_about,
+        extension_look, extension_name, failure_text, heading_note, installed_count, quiet_tag,
+        shown,
     };
     use crate::mode::Mode;
     use dot_core::applist::{App, Category, Source, State};
@@ -2116,15 +2140,32 @@ mod tests {
     }
 
     #[test]
-    fn the_add_ons_count() {
+    fn the_count_under_the_title_is_an_offer() {
+        assert_eq!(installed_count(9, 9), "9 installed");
         assert_eq!(
-            addons_count(4, 4, 5, 5),
-            "4 of 4 extensions on · 5 of 5 other add-ons on this computer"
+            installed_count(23, 27),
+            "23 installed · 4 more you can install"
         );
-        assert_eq!(addons_count(0, 1, 0, 0), "0 of 1 extension on");
-        assert_eq!(addons_count(0, 0, 1, 1), "1 of 1 add-on on this computer");
-        assert_eq!(addons_count(0, 0, 0, 0), "Nothing here yet.");
-        assert!(is_plain(&addons_count(2, 4, 4, 5)));
+        assert_eq!(installed_count(0, 0), "Nothing here yet.");
+        assert!(is_plain(&installed_count(7, 9)));
+    }
+
+    #[test]
+    fn nothing_warns_about_an_app_that_isnt_here() {
+        // Not here yet has no tag (it's faded, with Install); the rest are quiet words.
+        assert_eq!(quiet_tag(State::Missing), None);
+        assert_eq!(quiet_tag(State::Installed), None);
+        assert_eq!(quiet_tag(State::UninstalledHere), Some("Removed here"));
+        assert_eq!(quiet_tag(State::OnlyHere), Some("Not saved"));
+    }
+
+    #[test]
+    fn an_app_without_an_icon_gets_a_tile_for_what_it_is() {
+        let mut a = app(Category::Development);
+        a.kind = "Coding assistant in the terminal".into();
+        assert_eq!(app_stand_in(&a).0, "utilities-terminal-symbolic");
+        a.kind = "Notes".into();
+        assert_eq!(app_stand_in(&a).0, "view-app-grid-symbolic");
     }
 
     #[test]
@@ -2169,17 +2210,5 @@ mod tests {
             "view-app-grid-symbolic"
         );
         assert_eq!(ext("Something", "else"), "application-x-addon-symbolic");
-    }
-
-    #[test]
-    fn an_extension_says_why_it_isnt_on() {
-        let mut e = extension("caffeine@patapon.info", "Caffeine", "");
-        assert_eq!(extension_state(&e), None);
-        e.enabled = false;
-        assert_eq!(extension_state(&e), Some("Off"));
-        e.off_here = true;
-        assert_eq!(extension_state(&e), Some("Off on this computer"));
-        e.installed = false;
-        assert_eq!(extension_state(&e), Some("Not downloaded yet"));
     }
 }
