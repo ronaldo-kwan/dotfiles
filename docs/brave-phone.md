@@ -1,4 +1,4 @@
-[README](../README.md) · [New computer](new-computer.md) · [Apps](apps.md) · **Brave on your phone** · [Maintenance](maintenance.md) · [Files](files.md)
+[README](../README.md) · [New computer](new-computer.md) · [Apps](apps.md) · **Brave on your phone** · [Maintenance](maintenance.md) · [Use it yourself](use-it-yourself.md) · [Files](files.md)
 
 # Brave on your phone
 

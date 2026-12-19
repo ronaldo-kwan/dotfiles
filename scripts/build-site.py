@@ -12,6 +12,7 @@ import json
 import pathlib
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 
@@ -118,18 +119,33 @@ def latest_release():
 # in docs/, the README's sections from one heading up to (not including) another, or the
 # dot command's own table and help.
 DOC_PAGES = [
-    ("start", "Start", "Getting started", ("README.md", "What's inside", "Documentation")),
+    ("start", "Start", "Getting started", ("README.md", "Set up a new computer", "More")),
     ("dot", "dot", "The dot command", "dot"),
     ("new-computer", "New computer", None, "docs/new-computer.md"),
     ("apps", "Apps", None, "docs/apps.md"),
     ("brave-phone", "Phone", None, "docs/brave-phone.md"),
     ("maintenance", "Maintenance", None, "docs/maintenance.md"),
+    ("use-it-yourself", "Use it yourself", None, "docs/use-it-yourself.md"),
     ("files", "Files", None, "docs/files.md"),
 ]
 ALERTS = {"NOTE": "Note", "TIP": "Tip", "IMPORTANT": "Important", "WARNING": "Warning", "CAUTION": "Caution"}
 INLINE_TAGS = re.compile(r"&lt;(/?(?:kbd|br|sub|b|strong|em))&gt;")
 LIST_ITEM = re.compile(r"( *)([-*]|\d+\.) +(.*)")
 HTML_BLOCK = re.compile(r"</?(details|summary|div|img|br|p)\b")   # lines passed through as they are
+# The pictures in docs/images/ that the pages show: build_docs points them at images/ next to
+# the docs site, and main() copies them there (the site may only load its own files).
+IMAGES = set()
+
+
+def html_line(s, page):
+    """An HTML line, as it is, but with a picture in docs/images/ pointed at the site's copy."""
+    def own(m):
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(page.source), m.group(1)))
+        if not path.startswith("docs/images/"):
+            sys.exit(f"build-site.py: {page.source} shows {m.group(1)}: put pictures in docs/images/")
+        IMAGES.add(path)
+        return f'src="images/{posixpath.basename(path)}"'
+    return re.sub(r'src="(?![a-z]+:)([^"]+)"', own, s)
 
 
 def slug(text):
@@ -252,7 +268,7 @@ def blocks(lines, page, pages, tight=False):
             i, html_list = list_block(lines, i, page, pages)
             out.append(html_list)
         elif HTML_BLOCK.match(s):
-            out.append(s)
+            out.append(html_line(s, page))
             i += 1
         else:
             para = [s]
@@ -414,10 +430,16 @@ def main():
     (site / "options.json").write_text(json.dumps(data, indent=1) + "\n")
     (site / "docs").mkdir(exist_ok=True)
     (site / "docs" / "docs.json").write_text(json.dumps({"pages": docs}, indent=1, ensure_ascii=False) + "\n")
+    images = site / "docs" / "images"
+    shutil.rmtree(images, ignore_errors=True)
+    images.mkdir()
+    for path in sorted(IMAGES):
+        shutil.copyfile(ROOT / path, images / posixpath.basename(path))
     print(f"wrote site/options.json: {len(data['groups'])} groups, {len(data['apps'])} apps, "
           f"{len(data['ubuntu'])} Ubuntu apps, {len(data['flatpaks'])} Flatpaks, "
           f"latest release {data['release'] or '(none)'}")
-    print(f"wrote site/docs/docs.json: {len(docs)} pages ({', '.join(p['tab'] for p in docs)})")
+    print(f"wrote site/docs/docs.json: {len(docs)} pages ({', '.join(p['tab'] for p in docs)}), "
+          f"and {len(IMAGES)} pictures in site/docs/images/")
 
 
 if __name__ == "__main__":

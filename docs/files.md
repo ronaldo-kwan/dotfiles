@@ -1,4 +1,4 @@
-[README](../README.md) · [New computer](new-computer.md) · [Apps](apps.md) · [Brave on your phone](brave-phone.md) · [Maintenance](maintenance.md) · **Files**
+[README](../README.md) · [New computer](new-computer.md) · [Apps](apps.md) · [Brave on your phone](brave-phone.md) · [Maintenance](maintenance.md) · [Use it yourself](use-it-yourself.md) · **Files**
 
 # What's in this repo
 
@@ -27,7 +27,7 @@ dotfiles/
 ├── packaging/  dist/                 the app's .deb parts, and the release new computers get
 ├── licenses/                         licences of the Catppuccin themes and the wallpaper
 ├── site/                             the website: the installer, and the docs in docs/
-├── docs/                             these pages (images/: the README screenshot)
+├── docs/                             these pages (images/: the README screenshots)
 ├── .githooks/                        the secret check, and the checks before pushing
 └── .github/                          GitHub checks, the website and Dependabot
 ```
@@ -83,6 +83,7 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
 | `scripts/test-scripts.sh` | Quick checks of the scripts that stay scripts: `dot`, `bootstrap.sh`, `install-app.sh`, the git hooks, the website's build, the VM test and `see-window.sh`, in four groups at once (a few seconds); GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |
+| `docs/use-it-yourself.md` | How to fork this setup and make it yours |
 | `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint; GitHub's checks run it, and so do the checks before a push that changes scripts |
 | `scripts/see-window.sh` | Shows the dot app's window in a web browser (GTK's Broadway backend, at `http://127.0.0.1:8085`), with a scratch home and a scratch clone of the dotfiles, so this desktop is left alone; `--dry-run` prints what it would run ([how](maintenance.md#the-rust-app)) |

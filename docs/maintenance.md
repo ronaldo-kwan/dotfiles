@@ -1,4 +1,4 @@
-[README](../README.md) · [New computer](new-computer.md) · [Apps](apps.md) · [Brave on your phone](brave-phone.md) · **Maintenance** · [Files](files.md)
+[README](../README.md) · [New computer](new-computer.md) · [Apps](apps.md) · [Brave on your phone](brave-phone.md) · **Maintenance** · [Use it yourself](use-it-yourself.md) · [Files](files.md)
 
 # Keeping things up to date
 
@@ -6,10 +6,22 @@ Day-to-day use after the setup: saving changes, checking the computer, and what 
 
 **Contents**
 
-- Everyday: [Saving changes](#saving-changes) · [More than one computer](#more-than-one-computer) · [The `dot` window](#the-dot-window) · [Health check](#health-check)
+- Everyday: [When to run what](#when-to-run-what) · [Saving changes](#saving-changes) · [More than one computer](#more-than-one-computer) · [The `dot` window](#the-dot-window) · [Health check](#health-check)
 - Runs by itself: [Weekly reminder](#weekly-reminder) · [Weekly updates and monthly clean-up](#weekly-updates-and-monthly-clean-up) · [Secret check before commits](#secret-check-before-commits) · [Checks before pushing](#checks-before-pushing)
 - Once in a while: [Signed commits](#signed-commits) · [After upgrading Ubuntu](#after-upgrading-ubuntu)
-- The repo: [GitHub checks](#github-checks) · [The website and choices](#the-website-and-choices) · [The README screenshot](#the-readme-screenshot) · [Releases](#releases)
+- The repo: [GitHub checks](#github-checks) · [The website and choices](#the-website-and-choices) · [The README screenshots](#the-readme-screenshots) · [Releases](#releases)
+
+## When to run what
+
+| When | Run |
+|---|---|
+| You changed settings, apps, extensions, the dock or your notes | `dot push` |
+| You saved changes on another computer | `dot pull` |
+| Something seems off or missing | `dot check` |
+| First time on a computer, for **Verified** commits | `dot ssh` (one approval in the browser) |
+| After upgrading Ubuntu to a new release | `dot upgrade` ([why](#after-upgrading-ubuntu)) |
+
+`dot help` lists every command, and `dot help <command>` explains one with examples.
 
 ## Saving changes
 
@@ -305,14 +317,14 @@ The website ([ronaldo-kwan.github.io/dotfiles](https://ronaldo-kwan.github.io/do
 
 `bootstrap.sh` saves the choices in `~/.config/dotfiles/choices` (`-name` lines are skipped items), and every script follows them from then on, including `dot check`, which shows unchosen parts as "not chosen". Delete that file to go back to everything.
 
-The site's app lists come from the repo: `scripts/build-site.py` reads `site/apps.json` (what `dot apps` sets up, as the app lists it) and `setup/`. So does the docs site ([ronaldo-kwan.github.io/dotfiles/docs](https://ronaldo-kwan.github.io/dotfiles/docs/), source in `site/docs/`): it turns `README.md` (from *What's inside* to *Use it yourself*) and the pages in `docs/` into HTML, and builds the `dot` page from the app's own table and help (`site/commands.json`), so the docs never say something the repo doesn't. The installer and the docs share their look and the light/dark switch (`site/style.css`, `site/common.js`, and `site/theme.js`, which puts the saved theme on before the page is drawn). Both pages carry a Content-Security-Policy that lets only the site's own files load or run, so no inline `<script>`, `<style>` or `style="…"`: put code and styles in the `.js` and `.css` files. The `website` workflow ([`.github/workflows/pages.yml`](../.github/workflows/pages.yml)) rebuilds and publishes it on every push to `main` that touches any of them. On a pull request it only builds the site, so a mistake shows up before merging and nothing is published.
+The site's app lists come from the repo: `scripts/build-site.py` reads `site/apps.json` (what `dot apps` sets up, as the app lists it) and `setup/`. So does the docs site ([ronaldo-kwan.github.io/dotfiles/docs](https://ronaldo-kwan.github.io/dotfiles/docs/), source in `site/docs/`): it turns `README.md` (from *Set up a new computer* to *More*) and the pages in `docs/` into HTML, with the README's screenshots, and builds the `dot` page from the app's own table and help (`site/commands.json`), so the docs never say something the repo doesn't. The installer and the docs share their look and the light/dark switch (`site/style.css`, `site/common.js`, and `site/theme.js`, which puts the saved theme on before the page is drawn). Both pages carry a Content-Security-Policy that lets only the site's own files load or run, so no inline `<script>`, `<style>` or `style="…"`: put code and styles in the `.js` and `.css` files. The `website` workflow ([`.github/workflows/pages.yml`](../.github/workflows/pages.yml)) rebuilds and publishes it on every push to `main` that touches any of them. On a pull request it only builds the site, so a mistake shows up before merging and nothing is published.
 
 If a deploy fails, use **Re-run failed jobs** on the run: the build and the deploy are separate jobs, so only the deploy runs again, with the site the build already uploaded. Don't use **Re-run all jobs**: the build would upload the site a second time, and the deploy stops when it finds two. If the build itself failed, start a new run instead (**Run workflow** on the `website` workflow, or `gh workflow run pages.yml`).
 
 > [!NOTE]
 > A new app in `dot apps` (an entry in `crates/dot-core/src/apps.rs` whose choice starts with `app:`) needs a description in `APP_DESCRIPTIONS` in `scripts/build-site.py`. The build stops with a message if it's missing. It also stops if a link in the docs points at a heading that doesn't exist, or a `dot` command has no help. A new page in `docs/` goes in `DOC_PAGES` there. To preview the site: `python3 scripts/build-site.py && python3 -m http.server -d site`, then open `localhost:8000` (the installer) and `localhost:8000/docs/`.
 
-## The README screenshot
+## The README screenshots
 
 [`docs/images/desktop.webp`](images/desktop.webp) is taken from the `ubuntu-dotfiles-test` virtual machine in GNOME Boxes, so it shows a fresh install rather than this computer.
 
@@ -336,7 +348,9 @@ If a deploy fails, use **Re-run failed jobs** on the run: the build and the depl
 > [!IMPORTANT]
 > Don't skip the swap. The screenshot comes out with red and blue the wrong way round: the night sky shows orange. Afterwards the terminal's background should be close to Catppuccin Mocha's `#1e1e2e`.
 
-If the picture shows something new, update the `alt` text and caption under it in `README.md`.
+If a picture shows something new, update the `alt` text and caption under it in `README.md`.
+
+The window's pictures, [`docs/images/window-overview.webp`](images/window-overview.webp) and [`docs/images/window-health.webp`](images/window-health.webp), come from `bash scripts/see-window.sh`, which runs the window with a scratch home folder, so they show a fresh setup rather than this computer. Open the address it prints, make the browser wide enough that the whole window shows, take a screenshot of each page, and crop it just inside the window's shadow with its corners rounded (12 pixels) and see-through, so it looks right in GitHub's light and dark themes.
 
 ## Releases
 
