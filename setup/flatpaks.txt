@@ -1,10 +1,10 @@
-com.bilingify.readest          # Readest, e-book reader
+com.bilingify.readest
 com.discordapp.Discord
-com.github.tchx84.Flatseal     # Flatseal, app permissions
-md.obsidian.Obsidian           # Obsidian, notes
+com.github.tchx84.Flatseal
+md.obsidian.Obsidian
 org.gnome.Boxes
-org.gnome.Calendar             # Calendar, events and reminders
-org.gnome.Decibels             # Audio Player, plays audio files
+org.gnome.Calendar
+org.gnome.Decibels
 org.gnome.Music
-org.gnome.Showtime             # Video Player, plays videos
+org.gnome.Showtime
 org.mozilla.firefox
