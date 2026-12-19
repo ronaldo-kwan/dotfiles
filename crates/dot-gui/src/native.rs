@@ -545,6 +545,8 @@ impl Page {
                 plain,
                 plain_fix,
                 dev,
+                rank,
+                step,
             } => {
                 let (icon, class) = match mark {
                     Mark::Ok => ("object-select-symbolic", "success"),
@@ -570,6 +572,8 @@ impl Page {
                     plain,
                     plain_fix,
                     dev,
+                    rank,
+                    step,
                 };
                 let RowText {
                     title,

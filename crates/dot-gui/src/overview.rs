@@ -6,12 +6,16 @@
 //! button (the yellow bar's words change too). When GitHub can't be reached, a
 //! yellow bar says so (what's shown is what this computer last heard), with a plain Try Again.
 //! A newer dot app pinned is a quiet row under the round buttons: the big button stays the
-//! only blue one.
+//! only blue one. Under the big button, once Health has checked, a This Computer card: a
+//! bar for how many checks are fine, how many problems are important and how many can wait
+//! (leaving out what the big button already offers), and Open Health.
 
+use crate::health::Tally;
 use crate::mode::Mode;
 use crate::{Ui, words};
 use adw::prelude::*;
 use dot_core::repo::{self, State, Status};
+use dot_core::ui::Rank;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -39,6 +43,14 @@ pub(crate) struct Overview {
     developer_items: RefCell<Vec<gtk::Widget>>,
     /// The window, for the mode the words are in.
     ui: std::rc::Weak<Ui>,
+    /// This Computer: hidden until Health has checked once.
+    computer: gtk::Box,
+    computer_count: gtk::Label,
+    computer_bar: gtk::ProgressBar,
+    computer_icon: gtk::Image,
+    computer_line: gtk::Label,
+    /// What Health found last.
+    tally: RefCell<Option<Tally>>,
     /// The last statuses shown, to draw the sentences again when the mode changes. None
     /// until GitHub has answered once: until then the page says it's looking, and a
     /// change of mode leaves it so.
@@ -52,6 +64,51 @@ fn what(s: &Status, vault: &std::path::Path, mode: Mode) -> &'static str {
         (false, Mode::Plain) => "your settings",
         (false, Mode::Developer) => "your dotfiles",
     }
+}
+
+/// The This Computer card's line, its icon and the icon's class: how many problems are
+/// important and how many can wait.
+pub(crate) fn computer_line(important: usize, wait: usize) -> (String, &'static str, &'static str) {
+    let things = |n: usize| match n {
+        1 => "1 thing".to_owned(),
+        n => format!("{n} things"),
+    };
+    match (important, wait) {
+        (0, 0) => (
+            "Everything on this computer is fine".into(),
+            "object-select-symbolic",
+            "success",
+        ),
+        (0, w) => (
+            format!("Nothing urgent: {} can wait", things(w)),
+            "dialog-information-symbolic",
+            "accent",
+        ),
+        (i, w) => (
+            format!(
+                "{i} important thing{}{}",
+                if i == 1 { "" } else { "s" },
+                if w > 0 {
+                    format!(", {w} can wait")
+                } else {
+                    String::new()
+                }
+            ),
+            "dialog-warning-symbolic",
+            "warning",
+        ),
+    }
+}
+
+/// How many problems the card counts, (important, can wait): all Health shows, but not
+/// the ones the big button offers (`github`: it offers Save or Get Changes).
+pub(crate) fn computer_counts(t: &Tally, github: bool) -> (usize, usize) {
+    let counted = t.problems.iter().filter(|(_, step)| !(github && *step));
+    let important = counted
+        .clone()
+        .filter(|(r, _)| *r == Rank::Important)
+        .count();
+    (important, counted.count() - important)
 }
 
 /// The sentence when everything is saved.
@@ -182,6 +239,51 @@ impl Overview {
         body.append(&title);
         body.append(&about);
         body.append(&button);
+        let computer_count = gtk::Label::builder()
+            .css_classes(["dim-label", "caption", "numeric"])
+            .build();
+        let computer_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        computer_head.append(
+            &gtk::Label::builder()
+                .label("This Computer")
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["caption-heading", "dim-label"])
+                .build(),
+        );
+        computer_head.append(&computer_count);
+        let computer_bar = crate::health::fine_bar(0.0, false);
+        let computer_icon = gtk::Image::new();
+        let computer_line = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .hexpand(true)
+            .build();
+        let open_health = gtk::Button::builder()
+            .label("Open Health")
+            .valign(gtk::Align::Center)
+            .build();
+        open_health.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.show_page("health")
+        ));
+        let computer_foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        computer_foot.append(&computer_icon);
+        computer_foot.append(&computer_line);
+        computer_foot.append(&open_health);
+        let computer = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .margin_top(36)
+            .css_classes(["card", "computer-card"])
+            .visible(false)
+            .build();
+        computer.append(&computer_head);
+        computer.append(&computer_bar);
+        computer.append(&computer_foot);
+        body.append(&computer);
+        round.set_margin_top(36);
         body.append(&round);
         let update_row = adw::ActionRow::builder()
             .title_lines(0)
@@ -277,6 +379,12 @@ impl Overview {
             vault: ui.paths.vault.clone(),
             offline_label,
             developer_items: RefCell::default(),
+            computer,
+            computer_count,
+            computer_bar,
+            computer_icon,
+            computer_line,
+            tally: RefCell::default(),
             ui: Rc::downgrade(ui),
             statuses: RefCell::new(None),
         });
@@ -370,6 +478,40 @@ impl Overview {
         self.update.set_visible(update.is_some());
     }
 
+    /// What Health found: the This Computer card.
+    pub(crate) fn show_computer(&self, tally: Tally) {
+        *self.tally.borrow_mut() = Some(tally);
+        self.draw_computer();
+    }
+
+    /// The This Computer card, from what Health found last: hidden until it has checked.
+    /// While the big button offers Save or Get Changes, the card leaves those problems out.
+    fn draw_computer(&self) {
+        let tally = self.tally.borrow();
+        let Some(t) = tally.as_ref() else {
+            self.computer.set_visible(false);
+            return;
+        };
+        let github = self
+            .statuses
+            .borrow()
+            .as_deref()
+            .is_some_and(|s| matches!(repo::next_step(s), "pull" | "push"));
+        let (important, wait) = computer_counts(t, github);
+        let (line, icon, class) = computer_line(important, wait);
+        self.computer_count
+            .set_label(&format!("{} of {} checks fine", t.ok, t.total));
+        self.computer_bar
+            .set_fraction(t.ok as f64 / t.total.max(1) as f64);
+        for c in ["success", "accent", "warning"] {
+            self.computer_icon.remove_css_class(c);
+        }
+        self.computer_icon.set_icon_name(Some(icon));
+        self.computer_icon.add_css_class(class);
+        self.computer_line.set_label(&line);
+        self.computer.set_visible(t.total > 0);
+    }
+
     /// The spinner, while GitHub is asked.
     pub(crate) fn checking(&self, on: bool) {
         self.spinner.set_visible(on);
@@ -441,6 +583,7 @@ impl Overview {
             }
             None => self.button.set_visible(false),
         }
+        self.draw_computer();
     }
 }
 
@@ -449,6 +592,25 @@ mod tests {
     use super::*;
     use dot_core::plain::is_plain;
     use std::path::Path;
+
+    #[test]
+    fn the_computer_card() {
+        assert_eq!(computer_line(5, 14).0, "5 important things, 14 can wait");
+        assert_eq!(computer_line(1, 0).0, "1 important thing");
+        assert_eq!(computer_line(0, 1).0, "Nothing urgent: 1 thing can wait");
+        assert_eq!(computer_line(0, 0).0, "Everything on this computer is fine");
+        for (i, w) in [(5, 14), (0, 3), (0, 0)] {
+            assert!(is_plain(&computer_line(i, w).0));
+        }
+        let t = Tally {
+            ok: 56,
+            total: 57,
+            problems: vec![(Rank::Important, true), (Rank::CanWait, false)],
+        };
+        // The big button already offers Save: the card leaves that one out.
+        assert_eq!(computer_counts(&t, true), (0, 1));
+        assert_eq!(computer_counts(&t, false), (1, 1));
+    }
 
     #[test]
     fn plain_overview_words() {

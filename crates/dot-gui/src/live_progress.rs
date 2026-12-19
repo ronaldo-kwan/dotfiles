@@ -998,14 +998,7 @@ impl LiveProgress {
         }
         self.ask.append(&list);
         if !done.is_empty() {
-            self.ask.append(
-                &gtk::Label::builder()
-                    .label(format!("Already done: {}.", done.join(", ")))
-                    .xalign(0.0)
-                    .wrap(true)
-                    .css_classes(["dim-label", "caption"])
-                    .build(),
-            );
+            self.ask.append(&done_list(done));
         }
         let cancel = gtk::Button::builder()
             .label("Cancel")
@@ -1293,9 +1286,68 @@ fn note_box(text: &str) -> gtk::Box {
     b
 }
 
+/// "20 already done", with Show Them: what's done is folded away, a chip each when shown.
+fn done_line(n: usize) -> String {
+    format!("{n} already done")
+}
+
+fn done_list(done: &[String]) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let tick = gtk::Image::from_icon_name("object-select-symbolic");
+    tick.add_css_class("success");
+    line.append(&tick);
+    line.append(
+        &gtk::Label::builder()
+            .label(done_line(done.len()))
+            .xalign(0.0)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    let show = gtk::Button::builder()
+        .label("Show Them")
+        .css_classes(["flat"])
+        .valign(gtk::Align::Center)
+        .build();
+    line.append(&show);
+    let chips = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(6)
+        .row_spacing(6)
+        .max_children_per_line(30)
+        .build();
+    for d in done {
+        chips.append(
+            &gtk::Label::builder()
+                .label(words::sentence(d))
+                .css_classes(["done-chip"])
+                .build(),
+        );
+    }
+    let revealer = gtk::Revealer::builder().child(&chips).build();
+    show.connect_clicked(glib::clone!(
+        #[weak]
+        revealer,
+        move |b| {
+            let open = !revealer.reveals_child();
+            revealer.set_reveal_child(open);
+            b.set_label(if open { "Hide Them" } else { "Show Them" });
+        }
+    ));
+    let out = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    out.append(&line);
+    out.append(&revealer);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_done_line() {
+        assert_eq!(done_line(20), "20 already done");
+        assert_eq!(words::sentence("weekly updates"), "Weekly updates");
+    }
     use dot_core::pull::RepoPulled;
 
     fn step(label: &str, outcome: Option<Outcome>) -> Step {

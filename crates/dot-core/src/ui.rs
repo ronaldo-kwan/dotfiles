@@ -64,6 +64,10 @@ pub enum Event {
         plain: String,
         plain_fix: Option<String>,
         dev: bool,
+        /// For a problem, how much it matters.
+        rank: Rank,
+        /// For a problem, the Fix page's step that fixes it, when one does.
+        step: Option<FixStep>,
     },
 }
 
@@ -108,6 +112,29 @@ impl StepName {
             _ => &self.label,
         }
     }
+}
+
+/// A step of the Fix page: `key` names it for the window (its icon), `order` is its place
+/// in the Fix page's order, and `yours` says it only opens something: you finish it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixStep {
+    pub key: &'static str,
+    pub order: u8,
+    pub name: StepName,
+    pub yours: bool,
+}
+
+/// How much a problem matters. Health lists the important ones first and counts only them
+/// on its badge; the others wait, and the nice-to-have ones are extras.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    /// You could lose work, or can't save, until it's fixed.
+    Important,
+    /// Something looks or works differently from your other computers.
+    #[default]
+    CanWait,
+    /// An extra: fine to leave.
+    Nice,
 }
 
 /// How one thing a check looked at is.

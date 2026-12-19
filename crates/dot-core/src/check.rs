@@ -29,7 +29,9 @@ use crate::snapshot;
 use crate::step::{Ctx, have, output, works};
 use crate::style::Style;
 use crate::typography::{self as ty, Off};
-use crate::ui::{self, Answer, Event, Fixing, Mark, Outcome, Question, StepName, Ui};
+use crate::ui::{
+    self, Answer, Event, FixStep, Fixing, Mark, Outcome, Question, Rank, StepName, Ui,
+};
 use dot_privileged::{AptAction, Op};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -459,10 +461,12 @@ pub fn gh_can_add_keys() -> Option<bool> {
 
 /// Why a problem matters: the sentence the terminal prints, and, when that one has
 /// developer's words in it, the plain sentence the window's Plain mode shows instead.
+/// It also says how much the problem matters: most can wait.
 #[derive(Clone, Copy)]
 struct Why<'a> {
     text: &'a str,
     plain: Option<&'a str>,
+    rank: Rank,
 }
 
 impl<'a> Why<'a> {
@@ -471,13 +475,39 @@ impl<'a> Why<'a> {
         Why {
             text,
             plain: Some(plain),
+            rank: Rank::CanWait,
+        }
+    }
+
+    /// One sentence for both.
+    const fn one(text: &'a str) -> Why<'a> {
+        Why {
+            text,
+            plain: None,
+            rank: Rank::CanWait,
+        }
+    }
+
+    /// You could lose work, or can't save, until it's fixed.
+    const fn important(self) -> Why<'a> {
+        Why {
+            rank: Rank::Important,
+            ..self
+        }
+    }
+
+    /// An extra: fine to leave.
+    const fn nice(self) -> Why<'a> {
+        Why {
+            rank: Rank::Nice,
+            ..self
         }
     }
 }
 
 impl<'a> From<&'a str> for Why<'a> {
     fn from(text: &'a str) -> Why<'a> {
-        Why { text, plain: None }
+        Why::one(text)
     }
 }
 
@@ -548,6 +578,8 @@ impl Found<'_> {
             plain: plain.into(),
             plain_fix: None,
             dev: self.dev,
+            rank: Rank::default(),
+            step: None,
         });
     }
 
@@ -561,6 +593,8 @@ impl Found<'_> {
             plain: plain.into(),
             plain_fix: None,
             dev: self.dev,
+            rank: Rank::default(),
+            step: None,
         });
     }
 
@@ -587,6 +621,7 @@ impl Found<'_> {
                 .push((text.clone(), plain.clone(), self.dev));
         }
         self.problems += 1;
+        let step = fix.and_then(fix_step);
         self.ui.event(Event::Check {
             mark: Mark::Bad,
             text,
@@ -596,6 +631,8 @@ impl Found<'_> {
             plain,
             plain_fix,
             dev: self.dev,
+            rank: why.rank,
+            step,
         });
     }
 
@@ -618,6 +655,8 @@ impl Found<'_> {
             plain: plain.into(),
             plain_fix: plain_hint(fix, self.nvidia.1).map(str::to_owned),
             dev: self.dev,
+            rank: Rank::default(),
+            step: None,
         });
     }
 
@@ -785,7 +824,8 @@ fn check_links(f: &mut Found, choices: &Choices) {
                 Why::both(
                     "It adds a Co-Authored-By line to every commit you make with it.",
                     "It adds a line naming Claude to everything you save with it.",
-                ),
+                )
+                .nice(),
                 Some(Fix::Install),
             );
         }
@@ -892,7 +932,10 @@ fn check_tools(f: &mut Found, choices: &Choices) {
             f.bad(
                 "bat doesn't know its Catppuccin theme yet",
                 "Files shown in the terminal miss your colours",
-                "Files shown with bat miss your Catppuccin colours until it learns the theme.",
+                Why::one(
+                    "Files shown with bat miss your Catppuccin colours until it learns the theme.",
+                )
+                .nice(),
                 Some(Fix::Install),
             );
         }
@@ -959,11 +1002,17 @@ fn check_apps(f: &mut Found, choices: &Choices) {
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join("; ");
+        // Steam on the NVIDIA card is an extra: games run without it, on the built-in one.
+        let app_why = if e.name.starts_with("Steam on the NVIDIA card") {
+            APP_WHY.nice()
+        } else {
+            APP_WHY
+        };
         match status {
             Status::Todo if said.is_empty() => f.bad(
                 e.name,
                 format!("{name}: not set up"),
-                APP_WHY,
+                app_why,
                 Some(Fix::Apps),
             ),
             Status::Todo if e.choice == "dev" => f.bad(
@@ -972,13 +1021,14 @@ fn check_apps(f: &mut Found, choices: &Choices) {
                 Why::both(
                     "Building the dot app here may fail, or make a .deb unlike the released one.",
                     "Building this app here may fail, or make a copy unlike the released one.",
-                ),
+                )
+                .nice(),
                 Some(Fix::Apps),
             ),
             Status::Todo => f.bad(
                 format!("{}: {said}", e.name),
                 format!("{name}: not set up"),
-                APP_WHY,
+                app_why,
                 Some(Fix::Apps),
             ),
             // "not needed", or a hint
@@ -1454,14 +1504,17 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
         f.bad(
             "Obsidian vault not cloned: sign in to GitHub first (gh auth login), then dot install",
             "Your notes aren't on this computer yet",
-            "Your notes aren't on this computer, and GitHub needs you signed in to send them.",
+            Why::one(
+                "Your notes aren't on this computer, and GitHub needs you signed in to send them.",
+            )
+            .important(),
             None,
         );
     } else {
         f.bad(
             "Obsidian vault not cloned",
             "Your notes aren't on this computer yet",
-            "Your notes aren't on this computer yet.",
+            Why::one("Your notes aren't on this computer yet.").important(),
             Some(Fix::Install),
         );
     }
@@ -1505,7 +1558,8 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
                 Why::both(
                     "Without them, a password or key could be committed and pushed by mistake.",
                     "Without them, a password or key could be saved to GitHub by mistake.",
-                ),
+                )
+                .important(),
                 Some(Fix::Install),
             );
         }
@@ -1523,7 +1577,8 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
             Why::both(
                 "Commits can't be made until git knows who you are.",
                 "Nothing can be saved until your name and email are set.",
-            ),
+            )
+            .important(),
             Some(Fix::Install),
         );
     } else {
@@ -1555,7 +1610,10 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
         Some(true) => f.bad(
             "the GitHub CLI can still add SSH keys to your account",
             "Programs here can still add keys to your GitHub account",
-            "Anything that runs the GitHub CLI could add a key that gets into your account.",
+            Why::one(
+                "Anything that runs the GitHub CLI could add a key that gets into your account.",
+            )
+            .important(),
             Some(Fix::GhKeys),
         ),
         Some(false) => f.ok(
@@ -1589,19 +1647,19 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
                 period()
             ),
             "Your last backup is too old",
-            "What you changed since then isn't backed up.",
+            Why::one("What you changed since then isn't backed up.").important(),
             Some(Fix::Backups),
         ),
         Some(Backups::Never) => f.bad(
             "automatic backups haven't run yet (nowhere to back up to: a new computer needs Google Drive connected)",
             "Backups haven't started yet",
-            "Nothing on this computer is backed up yet.",
+            Why::one("Nothing on this computer is backed up yet.").important(),
             Some(Fix::Backups),
         ),
         Some(Backups::Off) => f.bad(
             "automatic backups are off",
             "Automatic backups are off",
-            "Nothing new on this computer is being backed up.",
+            Why::one("Nothing new on this computer is being backed up.").important(),
             Some(Fix::Backups),
         ),
         None => {}
@@ -1670,7 +1728,10 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<S
         f.bad(
             format!("snapshots out of date: {}", stale.join(", ")),
             "Some settings changed since they were saved",
-            "Other computers would get the old settings until the snapshots are saved again.",
+            Why::one(
+                "Other computers would get the old settings until the snapshots are saved again.",
+            )
+            .important(),
             Some(Fix::Save),
         );
     }
@@ -1691,7 +1752,10 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<S
             f.bad(
                 format!("{name}: {state} changes"),
                 format!("Your {mine} have changes that aren't saved yet"),
-                "What you changed here isn't on GitHub yet, so other computers can't get it.",
+                Why::one(
+                    "What you changed here isn't on GitHub yet, so other computers can't get it.",
+                )
+                .important(),
                 Some(Fix::Push),
             );
         }
@@ -2243,6 +2307,68 @@ const SSH_STEP: &str = "SSH key and signed commits";
 const GH_KEYS_STEP: &str = "GitHub CLI permissions";
 pub const NEEDS_TERMINAL: [&str; 3] = [APP_STEP, SSH_STEP, GH_KEYS_STEP];
 
+/// The Fix page's steps, in its order, with their keys for the window and their titles.
+/// Save to GitHub comes last, after them ([`PUSH_STEP`]).
+const STEPS: [(Fix, &str, &str); 11] = [
+    (Fix::Pull, "pull", "Changes from GitHub"),
+    (Fix::Tools, "tools", "Terminal tools"),
+    (Fix::Sources, "sources", "Apps' update sources"),
+    (Fix::App, "app", APP_STEP),
+    (Fix::Apps, "apps", "Apps, firewall, scheduled jobs"),
+    (
+        Fix::Install,
+        "install",
+        "Links, extensions, settings, safety checks",
+    ),
+    (Fix::Ssh, "ssh", SSH_STEP),
+    (Fix::BraveExt, "brave", "Brave extensions"),
+    (Fix::Backups, "backups", "Automatic backups"),
+    (Fix::GhKeys, "gh-keys", GH_KEYS_STEP),
+    (Fix::Save, "save", "Snapshots"),
+];
+const PUSH_STEP: &str = "Save to GitHub";
+
+/// The Fix page's step that fixes a problem with this fix; none for a restart or a kernel
+/// Ubuntu hasn't published, which the fixes only say.
+fn fix_step(fix: Fix) -> Option<FixStep> {
+    if fix == Fix::Push {
+        return Some(push_step());
+    }
+    let (i, (_, key, title)) = STEPS.iter().enumerate().find(|(_, (f, ..))| *f == fix)?;
+    Some(FixStep {
+        key,
+        order: i as u8,
+        name: step_name(title),
+        // These only open something: what's left is up to you.
+        yours: matches!(fix, Fix::BraveExt | Fix::Backups),
+    })
+}
+
+fn push_step() -> FixStep {
+    FixStep {
+        key: "push",
+        order: STEPS.len() as u8,
+        name: StepName::new(PUSH_STEP),
+        yours: false,
+    }
+}
+
+/// The steps the Fix page runs for these problems' steps, in its order, once each: after the
+/// snapshots are refreshed it saves to GitHub too.
+pub fn fix_plan<'a>(steps: impl IntoIterator<Item = &'a FixStep>) -> Vec<FixStep> {
+    let mut plan: Vec<FixStep> = Vec::new();
+    for s in steps {
+        if !plan.iter().any(|p| p.key == s.key) {
+            plan.push(s.clone());
+        }
+    }
+    if plan.iter().any(|p| p.key == "save") && !plan.iter().any(|p| p.key == "push") {
+        plan.push(push_step());
+    }
+    plan.sort_by_key(|p| p.order);
+    plan
+}
+
 /// A fix step's name for the window: its plain words when the title has a command in it.
 fn step_name(title: &str) -> StepName {
     StepName::maybe_plain(
@@ -2269,20 +2395,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     };
     // The steps' titles, so the terminal numbers them.
     let mut titles: Vec<StepName> = Vec::new();
-    let all = [
-        (Fix::Pull, "Changes from GitHub"),
-        (Fix::Tools, "Terminal tools"),
-        (Fix::Sources, "Apps' update sources"),
-        (Fix::App, APP_STEP),
-        (Fix::Apps, "Apps, firewall, scheduled jobs"),
-        (Fix::Install, "Links, extensions, settings, safety checks"),
-        (Fix::Ssh, SSH_STEP),
-        (Fix::BraveExt, "Brave extensions"),
-        (Fix::Backups, "Automatic backups"),
-        (Fix::GhKeys, GH_KEYS_STEP),
-        (Fix::Save, "Snapshots"),
-    ];
-    for (fix, title) in all {
+    for (fix, _, title) in STEPS {
         if f.has(fix) {
             titles.push(step_name(title));
         }
@@ -2290,7 +2403,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     let unsaved_changes = |paths: &Paths| repos(paths).iter().any(|d| !repo_state(d).is_empty());
     let may_push = unsaved_changes(paths) || f.has(Fix::Save);
     if may_push {
-        titles.push(StepName::new("Save to GitHub"));
+        titles.push(StepName::new(PUSH_STEP));
     }
     ui.event(Event::Plan(titles));
 
@@ -2546,7 +2659,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
     let push = push_options(refreshed);
     if unsaved_changes(paths) {
         x.step(
-            "Save to GitHub",
+            PUSH_STEP,
             "Commit and push this to GitHub (dot push)?",
             "Save",
             false,
@@ -3243,10 +3356,14 @@ Package files:
         // What Plain shows of a why argument: the plain twin of Why::both(text, plain), or
         // the sentence itself.
         let plain_why = |a: &str| -> Option<String> {
-            match a.trim().strip_prefix("Why::both(") {
-                Some(rest) => call_args(rest, 0).get(1).and_then(|p| literal(p)),
-                None => literal(a),
+            let a = a.trim();
+            if let Some(rest) = a.strip_prefix("Why::both(") {
+                return call_args(rest, 0).get(1).and_then(|p| literal(p));
             }
+            if let Some(rest) = a.strip_prefix("Why::one(") {
+                return call_args(rest, 0).first().and_then(|p| literal(p));
+            }
+            literal(a)
         };
         for m in row.find_iter(code) {
             let args = call_args(code, m.end());
@@ -3282,6 +3399,64 @@ Package files:
             assert!(t.chars().count() < 80, "{t}");
             assert!(crate::plain::is_plain(&t), "{t}");
         }
+    }
+
+    /// Which problems are important and which are extras, by their plain titles as the
+    /// source writes them: the rest can wait.
+    #[test]
+    fn the_important_problems_and_the_extras() {
+        let source = include_str!("check.rs");
+        let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        let (mut important, mut nice) = (Vec::new(), Vec::new());
+        for (at, _) in code.match_indices(".bad(") {
+            let args = call_args(code, at + 5);
+            let (Some(title), Some(why)) = (args.get(1), args.get(2)) else {
+                continue;
+            };
+            let title = title
+                .trim()
+                .trim_start_matches("format!(")
+                .trim_end_matches(')');
+            let title = title.trim().trim_matches('"').to_owned();
+            if why.trim_end().ends_with(".important()") {
+                important.push(title);
+            } else if why.trim_end().ends_with(".nice()") {
+                nice.push(title);
+            }
+        }
+        assert_eq!(
+            important,
+            [
+                "Your notes aren't on this computer yet",
+                "Your notes aren't on this computer yet",
+                "Your {mine} aren't checked for secrets before saving",
+                "Your name and email aren't set up for saving",
+                "Programs here can still add keys to your GitHub account",
+                "Your last backup is too old",
+                "Backups haven't started yet",
+                "Automatic backups are off",
+                "Some settings changed since they were saved",
+                "Your {mine} have changes that aren't saved yet",
+            ]
+        );
+        assert_eq!(
+            nice,
+            [
+                "Claude adds its name to your work",
+                "Files shown in the terminal miss your colours",
+                "{name}: not set up",
+            ]
+        );
+        // The other extra: Steam on the NVIDIA card, by its entry's name.
+        assert!(code.contains("e.name.starts_with(\"Steam on the NVIDIA card\")"));
+        assert!(
+            crate::apps::entries()
+                .iter()
+                .any(|e| e.name.starts_with("Steam on the NVIDIA card"))
+        );
+        assert_eq!(Why::one("a").rank, Rank::CanWait);
+        assert_eq!(Why::both("a", "b").important().rank, Rank::Important);
+        assert_eq!(APP_WHY.nice().plain, APP_WHY.plain);
     }
 
     /// A problem's plain fix is set exactly for the fixes with no button.
@@ -3336,8 +3511,12 @@ Package files:
         let source = include_str!("check.rs");
         let code = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
         // The second string argument of each bad(…) / optional(…) / missing(…) call: the
-        // string literals that end with a full stop and are followed by a fix.
-        let re = regex::Regex::new(r#""([^"]+)",\s*(?:Some\(Fix::|None\b|Fix::)"#).unwrap();
+        // string literals that end with a full stop and are followed by a fix, by
+        // themselves or in a Why with its rank.
+        let re = regex::Regex::new(
+            r#""([^"]+)",?\s*(?:\)\s*\.(?:important|nice)\(\),\s*)?(?:Some\(Fix::|None\b|Fix::)"#,
+        )
+        .unwrap();
         let sentences: Vec<&str> = re
             .captures_iter(code)
             .map(|c| c.get(1).unwrap().as_str())
@@ -3422,6 +3601,57 @@ Package files:
             "{ends:?}"
         );
         assert_eq!(ui.asked.lock().unwrap().len(), 1); // only dot install was asked about
+    }
+
+    /// Each problem names the Fix page's step that fixes it, and the plan for some problems
+    /// is those steps in the Fix page's order, once each, with Save to GitHub after the
+    /// snapshots.
+    #[test]
+    fn the_steps_for_some_problems() {
+        assert_eq!(fix_step(Fix::Restart), None, "a restart is only said");
+        assert_eq!(fix_step(Fix::NvidiaKernel), None);
+        let install = fix_step(Fix::Install).unwrap();
+        assert_eq!(install.key, "install");
+        assert_eq!(
+            install.name.shown(true),
+            "Your settings, extensions and safety checks"
+        );
+        assert!(!install.yours);
+        assert!(
+            fix_step(Fix::Backups).unwrap().yours,
+            "it only opens Backups"
+        );
+        assert!(fix_step(Fix::BraveExt).unwrap().yours);
+        let steps = [
+            Fix::Save,
+            Fix::Install,
+            Fix::Install,
+            Fix::Apps,
+            Fix::Backups,
+        ]
+        .map(|f| fix_step(f).unwrap());
+        let keys: Vec<_> = fix_plan(&steps).iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["apps", "install", "backups", "save", "push"]);
+        let push = [fix_step(Fix::Push).unwrap(), fix_step(Fix::Save).unwrap()];
+        let keys: Vec<_> = fix_plan(&push).iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["save", "push"], "Save to GitHub once, last");
+        // Every fix the Fix page runs as a step of its own has one.
+        for fix in [
+            Fix::Pull,
+            Fix::Tools,
+            Fix::Sources,
+            Fix::App,
+            Fix::Apps,
+            Fix::Install,
+            Fix::Ssh,
+            Fix::BraveExt,
+            Fix::Backups,
+            Fix::GhKeys,
+            Fix::Save,
+            Fix::Push,
+        ] {
+            assert!(fix_step(fix).is_some(), "{fix:?}");
+        }
     }
 
     /// Every fix step the window lists reads in plain words when shown in Plain mode.

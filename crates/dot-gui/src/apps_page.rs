@@ -57,7 +57,7 @@ pub(crate) fn small_look(look: &Look) -> gtk::Widget {
     }
 }
 
-fn small_tile(look: (&str, &str)) -> gtk::Box {
+pub(crate) fn small_tile(look: (&str, &str)) -> gtk::Box {
     let t = tile(look);
     t.add_css_class("small");
     if let Some(image) = t.first_child().and_downcast::<gtk::Image>() {
@@ -136,6 +136,18 @@ fn look(text: &str, looks: Looks) -> (&'static str, &'static str) {
         .find(|(words, _, _)| words.iter().any(|w| text.contains(w)))
         .map(|(_, icon, colour)| (*icon, *colour))
         .unwrap_or(("application-x-addon-symbolic", "slate"))
+}
+
+/// The details dialog's tile: an add-on's colour and icon, big.
+fn big_tile(look: (&str, &str)) -> gtk::Box {
+    let tile = tile(look);
+    tile.add_css_class("big");
+    tile.set_margin_top(6);
+    tile.set_margin_bottom(6);
+    if let Some(image) = tile.first_child().and_downcast::<gtk::Image>() {
+        image.set_pixel_size(44);
+    }
+    tile
 }
 
 /// An add-on's coloured tile with its icon.
@@ -1167,7 +1179,7 @@ impl AppsPage {
         let about = display_about(app, mode);
         let (dialog, body, actions) = details_top(
             &name,
-            &icon(app.icon.as_deref(), "application-x-executable"),
+            icon(app.icon.as_deref(), "application-x-executable").upcast_ref(),
             &about,
             details::chip(app.source),
         );
@@ -1255,7 +1267,8 @@ impl AppsPage {
         let mode = self.ui.mode();
         let (dialog, body, actions) = details_top(
             &extension_name(e, mode),
-            &icon(None, "application-x-addon-symbolic"),
+            // The same coloured tile as its card, bigger.
+            big_tile(extension_look(e)).upcast_ref(),
             &extension_about(e, mode),
             "From extensions.gnome.org",
         );
@@ -1687,7 +1700,7 @@ fn busy(buttons: &gtk::Box, spinner: &adw::Spinner, on: bool) {
 /// and an empty row for its buttons, which the caller fills.
 fn details_top(
     name: &str,
-    image: &gtk::Image,
+    picture: &gtk::Widget,
     about: &str,
     chip: &str,
 ) -> (adw::Dialog, gtk::Box, gtk::Box) {
@@ -1698,10 +1711,12 @@ fn details_top(
         .margin_end(24)
         .margin_bottom(24)
         .build();
-    image.set_pixel_size(64);
-    image.set_halign(gtk::Align::Center);
-    image.add_css_class("details-icon");
-    body.append(image);
+    if let Some(image) = picture.downcast_ref::<gtk::Image>() {
+        image.set_pixel_size(64);
+        image.add_css_class("details-icon");
+    }
+    picture.set_halign(gtk::Align::Center);
+    body.append(picture);
     body.append(
         &gtk::Label::builder()
             .label(name)

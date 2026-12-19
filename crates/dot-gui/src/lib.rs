@@ -13,6 +13,7 @@ use apps_page::Look;
 use dot_core::applist::Shelf;
 use dot_core::paths::Paths;
 use dot_core::repo::{self, Status};
+use dot_core::ui::{Mark, Rank};
 use dot_core::{check, commands};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -137,6 +138,16 @@ const CSS: &str = "
 .addon-tile.brown { background-color: #865e3c; }
 .addon-tile.yellow { background-color: #e5a50a; }
 .addon-tile.slate { background-color: #5e5c64; }
+.addon-tile.crimson { background-color: #c01c28; }
+.addon-tile.big { min-width: 84px; min-height: 84px; border-radius: 22px; }
+.status-chip.error { color: var(--error-color); background-color: color-mix(in srgb, var(--error-color) 14%, transparent); }
+progressbar.fine-bar > trough { min-height: 8px; border-radius: 4px; }
+progressbar.fine-bar > trough > progress { min-height: 8px; border-radius: 4px; background-image: none; border-color: transparent; background-color: var(--success-bg-color); }
+progressbar.fine-bar.small > trough, progressbar.fine-bar.small > trough > progress { min-height: 5px; border-radius: 3px; }
+progressbar.fine-bar.bad > trough > progress { background-image: none; background-color: var(--warning-bg-color); }
+.computer-card { padding: 16px 18px; }
+.tick-grid { padding: 12px 14px; }
+.done-chip { border-radius: 999px; padding: 3px 10px; font-size: 12px; background-color: alpha(currentColor, 0.08); }
 .addon-chip { padding: 2px 10px; border-radius: 999px; font-size: 0.85em; font-weight: 700; background-color: alpha(currentColor, 0.1); }
 .addon-chip.success { color: var(--success-color); background-color: color-mix(in srgb, var(--success-color) 14%, transparent); }
 .addon-chip.warning { color: var(--warning-color); background-color: color-mix(in srgb, var(--warning-color) 16%, transparent); }
@@ -1039,7 +1050,7 @@ impl Go {
 fn search_entries(
     mode: mode::Mode,
     apps: &[apps_page::SearchName],
-    health: &[String],
+    health: &[health::Found],
 ) -> Vec<(String, &'static str, Go, Look)> {
     let developer = mode == mode::Mode::Developer;
     let mut found: Vec<(String, &'static str, Go, Look)> = Vec::new();
@@ -1097,12 +1108,28 @@ fn search_entries(
             ));
         }
     }
-    for title in health {
+    // A fine check is green; a problem is coloured by how much it matters.
+    for c in health {
+        let (kind, look) = match (c.mark, c.rank) {
+            (Mark::Ok, _) => ("Health · Fine", ("object-select-symbolic", "green")),
+            (Mark::Info, _) => ("Health", ("dialog-information-symbolic", "slate")),
+            (Mark::Bad, Rank::Important) => (
+                "Health · Important",
+                ("emblem-important-symbolic", "crimson"),
+            ),
+            (Mark::Bad, Rank::CanWait) => {
+                ("Health · Can wait", ("dialog-warning-symbolic", "orange"))
+            }
+            (Mark::Bad, Rank::Nice) => (
+                "Health · Nice to have",
+                ("dialog-information-symbolic", "slate"),
+            ),
+        };
         found.push((
-            title.clone(),
-            "Health",
-            Go::Health(title.clone()),
-            Look::Tile("dot-health-symbolic", "red"),
+            c.title.clone(),
+            kind,
+            Go::Health(c.title.clone()),
+            Look::Tile(look.0, look.1),
         ));
     }
     found
@@ -1110,7 +1137,7 @@ fn search_entries(
 
 #[cfg(test)]
 mod tests {
-    use super::{Go, search_entries, wait_status};
+    use super::{Go, Mark, Rank, search_entries, wait_status};
     use crate::apps_page::{Look, SearchName};
     use crate::mode::Mode;
     use crate::native::{Say, identity_words, shown_message};
@@ -1128,7 +1155,24 @@ mod tests {
             name("Firefox", "App", "apps", false),
             name("htop", "Add-on", "addons", true),
         ];
-        let health = vec!["Bluetooth".to_string()];
+        let found = |title: &str, mark, rank| crate::health::Found {
+            title: title.to_owned(),
+            mark,
+            rank,
+        };
+        let health = vec![
+            found("Bluetooth", Mark::Bad, Rank::Important),
+            found(
+                "The terminal tools are installed",
+                Mark::Ok,
+                Rank::default(),
+            ),
+            found(
+                "Files shown in the terminal miss your colours",
+                Mark::Bad,
+                Rank::Nice,
+            ),
+        ];
         let titles = |mode| -> Vec<String> {
             search_entries(mode, &apps, &health)
                 .into_iter()
@@ -1154,10 +1198,31 @@ mod tests {
                 .iter()
                 .any(|e| e.0 == "Apps" && e.3 == Look::Tile("dot-apps-symbolic", "blue"))
         );
-        assert!(
+        // A Health row: green when fine, else coloured by how much it matters.
+        let look = |title: &str| {
             found
                 .iter()
-                .any(|e| e.0 == "Bluetooth" && e.3 == Look::Tile("dot-health-symbolic", "red"))
+                .find(|e| e.0 == title)
+                .map(|e| (e.1, e.3.clone()))
+                .unwrap()
+        };
+        assert_eq!(
+            look("Bluetooth"),
+            (
+                "Health · Important",
+                Look::Tile("emblem-important-symbolic", "crimson")
+            )
+        );
+        assert_eq!(
+            look("The terminal tools are installed"),
+            (
+                "Health · Fine",
+                Look::Tile("object-select-symbolic", "green")
+            )
+        );
+        assert_eq!(
+            look("Files shown in the terminal miss your colours").0,
+            "Health · Nice to have"
         );
     }
 
