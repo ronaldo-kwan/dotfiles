@@ -1917,6 +1917,10 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         check_apps(&mut f, &choices);
         check_flatpaks(&mut f, &choices, extensions.join().ok().flatten());
         check_typography(&mut f, &choices);
+        // What's left needs GitHub's answers, which can take a while on a slow network.
+        ui.event(Event::Waiting(
+            "Still asking GitHub about your keys and saved settings…".into(),
+        ));
         let gh = gh.join().ok().flatten();
         check_safety(&mut f, &choices, gh);
         let _ = fetch.join();

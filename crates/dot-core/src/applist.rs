@@ -814,8 +814,26 @@ pub fn list(f: &Facts) -> Vec<App> {
 
 /// What this computer has: the lists, what's installed, and the apps' names and icons.
 pub fn read(paths: &Paths) -> Facts {
+    // The slow questions (each one a program that reads apt's or dpkg's whole database)
+    // don't need each other's answers: asked at once, the page fills in sooner.
+    let (by_hand, launchers, desktop_needs, flatpaks) = std::thread::scope(|scope| {
+        let launchers = scope.spawn(|| {
+            let mut kinds = BTreeMap::new();
+            let (desktop, categories) = desktop_files(&mut kinds);
+            (desktop, categories, kinds)
+        });
+        let desktop_needs = scope.spawn(desktop_needs);
+        let flatpaks = scope.spawn(installed_flatpaks);
+        let by_hand: BTreeSet<String> = crate::check::by_hand(paths).into_iter().collect();
+        (
+            by_hand,
+            launchers.join().unwrap_or_default(),
+            desktop_needs.join().unwrap_or_default(),
+            flatpaks.join().unwrap_or_default(),
+        )
+    });
+    let (desktop, mut categories, mut kinds) = launchers;
     let lists = Lists::read(paths);
-    let by_hand: BTreeSet<String> = crate::check::by_hand(paths).into_iter().collect();
     let mut candidates: BTreeSet<String> = lines(&lists.ubuntu)
         .map(|l| l.id.to_owned())
         .chain(by_hand.iter().cloned())
@@ -835,10 +853,6 @@ pub fn read(paths: &Paths) -> Facts {
         .cloned()
         .collect();
     let ubuntus = crate::check::ubuntus_own(&unsure);
-    let flatpaks = installed_flatpaks();
-    let mut kinds = BTreeMap::new();
-    let (desktop, mut categories) = desktop_files(&mut kinds);
-    let desktop_needs = desktop_needs();
     let snaps = installed_snaps(&mut categories, &mut kinds);
     for id in flatpaks.keys() {
         if let Some(text) = flatpak_launcher(&paths.home, id) {

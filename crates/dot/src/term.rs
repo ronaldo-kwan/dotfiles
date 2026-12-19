@@ -205,7 +205,7 @@ impl Ui for Terminal {
             Event::Begin { .. } | Event::End { .. } => {}
             Event::Header { title, lines } => self.header(&title, &lines),
             // The window's: the terminal prints the ✘ lines a fix fixes itself.
-            Event::Fixing(_) => {}
+            Event::Fixing(_) | Event::Waiting(_) => {}
             Event::Summary(results) => self.summary(&results),
             Event::Done(m) => println!("{}{}✔{} {m}", self.indent(), s.ok, s.n),
             Event::Warn(m) => println!("{}{}!{} {m}", self.indent(), s.warn, s.n),

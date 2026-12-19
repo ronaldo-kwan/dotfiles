@@ -50,6 +50,9 @@ pub enum Event {
     Fixing(Fixing),
     /// A part of a check, with its title: "Config links".
     Section(String),
+    /// The check has looked at everything on this computer and now waits for GitHub: the
+    /// window can show what it found so far, with this sentence. The terminal says nothing.
+    Waiting(String),
     /// One line of a check: what was looked at and how it is; for a problem, why it matters
     /// in a plain sentence and what fixes it ("dot install"). `text` is the technical title
     /// (paths and lists); `plain` says the same in plain words, and `plain_fix` says what to

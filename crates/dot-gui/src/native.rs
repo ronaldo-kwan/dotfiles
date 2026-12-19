@@ -456,7 +456,7 @@ impl Page {
                 self.rows.borrow_mut().insert(id, (row, spinner));
             }
             // The terminal's box and table: the page has its own title and steps.
-            Event::Header { .. } | Event::Summary(_) => {}
+            Event::Header { .. } | Event::Summary(_) | Event::Waiting(_) => {}
             Event::End { id, outcome } => {
                 let (ended, done) = self.ended.get();
                 let done = done + usize::from(outcome == Outcome::Done);

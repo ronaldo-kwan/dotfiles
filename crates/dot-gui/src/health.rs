@@ -529,6 +529,9 @@ pub(crate) struct Health {
     /// The section shown under the tiles, by title.
     picked: RefCell<Option<String>>,
     loading: Cell<bool>,
+    /// While the check waits for GitHub: what it says. What's found so far is shown, with
+    /// no Fix yet (its steps aren't all known) and the badge left as it was.
+    waiting: RefCell<Option<String>>,
     /// The page shown while it checks: its sentence follows the mode.
     loading_page: adw::StatusPage,
     /// Asked again while it was checking: check once more after.
@@ -704,6 +707,7 @@ impl Health {
             sections: RefCell::default(),
             picked: RefCell::default(),
             loading: Cell::new(false),
+            waiting: RefCell::default(),
             loading_page: loading,
             again: Cell::new(false),
         });
@@ -783,8 +787,15 @@ impl Health {
             async move {
                 let mut events = Vec::new();
                 while let Ok(e) = rx.recv().await {
+                    // Everything on this computer is checked: show it, and the rest when
+                    // GitHub answers.
+                    if let Event::Waiting(text) = &e {
+                        h.waiting.replace(Some(text.clone()));
+                        h.render(&events);
+                    }
                     events.push(e);
                 }
+                h.waiting.replace(None);
                 h.loading.set(false);
                 h.spinner.set_visible(false);
                 h.render(&events);
@@ -845,7 +856,11 @@ impl Health {
             shown_important,
             tally.problems.len() - shown_important,
         ));
-        let can_fix = bad > 1 && !steps.is_empty();
+        let waiting = self.waiting.borrow().clone();
+        if let Some(text) = &waiting {
+            self.summary.set_label(text);
+        }
+        let can_fix = waiting.is_none() && bad > 1 && !steps.is_empty();
         self.fix_all.set_label(&fix_label(steps.len()));
         self.fix_note.set_label(&reach);
         if let Some(fix_box) = self.fix_all.parent() {
@@ -864,10 +879,13 @@ impl Health {
             },
             &yourself,
         );
-        // Only the important ones count on the badge: the rest can wait.
-        self.ui.set_badge("health", important);
-        if let Some(o) = self.ui.overview.borrow().as_ref() {
-            o.show_computer(tally);
+        // Only the important ones count on the badge: the rest can wait. Not until the
+        // check is done: a count that goes up a moment later would only alarm.
+        if waiting.is_none() {
+            self.ui.set_badge("health", important);
+            if let Some(o) = self.ui.overview.borrow().as_ref() {
+                o.show_computer(tally);
+            }
         }
         self.draw();
         self.stack.set_visible_child_name("list");
