@@ -1,5 +1,5 @@
 # The dot app that bootstrap.sh installs on a new computer: this release's .deb, used only if
 # its SHA-256 is this one. Written by scripts/pin-release.sh (docs/maintenance.md, Releases).
-tag=v3.14.0
-url=https://github.com/ronaldo-kwan/dotfiles/releases/download/v3.14.0/dotfiles_3.14.0-1_amd64.deb
-sha256=b6cde90c8c89b6badef8911b83b5cb5e76cf32749b6801f6c37e4d991ea0572c
+tag=v3.14.1
+url=https://github.com/ronaldo-kwan/dotfiles/releases/download/v3.14.1/dotfiles_3.14.1-1_amd64.deb
+sha256=3a20764655bd37ec6967b4b6bb250c4d811235591386b4516f539e2e1f5f69fc
