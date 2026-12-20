@@ -1,0 +1,31 @@
+# Storyteller (https://storyteller-platform.gitlab.io/storyteller): e-books read along with
+# their audiobooks, in your browser at http://localhost:8001. dot apps starts it with
+# `docker compose up -d` on computers with an NVIDIA card; Docker fills in ${HOME}, so it
+# works for any user name. Your library stays in ~/Documents/Storyteller, and its secret key
+# in ~/storyteller/STORYTELLER_SECRET_KEY.txt, which dot apps makes on each computer and
+# never saves here.
+name: storyteller
+services:
+  web:
+    image: registry.gitlab.com/storyteller-platform/storyteller:latest-cuda-13.1.0
+    container_name: storyteller
+    restart: unless-stopped
+    runtime: nvidia
+    volumes:
+      - ${HOME}/Documents/Storyteller:/data:rw
+    environment:
+      - STORYTELLER_SECRET_KEY_FILE=/run/secrets/secret_key
+    ports:
+      - "8001:8001"
+    secrets:
+      - secret_key
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+secrets:
+  secret_key:
+    file: ${HOME}/storyteller/STORYTELLER_SECRET_KEY.txt

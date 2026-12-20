@@ -184,13 +184,13 @@ fn new_computers(app: &App, mode: Mode) -> String {
     }
     if mode == Mode::Plain {
         match app.source {
-            Source::Maker => return "Installed for you".into(),
+            Source::Maker | Source::Docker => return "Installed for you".into(),
             Source::Ubuntu | Source::Flathub => return "Get it too".into(),
             Source::Snap | Source::Other => {}
         }
     }
     match app.source {
-        Source::Maker => "Get it: dot apps installs it".into(),
+        Source::Maker | Source::Docker => "Get it: dot apps installs it".into(),
         Source::Ubuntu => "Get it: saved in setup/apt-packages.txt".into(),
         Source::Flathub => "Get it: saved in setup/flatpaks.txt".into(),
         Source::Snap | Source::Other => "Don't get it: it's only on this computer".into(),
@@ -201,6 +201,7 @@ fn comes_from(source: Source, mode: Mode) -> &'static str {
     if mode == Mode::Plain {
         match source {
             Source::Maker => return "Its maker's own update source",
+            Source::Docker => return "Its maker's own image, run in Docker",
             Source::Ubuntu => return "Ubuntu's Repositories",
             Source::Other => return "A source you added yourself",
             Source::Flathub | Source::Snap => {}
@@ -208,6 +209,7 @@ fn comes_from(source: Source, mode: Mode) -> &'static str {
     }
     match source {
         Source::Maker => "Its maker's own update source, as a .deb",
+        Source::Docker => "Its maker's own image, as a Docker container",
         Source::Ubuntu => "Ubuntu's Repositories, as a .deb",
         Source::Flathub => "Flathub, as a Flatpak",
         Source::Snap => "The Snap Store, as a snap",
@@ -224,7 +226,8 @@ fn updates(source: Source, mode: Mode) -> Option<&'static str> {
         Source::Maker | Source::Ubuntu => Some("Every week, with the system update (apt)"),
         Source::Flathub => Some("Every week, with the system update (flatpak update)"),
         Source::Snap => Some("The Snap Store updates it by itself"),
-        Source::Other => None,
+        // The weekly update doesn't download a newer image.
+        Source::Docker | Source::Other => None,
     }
 }
 
@@ -232,6 +235,7 @@ fn updates(source: Source, mode: Mode) -> Option<&'static str> {
 pub fn chip(source: Source) -> &'static str {
     match source {
         Source::Maker => "From Their Makers",
+        Source::Docker => "In Docker",
         Source::Ubuntu => "From Ubuntu's Repositories",
         Source::Flathub => "From Flathub",
         Source::Snap => "From the Snap Store",

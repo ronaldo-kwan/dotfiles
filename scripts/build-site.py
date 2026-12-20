@@ -51,6 +51,7 @@ APP_DESCRIPTIONS = {
     "app:obs": "Screen recording and streaming",
     "app:onlyoffice": "Office suite (documents, spreadsheets, slides)",
     "app:steam": "Valve's game store",
+    "app:storyteller": "E-books read along with their audiobooks, in your browser; runs in Docker on an NVIDIA card",
 }
 
 # A name and a line for each Flatpak whose flatpaks.txt comment doesn't give one ("# Name, what it does").
@@ -96,7 +97,7 @@ LOOK = {
     "app:chrome": ("internet", "globe"), "app:brave-origin": ("internet", "shield"), "app:code": ("development", "code"),
     "app:claude": ("ai", "sparkle"), "app:claude-code": ("development", "terminal"), "app:chatgpt": ("ai", "chat"),
     "app:protonvpn": ("internet", "lock"), "app:obs": ("media", "record"), "app:onlyoffice": ("office", "doc"),
-    "app:steam": ("games", "gamepad"),
+    "app:steam": ("games", "gamepad"), "app:storyteller": ("office", "book"),
     "pkg:deja-dup": ("system", "archive"), "pkg:rclone": ("addons", "cloud"),
     "pkg:gnome-shell-extension-manager": ("system", "puzzle"), "pkg:gnome-software": ("system", "bag"),
     "pkg:gnome-software-plugin-flatpak": ("addons", "bag"), "pkg:gnome-tweaks": ("system", "sliders"),

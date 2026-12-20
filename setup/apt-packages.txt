@@ -14,5 +14,5 @@ vainfo                         # checks video hardware acceleration
 fonts-roboto                   # Roboto, the desktop font (Roboto Mono comes from dot install)
 ubuntu-restricted-extras       # codecs and Microsoft fonts, plays more kinds of video and music (asks you to accept a font licence)
 docker.io                      # Docker, for containers (Storyteller)
-docker-compose-v2              # docker compose
+docker-compose-v2              # Docker Compose, runs groups of containers (Storyteller)
 -localsend                     # LocalSend, sends files to nearby devices

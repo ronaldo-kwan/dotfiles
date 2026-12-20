@@ -64,6 +64,10 @@
     "name": "Docker without sudo (you in the docker group)"
   },
   {
+    "choice": "app:storyteller",
+    "name": "Storyteller (e-books with their audiobooks, in Docker)"
+  },
+  {
     "choice": "updates",
     "name": "weekly automatic updates (/etc/cron.weekly/system-update)"
   },

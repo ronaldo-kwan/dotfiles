@@ -325,11 +325,15 @@ pub enum Source {
     Snap,
     /// Installed from a PPA or a downloaded .deb: no list can hold it.
     Other,
+    /// A container from its maker's image, which dot apps starts in Docker
+    /// ([`apps::IN_DOCKER`]): saved by being dot apps' own.
+    Docker,
 }
 
 impl Source {
-    pub const ALL: [Source; 5] = [
+    pub const ALL: [Source; 6] = [
         Source::Maker,
+        Source::Docker,
         Source::Ubuntu,
         Source::Flathub,
         Source::Snap,
@@ -339,7 +343,7 @@ impl Source {
     /// How the choices name its apps: "app:", "pkg:", "flatpak:".
     pub fn prefix(self) -> &'static str {
         match self {
-            Source::Maker => "app:",
+            Source::Maker | Source::Docker => "app:",
             Source::Ubuntu | Source::Other => "pkg:",
             Source::Flathub => "flatpak:",
             Source::Snap => "snap:",
@@ -353,6 +357,7 @@ impl Source {
             Source::Flathub => "From Flathub",
             Source::Snap => "From the Snap Store",
             Source::Other => "From elsewhere",
+            Source::Docker => "In Docker",
         }
     }
 
@@ -368,6 +373,9 @@ impl Source {
             }
             Source::Other => {
                 "From a PPA or a downloaded .deb: a new computer can't get these from a list"
+            }
+            Source::Docker => {
+                "Containers from their makers' images, which dot apps starts; Docker keeps them running"
             }
         }
     }
@@ -390,6 +398,9 @@ pub enum Category {
     Media,
     Office,
     System,
+    /// Storyteller and what it runs on: Docker, Docker Compose and Docker's NVIDIA support
+    /// ([`STORYTELLER_GROUP`]).
+    Storyteller,
     Other,
     /// No window and no command: codecs, fonts, sounds, wallpapers, plugins.
     Codecs,
@@ -399,7 +410,7 @@ pub enum Category {
 
 impl Category {
     /// The apps' categories, in the page's order.
-    pub const APPS: [Category; 8] = [
+    pub const APPS: [Category; 9] = [
         Category::Ai,
         Category::Development,
         Category::Games,
@@ -407,6 +418,7 @@ impl Category {
         Category::Media,
         Category::Office,
         Category::System,
+        Category::Storyteller,
         Category::Other,
     ];
     /// The add-ons' (the GNOME extensions come after them).
@@ -421,6 +433,7 @@ impl Category {
             Category::Media => "Media",
             Category::Office => "Office and Notes",
             Category::System => "System",
+            Category::Storyteller => "Storyteller",
             Category::Other => "Other",
             Category::Codecs => "Codecs, Fonts and Sounds",
             Category::Tools => "Command-Line Tools",
@@ -444,6 +457,7 @@ impl Category {
             Category::Media => "media",
             Category::Office => "office",
             Category::System => "system",
+            Category::Storyteller => "storyteller",
             Category::Other => "other",
             Category::Codecs => "codecs",
             Category::Tools => "tools",
@@ -471,6 +485,22 @@ pub const MAKER_CATEGORIES: &[(&str, Category)] = &[
     ("app:onlyoffice", Category::Office),
     ("app:steam", Category::Games),
 ];
+
+/// The words of Storyteller and what it runs on, shown together on the Apps page:
+/// Storyteller, Docker, Docker Compose, and the NVIDIA Container Toolkit (its row's word is
+/// its choice, "nvidia").
+pub const STORYTELLER_GROUP: &[&str] = &[
+    "app:storyteller",
+    "pkg:docker.io",
+    "pkg:docker-compose-v2",
+    TOOLKIT,
+];
+
+/// The NVIDIA Container Toolkit's row: its word is the choice that sets it up, which also
+/// sets up the NVIDIA driver, so the row has Install but never Uninstall.
+pub const TOOLKIT: &str = "nvidia";
+/// Its package.
+pub const TOOLKIT_PACKAGE: &str = "nvidia-container-toolkit";
 
 /// A launcher's Categories (freedesktop's names) as one of the page's: the first that
 /// matches, in this order, so Boxes (System;Development) is Development.
@@ -513,6 +543,9 @@ pub fn from_section(section: &str) -> Category {
 /// with none it's an add-on (a command-line tool when it has a command). Not installed: as
 /// it was when it was here (remembered), else a guess from its Debian section.
 pub fn category_of(a: &App, f: &Facts) -> Category {
+    if STORYTELLER_GROUP.contains(&a.word.as_str()) {
+        return Category::Storyteller;
+    }
     if let Some((_, c)) = MAKER_CATEGORIES.iter().find(|(w, _)| *w == a.word) {
         return *c;
     }
@@ -625,7 +658,7 @@ impl Action {
 pub fn actions(app: &App) -> Vec<Action> {
     if !app.installed {
         vec![Action::Install]
-    } else if app.desktop_needs {
+    } else if app.desktop_needs || app.word == TOOLKIT {
         vec![]
     } else {
         vec![Action::Uninstall]
@@ -689,6 +722,10 @@ pub struct Facts {
     pub packages: BTreeSet<String>,
     /// The ones you installed yourself (check::by_hand), saved or not.
     pub by_hand: BTreeSet<String>,
+    /// Docker's containers' names (running or not).
+    pub containers: BTreeSet<String>,
+    /// This computer has an NVIDIA card: Storyteller and Docker's NVIDIA support can run.
+    pub nvidia: bool,
     /// Which of the packages Ubuntu's own archive has.
     pub ubuntus: BTreeSet<String>,
     /// The Flatpak apps installed: ID → name.
@@ -776,6 +813,60 @@ pub fn list(f: &Facts) -> Vec<App> {
                     parts.iter().map(|p| (*p).to_owned()).collect()
                 },
                 icon,
+            },
+        );
+    }
+
+    // In Docker: dot apps' own, on computers with an NVIDIA card (or where it's here).
+    for word in apps::IN_DOCKER {
+        let id = word.trim_start_matches("app:");
+        let installed = f.containers.contains(id);
+        if !f.nvidia && !installed {
+            continue;
+        }
+        let Some(st) = state(word, true, installed) else {
+            continue;
+        };
+        rows.insert(
+            (*word).to_owned(),
+            App {
+                word: (*word).to_owned(),
+                id: id.to_owned(),
+                name: names.get(word).copied().unwrap_or(word).to_owned(),
+                about: String::new(),
+                kind: String::new(),
+                source: Source::Docker,
+                state: st,
+                installed,
+                desktop_needs: false,
+                category: Category::Other,
+                elsewhere: false,
+                packages: Vec::new(),
+                icon: None,
+            },
+        );
+    }
+    // Docker's NVIDIA support, which Storyteller runs on: with Docker, on an NVIDIA computer.
+    let toolkit = f.packages.contains(TOOLKIT_PACKAGE);
+    let docker = f.packages.contains("docker.io") || words(&f.lists.ubuntu).contains("docker.io");
+    let shown = toolkit || (f.nvidia && docker);
+    if let Some(st) = state(TOOLKIT, true, toolkit).filter(|_| shown) {
+        rows.insert(
+            TOOLKIT.to_owned(),
+            App {
+                word: TOOLKIT.to_owned(),
+                id: TOOLKIT_PACKAGE.to_owned(),
+                name: "NVIDIA Container Toolkit".into(),
+                about: String::new(),
+                kind: String::new(),
+                source: Source::Maker,
+                state: st,
+                installed: toolkit,
+                desktop_needs: false,
+                category: Category::Other,
+                elsewhere: false,
+                packages: vec![TOOLKIT_PACKAGE.to_owned()],
+                icon: None,
             },
         );
     }
@@ -940,7 +1031,7 @@ pub fn list(f: &Facts) -> Vec<App> {
 pub fn read(paths: &Paths) -> Facts {
     // The slow questions (each one a program that reads apt's or dpkg's whole database)
     // don't need each other's answers: asked at once, the page fills in sooner.
-    let (by_hand, launchers, desktop_needs, (flatpaks, flatpaks_elsewhere)) =
+    let (by_hand, launchers, desktop_needs, (flatpaks, flatpaks_elsewhere), containers) =
         std::thread::scope(|scope| {
             let launchers = scope.spawn(|| {
                 let mut kinds = BTreeMap::new();
@@ -949,12 +1040,14 @@ pub fn read(paths: &Paths) -> Facts {
             });
             let desktop_needs = scope.spawn(desktop_needs);
             let flatpaks = scope.spawn(installed_flatpaks);
+            let containers = scope.spawn(crate::storyteller::container_names);
             let by_hand: BTreeSet<String> = crate::check::by_hand(paths).into_iter().collect();
             (
                 by_hand,
                 launchers.join().unwrap_or_default(),
                 desktop_needs.join().unwrap_or_default(),
                 flatpaks.join().unwrap_or_default(),
+                containers.join().unwrap_or_default(),
             )
         });
     let (desktop, mut categories, mut kinds) = launchers;
@@ -968,6 +1061,7 @@ pub fn read(paths: &Paths) -> Facts {
             .iter()
             .flat_map(|(_, p)| p.iter().map(|s| (*s).to_owned())),
     );
+    candidates.insert(TOOLKIT_PACKAGE.to_owned());
     let packages: BTreeSet<String> = candidates
         .into_iter()
         .filter(|p| apps::installed(p))
@@ -1020,6 +1114,8 @@ pub fn read(paths: &Paths) -> Facts {
         lists,
         packages,
         by_hand,
+        containers,
+        nvidia: apps::has_nvidia(),
         ubuntus,
         flatpaks,
         flatpaks_elsewhere,
@@ -1644,6 +1740,9 @@ pub fn removals(simulated: &str) -> Vec<String> {
 /// Uninstalls the app from this computer: its packages through the root helper, or the
 /// Flatpak app (its data in ~/.var/app stays).
 pub fn uninstall(app: &App, ui: &dyn Ui, root: &Root) -> Result<(), String> {
+    if app.source == Source::Docker {
+        return crate::storyteller::remove();
+    }
     if app.source == Source::Flathub {
         return flatpak(&["uninstall", "-y", "--noninteractive", &app.id]);
     }

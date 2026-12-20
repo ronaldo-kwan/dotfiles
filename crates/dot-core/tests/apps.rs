@@ -30,12 +30,16 @@ fn every_app_from_its_maker_has_its_parts() {
     let choices: Vec<&str> = apps::entries()
         .iter()
         .map(|e| e.choice)
-        .filter(|c| c.starts_with("app:"))
+        .filter(|c| c.starts_with("app:") && !apps::IN_DOCKER.contains(c))
         .collect();
     let parts: Vec<&str> = apps::APP_PARTS.iter().map(|(c, _)| *c).collect();
     assert_eq!(choices, parts);
     for (choice, packages) in apps::APP_PARTS {
         assert!(!packages.is_empty(), "{choice}");
+    }
+    // The ones in Docker are dot apps' own too.
+    for word in apps::IN_DOCKER {
+        assert!(apps::entries().iter().any(|e| e.choice == *word), "{word}");
     }
 }
 

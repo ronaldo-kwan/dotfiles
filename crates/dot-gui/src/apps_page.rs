@@ -501,7 +501,10 @@ impl AppsPage {
             .map(|a| SearchName {
                 look: match (a.category.shelf(), &a.icon) {
                     (Shelf::Apps, Some(icon)) => Look::Icon(icon.clone()),
-                    (Shelf::Apps, None) => Look::Tile("dot-apps-symbolic", "slate"),
+                    (Shelf::Apps, None) => {
+                        let (icon, colour) = app_stand_in(a);
+                        Look::Tile(icon, colour)
+                    }
                     (Shelf::AddOns, _) => {
                         let (icon, colour) = addon_look(a);
                         Look::Tile(icon, colour)
@@ -1160,12 +1163,14 @@ impl AppsPage {
         } else {
             display_about(app, mode)
         };
-        let (dialog, body, actions) = details_top(
-            &name,
-            icon(app.icon.as_deref(), "application-x-executable").upcast_ref(),
-            &about,
-            details::chip(app.source),
-        );
+        // An app without an icon of its own gets its card's tile, big.
+        let picture: gtk::Widget = if app.icon.is_none() && app.category.shelf() == Shelf::Apps {
+            big_tile(app_stand_in(app)).upcast()
+        } else {
+            icon(app.icon.as_deref(), "application-x-executable").upcast()
+        };
+        let (dialog, body, actions) =
+            details_top(&name, &picture, &about, details::chip(app.source));
         if let Some(launcher) = details::launcher(app, &self.ui.paths.home) {
             let open = gtk::Button::builder()
                 .label("Open")
@@ -1446,6 +1451,7 @@ impl AppsPage {
         let app = app.clone();
         let packages = app.packages.clone();
         let flatpak = app.source == Source::Flathub;
+        let docker = app.source == Source::Docker;
         let snap = (app.source == Source::Snap).then(|| format!("snap:{}", app.id));
         busy(buttons, spinner, true);
         glib::spawn_future_local(glib::clone!(
@@ -1462,7 +1468,7 @@ impl AppsPage {
                 } else {
                     "apt"
                 };
-                let preview = if flatpak {
+                let preview = if flatpak || docker {
                     Ok((packages.clone(), Vec::new()))
                 } else if let Some(snap) = snap {
                     // No apt here: the snap alone goes (Docker's snap stops its containers).
@@ -1518,6 +1524,11 @@ impl AppsPage {
     ) {
         let mut body = if app.source == Source::Flathub {
             flatpak_stays(&app.id, self.ui.mode())
+        } else if app.source == Source::Docker {
+            format!(
+                "This removes {}'s container and its image (several GB). Your library in Documents/Storyteller and its secret key stay, so installing it again picks up where you left off.",
+                app.name
+            )
         } else if app.source == Source::Snap {
             format!(
                 "This removes the {} snap. Snap keeps a copy of its data for 31 days (snap saved lists it), in case you install it again.",
@@ -1853,10 +1864,21 @@ fn addon_about(app: &App, mode: Mode) -> String {
     }
 }
 
-/// The tile for an app without an icon of its own: a terminal for one you use in the
-/// terminal (Claude Code), else an app grid.
+/// Tiles for the Storyteller group's rows, which have no icon of their own: (word, icon,
+/// colour).
+const GROUP_TILES: &[(&str, &str, &str)] = &[
+    ("app:storyteller", "audio-headphones-symbolic", "orange"),
+    ("pkg:docker.io", "package-x-generic-symbolic", "blue"),
+    ("pkg:docker-compose-v2", "view-grid-symbolic", "teal"),
+    (applist::TOOLKIT, "video-display-symbolic", "green"),
+];
+
+/// The tile for an app without an icon of its own: the Storyteller group's own, a
+/// terminal for one you use in the terminal (Claude Code), else an app grid.
 fn app_stand_in(app: &App) -> (&'static str, &'static str) {
-    if app.kind.to_lowercase().contains("terminal") {
+    if let Some((_, icon, colour)) = GROUP_TILES.iter().find(|(w, _, _)| *w == app.word) {
+        (icon, colour)
+    } else if app.kind.to_lowercase().contains("terminal") {
         ("utilities-terminal-symbolic", "slate")
     } else {
         ("view-app-grid-symbolic", "slate")
@@ -1959,6 +1981,7 @@ pub(crate) fn heading_note(source: Source, mode: Mode) -> Option<&'static str> {
         Source::Flathub => "From Flathub; new computers get them too",
         Source::Other => "From a source you added yourself: a new computer can't get these",
         Source::Maker | Source::Snap => source.about(),
+        Source::Docker => "Started for you, and kept running in the background",
     })
 }
 

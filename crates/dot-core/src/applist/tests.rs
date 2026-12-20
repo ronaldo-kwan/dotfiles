@@ -2,7 +2,7 @@ use super::*;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
-const UBUNTU_IDS: [&str; 4] = ["vlc", "gimp", "gnome-tweaks", "mytool"];
+const UBUNTU_IDS: [&str; 5] = ["vlc", "gimp", "gnome-tweaks", "mytool", "docker.io"];
 const FLATPAK_IDS: [&str; 3] = [
     "org.gnome.Boxes",
     "com.discordapp.Discord",
@@ -82,6 +82,7 @@ fn all_words() -> Vec<String> {
         .map(|i| format!("pkg:{i}"))
         .chain(FLATPAK_IDS.iter().map(|i| format!("flatpak:{i}")))
         .chain(MAKERS.iter().map(|m| (*m).to_owned()))
+        .chain(["app:storyteller".to_owned(), TOOLKIT.to_owned()])
         .collect()
 }
 
@@ -118,67 +119,80 @@ fn facts() -> impl Strategy<Value = Facts> {
         proptest::collection::vec(maker(), MAKERS.len()),
         choices(),
         proptest::collection::vec(any::<bool>(), SNAP_IDS.len()),
+        // An NVIDIA card; Storyteller's container; the NVIDIA Container Toolkit.
+        (any::<bool>(), any::<bool>(), any::<bool>()),
     )
-        .prop_map(|(debs, paks, makers, choices, snaps)| {
-            let mut f = Facts::default();
-            f.lists.ubuntu = "# Apps from Ubuntu\n\n".into();
-            for (id, d) in UBUNTU_IDS.iter().zip(&debs) {
-                match d.listed {
-                    1 => f.lists.ubuntu += &format!("{id}\n"),
-                    2 => f.lists.ubuntu += &format!("{id:<30} # {id} (an app)\n"),
-                    3 => f.lists.ubuntu += &format!("-{id}\n"),
-                    _ => {}
-                }
-                if d.installed {
-                    f.packages.insert((*id).into());
-                }
-                if d.by_hand {
-                    f.by_hand.insert((*id).into());
-                }
-                if d.ubuntus {
-                    f.ubuntus.insert((*id).into());
-                }
-                if d.needed {
-                    f.desktop_needs.insert((*id).into());
-                }
-                if d.desktop {
-                    f.desktop.insert(
-                        (*id).into(),
-                        (format!("The {id}"), Some(format!("{id}-icon"))),
-                    );
-                }
-            }
-            for (id, p) in FLATPAK_IDS.iter().zip(&paks) {
-                match p.listed {
-                    1 => f.lists.flatpaks += &format!("{id}\n"),
-                    2 => f.lists.flatpaks += &format!("-{id}\n"),
-                    _ => {}
-                }
-                if p.installed {
-                    f.flatpaks.insert((*id).into(), format!("{id} app"));
-                }
-                if p.elsewhere {
-                    f.flatpaks_elsewhere.insert((*id).into());
-                }
-            }
-            for (word, m) in MAKERS.iter().zip(&makers) {
-                let parts = apps::APP_PARTS.iter().find(|(c, _)| c == word).unwrap().1;
-                let n = match m.installed {
-                    0 => 0,
-                    1 => 1,
-                    _ => parts.len(),
+        .prop_map(
+            |(debs, paks, makers, choices, snaps, (nvidia, storyteller, toolkit))| {
+                let mut f = Facts {
+                    nvidia,
+                    ..Facts::default()
                 };
-                f.packages
-                    .extend(parts[..n].iter().map(|p| (*p).to_owned()));
-            }
-            for (id, here) in SNAP_IDS.iter().zip(&snaps) {
-                if *here {
-                    f.snaps.insert((*id).into(), (format!("The {id}"), None));
+                if storyteller {
+                    f.containers.insert("storyteller".into());
                 }
-            }
-            f.lists.choices = choices;
-            f
-        })
+                if toolkit {
+                    f.packages.insert(TOOLKIT_PACKAGE.into());
+                }
+                f.lists.ubuntu = "# Apps from Ubuntu\n\n".into();
+                for (id, d) in UBUNTU_IDS.iter().zip(&debs) {
+                    match d.listed {
+                        1 => f.lists.ubuntu += &format!("{id}\n"),
+                        2 => f.lists.ubuntu += &format!("{id:<30} # {id} (an app)\n"),
+                        3 => f.lists.ubuntu += &format!("-{id}\n"),
+                        _ => {}
+                    }
+                    if d.installed {
+                        f.packages.insert((*id).into());
+                    }
+                    if d.by_hand {
+                        f.by_hand.insert((*id).into());
+                    }
+                    if d.ubuntus {
+                        f.ubuntus.insert((*id).into());
+                    }
+                    if d.needed {
+                        f.desktop_needs.insert((*id).into());
+                    }
+                    if d.desktop {
+                        f.desktop.insert(
+                            (*id).into(),
+                            (format!("The {id}"), Some(format!("{id}-icon"))),
+                        );
+                    }
+                }
+                for (id, p) in FLATPAK_IDS.iter().zip(&paks) {
+                    match p.listed {
+                        1 => f.lists.flatpaks += &format!("{id}\n"),
+                        2 => f.lists.flatpaks += &format!("-{id}\n"),
+                        _ => {}
+                    }
+                    if p.installed {
+                        f.flatpaks.insert((*id).into(), format!("{id} app"));
+                    }
+                    if p.elsewhere {
+                        f.flatpaks_elsewhere.insert((*id).into());
+                    }
+                }
+                for (word, m) in MAKERS.iter().zip(&makers) {
+                    let parts = apps::APP_PARTS.iter().find(|(c, _)| c == word).unwrap().1;
+                    let n = match m.installed {
+                        0 => 0,
+                        1 => 1,
+                        _ => parts.len(),
+                    };
+                    f.packages
+                        .extend(parts[..n].iter().map(|p| (*p).to_owned()));
+                }
+                for (id, here) in SNAP_IDS.iter().zip(&snaps) {
+                    if *here {
+                        f.snaps.insert((*id).into(), (format!("The {id}"), None));
+                    }
+                }
+                f.lists.choices = choices;
+                f
+            },
+        )
 }
 
 /// Where each app should stand, worked out the long way.
@@ -229,6 +243,18 @@ fn expected(f: &Facts) -> BTreeMap<String, State> {
     for id in SNAP_IDS {
         put(format!("snap:{id}"), false, f.snaps.contains_key(id), true);
     }
+    // Storyteller: dot apps' own, on an NVIDIA computer or while its container is here.
+    let here = f.containers.contains("storyteller");
+    if f.nvidia || here {
+        put("app:storyteller".into(), true, here, true);
+    }
+    // Docker's NVIDIA support: while it's here, or on an NVIDIA computer with Docker.
+    let toolkit = f.packages.contains(TOOLKIT_PACKAGE);
+    let docker = f.packages.contains("docker.io")
+        || lines(&f.lists.ubuntu).any(|l| l.id == "docker.io" && !l.off);
+    if toolkit || (f.nvidia && docker) {
+        put(TOOLKIT.into(), true, toolkit, true);
+    }
     out
 }
 
@@ -251,6 +277,9 @@ fn after(f: &Facts, app: &App, action: Action) -> Facts {
             Source::Maker => {
                 g.packages.insert(app.packages[0].clone());
             }
+            Source::Docker => {
+                g.containers.insert(app.id.clone());
+            }
             Source::Ubuntu | Source::Other => {
                 g.packages.insert(app.id.clone());
                 g.by_hand.insert(app.id.clone());
@@ -261,6 +290,9 @@ fn after(f: &Facts, app: &App, action: Action) -> Facts {
         }
     }
     if p.uninstall {
+        if app.source == Source::Docker {
+            g.containers.remove(&app.id);
+        }
         for pkg in &app.packages {
             g.packages.remove(pkg);
             g.by_hand.remove(pkg);
@@ -284,7 +316,8 @@ proptest! {
         let mut want = expected(&f);
         // The other makers' apps are always there too, as dot apps' own.
         for a in &apps {
-            if a.source == Source::Maker && !MAKERS.contains(&a.word.as_str()) {
+            let other_maker = apps::APP_PARTS.iter().any(|(w, _)| *w == a.word);
+            if other_maker && !MAKERS.contains(&a.word.as_str()) {
                 want.entry(a.word.clone()).or_insert(a.state);
             }
         }
@@ -333,7 +366,8 @@ proptest! {
             let offered = actions(&app);
             let want_offered = if !app.installed {
                 vec![Action::Install]
-            } else if app.desktop_needs {
+            } else if app.desktop_needs || app.word == TOOLKIT {
+                // The toolkit's choice also sets up the NVIDIA driver: never left off here.
                 vec![]
             } else {
                 vec![Action::Uninstall]
@@ -344,12 +378,17 @@ proptest! {
                 let now = states(&g);
                 let want = match (action, app.state) {
                     (Action::Install, _) => Some(State::Installed),
+                    // Storyteller can't run without an NVIDIA card: once it's gone, there's
+                    // nothing to offer there.
+                    (Action::Uninstall, _) if app.source == Source::Docker && !f.nvidia => None,
                     (Action::Uninstall, State::Installed) => Some(State::UninstalledHere),
                     (Action::Uninstall, _) => None, // only here, and gone
                 };
                 prop_assert_eq!(now.get(&app.word).copied(), want, "{:?} on {:?}\n{:?}", action, app, g.lists);
                 for (w, s) in &before {
-                    if *w != app.word {
+                    // Docker's NVIDIA support is offered only with Docker.
+                    let follows = *w == TOOLKIT && app.word == "pkg:docker.io";
+                    if *w != app.word && !follows {
                         prop_assert_eq!(now.get(w), Some(s), "{:?} on {} moved {}\n{:?}", action, app.word, w, g.lists);
                     }
                 }
@@ -826,6 +865,65 @@ fn this_computers_desktop() {
 
 /// Docker's containers: running or not, and on the GPU through the nvidia runtime or a GPU
 /// request.
+#[test]
+fn storyteller_and_what_it_runs_on_are_one_group_on_the_apps_page() {
+    let mut f = Facts {
+        nvidia: true,
+        ..Facts::default()
+    };
+    f.lists.ubuntu =
+        "docker.io  # Docker, for containers (Storyteller)\ndocker-compose-v2\nvlc\n".into();
+    f.packages
+        .extend(["docker.io", "docker-compose-v2", "vlc", TOOLKIT_PACKAGE].map(String::from));
+    f.containers.insert("storyteller".into());
+    f.commands
+        .extend(["docker.io", "docker-compose-v2"].map(String::from));
+    let apps = list(&f);
+    let group: BTreeSet<&str> = apps
+        .iter()
+        .filter(|a| a.category == Category::Storyteller)
+        .map(|a| a.word.as_str())
+        .collect();
+    assert_eq!(
+        group,
+        BTreeSet::from([
+            "app:storyteller",
+            "nvidia",
+            "pkg:docker-compose-v2",
+            "pkg:docker.io"
+        ])
+    );
+    assert_eq!(Category::Storyteller.shelf(), Shelf::Apps, "not an add-on");
+    let st = apps.iter().find(|a| a.word == "app:storyteller").unwrap();
+    assert_eq!(
+        (st.source, st.state, st.name.as_str()),
+        (Source::Docker, State::Installed, "Storyteller")
+    );
+    assert_eq!(st.kind, "E-books with their audiobooks");
+    assert_eq!(actions(st), [Action::Uninstall]);
+    // The toolkit can be installed from here, never left off: its choice is the driver's too.
+    let tk = apps.iter().find(|a| a.word == TOOLKIT).unwrap();
+    assert!(actions(tk).is_empty());
+    assert_eq!(tk.kind, "Lets Docker use the graphics card");
+    let mut g = f.clone();
+    g.packages.remove(TOOLKIT_PACKAGE);
+    let tk = list(&g).into_iter().find(|a| a.word == TOOLKIT).unwrap();
+    assert_eq!(actions(&tk), [Action::Install]);
+    // VLC stays where it was.
+    assert_ne!(
+        apps.iter().find(|a| a.word == "pkg:vlc").unwrap().category,
+        Category::Storyteller
+    );
+    // Without an NVIDIA card, nothing to offer until it's here.
+    let mut h = f.clone();
+    h.nvidia = false;
+    h.containers.clear();
+    h.packages.remove(TOOLKIT_PACKAGE);
+    let words: Vec<String> = list(&h).into_iter().map(|a| a.word).collect();
+    assert!(!words.contains(&"app:storyteller".to_owned()));
+    assert!(!words.contains(&TOOLKIT.to_owned()));
+}
+
 #[test]
 fn docker_containers() {
     let inspected = "\

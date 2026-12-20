@@ -122,7 +122,14 @@ pub const APP_KINDS: &[(&str, &str)] = &[
     ("app:claude-code", "Coding assistant in the terminal"),
     ("app:protonvpn", "VPN"),
     ("app:steam", "Game store"),
+    ("app:storyteller", "E-books with their audiobooks"),
+    // The NVIDIA Container Toolkit's row, named by its choice (applist::TOOLKIT).
+    ("nvidia", "Lets Docker use the graphics card"),
 ];
+
+/// The apps from their makers that run in Docker, with no package: their rows come from
+/// Docker's containers, not apt.
+pub const IN_DOCKER: &[&str] = &["app:storyteller"];
 
 /// The tools to build the dot app, from setup/dev-packages.txt (the "dev" choice).
 pub fn dev_packages(setup: &Path) -> Vec<String> {
@@ -250,6 +257,13 @@ pub fn entries() -> Vec<Entry> {
             Check::By(|a| Apps::check_docker_group(a)),
             Apps::setup_docker_group,
             "Set up"
+        ),
+        // After Docker's setup jobs: it runs in Docker, on the NVIDIA card.
+        entry!(
+            "app:storyteller",
+            "Storyteller (e-books with their audiobooks, in Docker)",
+            Check::By(|a| Apps::check_storyteller(a)),
+            Apps::install_storyteller
         ),
         entry!(
             "updates",
@@ -409,6 +423,11 @@ const PLAIN: &[(&str, &str, &str)] = &[
         "Docker without sudo (you in the docker group)",
         "Docker without a password",
         "Run Docker without typing your password each time",
+    ),
+    (
+        "Storyteller (e-books with their audiobooks, in Docker)",
+        "Storyteller",
+        "Reads e-books along with their audiobooks, in your browser",
     ),
     (
         "weekly automatic updates (/etc/cron.weekly/system-update)",
@@ -819,6 +838,77 @@ impl<'a> Apps<'a> {
         }
         let groups = std::fs::read_to_string("/etc/group").unwrap_or_default();
         (done_if(in_group(&groups, "docker", &user_name())), vec![])
+    }
+
+    fn check_storyteller(&self) -> (Status, Vec<String>) {
+        if !has_nvidia() {
+            return (
+                Status::NotNeeded,
+                vec!["not needed: its image needs an NVIDIA graphics card".into()],
+            );
+        }
+        if !self.wants_docker() {
+            return (
+                Status::NotNeeded,
+                vec!["not needed: Docker isn't installed".into()],
+            );
+        }
+        (done_if(crate::storyteller::is_here()), vec![])
+    }
+
+    /// Makes its secret key on this computer (never saved), then starts it in the
+    /// background: the image is several GB.
+    fn install_storyteller(&self) -> Result<(), String> {
+        use crate::storyteller as st;
+        let home = &self.ctx.paths.home;
+        let compose = self.setup().join(st::COMPOSE);
+        if !compose.is_file() {
+            return Err(format!("{} isn't there", compose.display()));
+        }
+        if self.ctx.dry_run {
+            self.line(format!(
+                "would make its secret key, if there isn't one: {}",
+                st::key_file(home).display()
+            ));
+            self.line(format!(
+                "would start it in the background: docker compose -f {} up -d",
+                compose.display()
+            ));
+            return Ok(());
+        }
+        let compose_ok = st::docker(&["compose", "version"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !compose_ok {
+            return Err(
+                "Docker Compose isn't working: install Docker and Docker Compose (docker.io, docker-compose-v2) first".into(),
+            );
+        }
+        let settings = std::fs::read_to_string(DOCKER_SETTINGS).unwrap_or_default();
+        if !installed("nvidia-container-toolkit") || !docker_has_nvidia(&settings) {
+            return Err(
+                "Docker can't use the NVIDIA card yet: set up Docker on the NVIDIA card (the NVIDIA driver choice) first".into(),
+            );
+        }
+        if st::make_key(home)? {
+            self.ctx.did(format!(
+                "made its secret key: {} (only on this computer)",
+                st::key_file(home).display()
+            ));
+        }
+        st::start(&self.setup(), home)?;
+        self.line(format!(
+            "downloading and starting in the background (the image is several GB); it opens at {} when it's ready",
+            st::ADDRESS
+        ));
+        self.ctx.note(format!(
+            "what Docker says: {}",
+            st::log_file(home).display()
+        ));
+        Ok(())
     }
 
     fn setup_docker_group(&self) -> Result<(), String> {

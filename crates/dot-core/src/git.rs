@@ -223,6 +223,7 @@ pub fn change_name(path: &str, note: bool) -> String {
         "setup/apps/monitors.xml" => "Displays",
         p if p.starts_with("setup/apps/obsidian/") => "Obsidian settings",
         p if p.starts_with("setup/apps/qBittorrent/") => "qBittorrent settings",
+        "setup/apps/storyteller/compose.yaml" => "Storyteller settings",
         p if p.starts_with("setup/wallpaper") => "Wallpaper",
         _ => file,
     };
