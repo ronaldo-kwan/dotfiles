@@ -195,3 +195,7 @@ command -v batcat >/dev/null && alias bat='batcat'
 
 # ble.sh: turn it on (must stay at the very end)
 [[ ! ${BLE_VERSION-} ]] || ble-attach
+
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
