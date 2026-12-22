@@ -310,7 +310,8 @@ find_iso() {
 answers() {
   local hash kb tz
   hash="$(openssl passwd -6 "$GUEST_PASS")"
-  kb="$(localectl status 2>/dev/null | awk -F': ' '/X11 Layout/ {print $2; exit}')"
+  # The first keyboard layout, if there are more ("us,de"): the installer takes one.
+  kb="$(localectl status 2>/dev/null | awk -F': ' '/X11 Layout/ {print $2; exit}')"; kb="${kb%%,*}"
   tz="$(timedatectl show -p Timezone --value 2>/dev/null)"
   mkdir -p "$1"
   printf 'instance-id: %s-%s\n' "$VM" "$(date +%s)" > "$1/meta-data"
@@ -326,7 +327,7 @@ autoinstall:
     username: $GUEST_USER
     password: '$hash'
   locale: ${LANG:-en_US.UTF-8}
-  keyboard: {layout: ${kb:-us}}
+  keyboard: {layout: '${kb:-us}'}   # in quotes: Norway's no is false in YAML
   timezone: ${tz:-UTC}
   storage: {layout: {name: direct}}
   updates: security

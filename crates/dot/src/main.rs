@@ -11,6 +11,34 @@
 //! Its arguments are read by hand, not with clap: the help and the errors are dot's own
 //! (the same as the bash dot's were).
 
+#![deny(clippy::print_stdout, clippy::print_stderr)] // say!, below
+
+/// Prints a line, as println! does, but when no one reads it any more (`dot install | head`,
+/// a closed terminal) dot carries on: println! stops the program right there, halfway
+/// through whatever it was setting up.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
+/// `say!` without the new line at the end.
+macro_rules! say_as_is {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout(), $($text)*);
+    }};
+}
+
+/// `say!`, for errors and hints.
+macro_rules! say_err {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod term;
 
 use dot_core::commands::{self, Command as DotCommand};
@@ -32,7 +60,7 @@ fn main() -> ExitCode {
     match cmd {
         "" => no_command(&s),
         "-h" | "--help" => {
-            print!("{}", commands::usage(&s));
+            say_as_is!("{}", commands::usage(&s));
             ExitCode::SUCCESS
         }
         "-V" | "--version" => version(),
@@ -51,7 +79,7 @@ fn main() -> ExitCode {
             match dot_core::snapshot::write(&paths, &dir).result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("snapshot: {e}");
+                    say_err!("snapshot: {e}");
                     ExitCode::FAILURE
                 }
             }
@@ -68,7 +96,7 @@ fn main() -> ExitCode {
         _ => match commands::find(cmd) {
             Some(c) if rest.iter().any(|a| a == "-h" || a == "--help") => {
                 // Before anything runs: a command would take --help as an unknown option.
-                print!("{}", commands::details(c, &s));
+                say_as_is!("{}", commands::details(c, &s));
                 ExitCode::SUCCESS
             }
             Some(c) => run(c, rest, &s),
@@ -100,22 +128,23 @@ fn no_command(s: &Style) -> ExitCode {
         });
         match opened {
             Ok(_) => {
-                println!(
+                say!(
                     "{}Opening the dotfiles window… (dot help: the commands for here){}",
-                    s.dim, s.n
+                    s.dim,
+                    s.n
                 );
                 return ExitCode::SUCCESS;
             }
             Err(e) => err(s, &format!("couldn't open the window: {e}")),
         }
     }
-    println!();
+    say!();
     if let Ok(paths) = Paths::discover() {
         for status in repo::statuses(&paths) {
-            println!("{}", status.line(s));
+            say!("{}", status.line(s));
         }
     }
-    print!("{}", commands::usage(s));
+    say_as_is!("{}", commands::usage(s));
     ExitCode::SUCCESS
 }
 
@@ -140,23 +169,41 @@ fn version() -> ExitCode {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     });
     match dotfiles {
-        Some(d) => println!("dot {} (dotfiles {d})", dot_core::VERSION),
-        None => println!("dot {}", dot_core::VERSION),
+        Some(d) => say!("dot {} (dotfiles {d})", dot_core::VERSION),
+        None => say!("dot {}", dot_core::VERSION),
     }
     ExitCode::SUCCESS
 }
 
+/// Ctrl+C: stops dot, and brings back the cursor, which a question hides while it waits
+/// (the terminal would stay without one). During a restart's countdown it means: stay.
+fn on_ctrl_c() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _ = ctrlc::set_handler(|| {
+        if dot_core::fresh::COUNTING_DOWN.load(Relaxed) {
+            dot_core::fresh::STAY.store(true, Relaxed);
+            return;
+        }
+        let term = dialoguer::console::Term::stderr();
+        if term.is_term() {
+            let _ = term.show_cursor();
+        }
+        std::process::exit(130);
+    });
+}
+
 /// Runs one of dot's commands.
 fn run(c: &DotCommand, rest: &[String], s: &Style) -> ExitCode {
+    on_ctrl_c();
     match c.name {
         "help" => match rest.first() {
             None => {
-                print!("{}", commands::usage(s));
+                say_as_is!("{}", commands::usage(s));
                 ExitCode::SUCCESS
             }
             Some(name) => match commands::find(name) {
                 Some(c) => {
-                    print!("{}", commands::details(c, s));
+                    say_as_is!("{}", commands::details(c, s));
                     ExitCode::SUCCESS
                 }
                 None => usage_error(s, &format!("no command called {name}"), None),
@@ -238,7 +285,7 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
     }
     // Config files are links, so they're live already; settings, extensions and new links
     // need dot install. New apps need dot apps.
-    println!();
+    say!();
     let asked = |text: &str, yes| {
         ui.ask(Question::YesNo {
             text: text.into(),
@@ -408,14 +455,6 @@ fn fresh(rest: &[String], s: &Style) -> ExitCode {
     let Some(paths) = paths_or_say(s) else {
         return ExitCode::FAILURE;
     };
-    // Ctrl+C during the restart's countdown: stay. (Before it, it stops dot as usual.)
-    let _ = ctrlc::set_handler(|| {
-        if dot_core::fresh::COUNTING_DOWN.load(std::sync::atomic::Ordering::Relaxed) {
-            dot_core::fresh::STAY.store(true, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            std::process::exit(130);
-        }
-    });
     let ui = term::Terminal::new(o.yes);
     o.yes = ui.yes_all;
     let root = dot_core::root::Root::new(o.dry_run);
@@ -490,11 +529,11 @@ fn unknown(cmd: &str, s: &Style) -> ExitCode {
 }
 
 fn err(s: &Style, msg: &str) {
-    eprintln!("{}✘{} {msg}", s.err, s.n);
+    say_err!("{}✘{} {msg}", s.err, s.n);
 }
 
 fn hint(s: &Style, msg: &str) {
-    eprintln!("  {}{msg}{}", s.dim, s.n);
+    say_err!("  {}{msg}{}", s.dim, s.n);
 }
 
 /// A wrong command line: says so, and where to look; exit code 2.
@@ -508,20 +547,20 @@ fn usage_error(s: &Style, msg: &str, command: Option<&str>) -> ExitCode {
 /// `dot commands --json | --names | --bash-completion`.
 fn commands_out(rest: &[String]) -> ExitCode {
     match rest.first().map(String::as_str) {
-        Some("--json") => print!("{}", commands::json()),
+        Some("--json") => say_as_is!("{}", commands::json()),
         Some("--names") => {
             for c in commands::COMMANDS {
-                println!("{}", c.name);
+                say!("{}", c.name);
             }
         }
-        Some("--bash-completion") => print!("{}", commands::bash_completion()),
+        Some("--bash-completion") => say_as_is!("{}", commands::bash_completion()),
         // What dot apps sets up, for the website (site/apps.json).
         Some("--apps-json") => {
             let apps: Vec<serde_json::Value> = dot_core::apps::entries()
                 .iter()
                 .map(|e| serde_json::json!({ "choice": e.choice, "name": e.name }))
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&apps).expect("JSON"));
+            say!("{}", serde_json::to_string_pretty(&apps).expect("JSON"));
         }
         _ => {
             return usage_error(
@@ -541,7 +580,7 @@ fn gui() -> ExitCode {
 
 #[cfg(not(feature = "gui"))]
 fn gui() -> ExitCode {
-    eprintln!("dot: this build has no window (built without the gui feature)");
+    say_err!("dot: this build has no window (built without the gui feature)");
     ExitCode::from(2)
 }
 
@@ -586,7 +625,7 @@ fn helper_ping(rest: &[String]) -> ExitCode {
     match result {
         Ok((Some((version, uid)), Event::Exit { code: 0 })) => {
             let who = if uid == 0 { "root" } else { "not root" };
-            println!("✔ the helper answered: version {version}, running as {who} (uid {uid})");
+            say!("✔ the helper answered: version {version}, running as {who} (uid {uid})");
             if !apt_update {
                 return ExitCode::SUCCESS;
             }
@@ -596,7 +635,7 @@ fn helper_ping(rest: &[String]) -> ExitCode {
                 packages: vec![],
             };
             if dot_core::root::Root::new(false).run(&ui, update) {
-                println!("✔ apt-get update ran as root, through the helper");
+                say!("✔ apt-get update ran as root, through the helper");
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

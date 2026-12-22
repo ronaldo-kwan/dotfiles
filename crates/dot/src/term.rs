@@ -18,7 +18,7 @@ pub struct Terminal {
     steps: Cell<usize>,
     step: Cell<usize>,
     step_start: Cell<Option<Instant>>,
-    start: Instant,
+    start: Cell<Instant>,
 }
 
 impl Terminal {
@@ -29,7 +29,7 @@ impl Terminal {
             steps: Cell::new(0),
             step: Cell::new(0),
             step_start: Cell::new(None),
-            start: Instant::now(),
+            start: Cell::new(Instant::now()),
         }
     }
 
@@ -53,8 +53,8 @@ impl Terminal {
             .unwrap_or(0);
         let bar = "─".repeat(w + 4);
         let pad = |text: &str| " ".repeat(w - text.chars().count());
-        println!("\n{}╭{bar}╮{}", s.acc, s.n);
-        println!(
+        say!("\n{}╭{bar}╮{}", s.acc, s.n);
+        say!(
             "{}│{}  {}{title}{}{}  {}│{}",
             s.acc,
             s.n,
@@ -65,9 +65,9 @@ impl Terminal {
             s.n
         );
         for l in lines {
-            println!("{}│{}  {l}{}  {}│{}", s.acc, s.n, pad(l), s.acc, s.n);
+            say!("{}│{}  {l}{}  {}│{}", s.acc, s.n, pad(l), s.acc, s.n);
         }
-        println!("{}╰{bar}╯{}", s.acc, s.n);
+        say!("{}╰{bar}╯{}", s.acc, s.n);
     }
 
     /// The table of steps at the end, and how it went.
@@ -79,7 +79,7 @@ impl Terminal {
             .max()
             .unwrap_or(0)
             .min(46);
-        println!("\n{}{}── Summary {}{}", s.acc, s.b, "─".repeat(w + 2), s.n);
+        say!("\n{}{}── Summary {}{}", s.acc, s.b, "─".repeat(w + 2), s.n);
         let mut failed = 0;
         for (title, outcome, secs) in results {
             let title: String = if title.chars().count() > w {
@@ -104,17 +104,19 @@ impl Terminal {
                 }
             };
             let pad = " ".repeat(w - title.chars().count());
-            println!("  {col}{icon}{} {title}{pad}  {}{word}{}", s.n, s.dim, s.n);
+            say!("  {col}{icon}{} {title}{pad}  {}{word}{}", s.n, s.dim, s.n);
         }
-        let took = time(self.start.elapsed().as_secs());
+        let took = time(self.start.get().elapsed().as_secs());
         if failed > 0 {
             let steps = if failed == 1 { "step" } else { "steps" };
-            println!(
+            say!(
                 "\n{}{}✘ {failed} {steps} failed.{} Fix the cause (see its messages above) and run it again;\n  finished parts are skipped. Took {took}.",
-                s.err, s.b, s.n
+                s.err,
+                s.b,
+                s.n
             );
         } else {
-            println!("\n{}{}✔ All done{} in {took}.", s.ok, s.b, s.n);
+            say!("\n{}{}✔ All done{} in {took}.", s.ok, s.b, s.n);
         }
     }
 
@@ -124,24 +126,29 @@ impl Terminal {
 
     fn preview(&self, p: &Preview) {
         let s = &self.s;
-        println!(
+        say!(
             "\n{}{}{}  {}\"{}\"{}",
-            s.b, p.name, s.n, s.dim, p.message, s.n
+            s.b,
+            p.name,
+            s.n,
+            s.dim,
+            p.message,
+            s.n
         );
         if p.files.is_empty() {
-            println!("  {}(commits not on GitHub yet){}", s.dim, s.n);
+            say!("  {}(commits not on GitHub yet){}", s.dim, s.n);
             return;
         }
         for line in p.files.iter().take(12) {
-            println!("  {}", self.status_line(line));
+            say!("  {}", self.status_line(line));
         }
         if p.files.len() > 12 {
-            println!("  {}… and {} more{}", s.dim, p.files.len() - 12, s.n);
+            say!("  {}… and {} more{}", s.dim, p.files.len() - 12, s.n);
         }
         if let Some((diff, all)) = &p.diff {
             let lines = git::diff_lines(diff, 40, all, s);
             if !lines.is_empty() {
-                println!("  {}What changed:{}\n{}", s.dim, s.n, lines.join("\n"));
+                say!("  {}What changed:{}\n{}", s.dim, s.n, lines.join("\n"));
             }
         }
     }
@@ -163,7 +170,7 @@ impl Terminal {
     fn said(&self, text: &str, yes: bool) {
         let s = &self.s;
         let answer = if yes { "yes" } else { "no" };
-        println!("    {}?{} {text} {}› {answer}{}", s.acc, s.n, s.dim, s.n);
+        say!("    {}?{} {text} {}› {answer}{}", s.acc, s.n, s.dim, s.n);
     }
 }
 
@@ -171,11 +178,17 @@ impl Ui for Terminal {
     fn event(&self, event: Event) {
         let s = &self.s;
         match event {
-            Event::Plan(steps) => self.steps.set(steps.len()),
+            // One command can follow another here (dot pull, then dot install and dot apps):
+            // each counts its own steps and its own time.
+            Event::Plan(steps) => {
+                self.steps.set(steps.len());
+                self.step.set(0);
+                self.start.set(Instant::now());
+            }
             Event::Begin { label, .. } if self.steps.get() > 0 => {
                 self.step.set(self.step.get() + 1);
                 self.step_start.set(Some(Instant::now()));
-                println!(
+                say!(
                     "\n{}{}[{}/{}] {}{}{label}{}",
                     s.acc,
                     s.b,
@@ -194,37 +207,37 @@ impl Ui for Terminal {
                     String::new()
                 };
                 match outcome {
-                    Outcome::Done => println!("    {}✔ done{}{when}", s.ok, s.n),
-                    Outcome::Skipped(why) => println!("    {}↷ skipped:{} {why}", s.warn, s.n),
-                    Outcome::Failed(why) => println!("    {}✘ failed ({why}){}{when}", s.err, s.n),
+                    Outcome::Done => say!("    {}✔ done{}{when}", s.ok, s.n),
+                    Outcome::Skipped(why) => say!("    {}↷ skipped:{} {why}", s.warn, s.n),
+                    Outcome::Failed(why) => say!("    {}✘ failed ({why}){}{when}", s.err, s.n),
                 }
             }
             Event::Begin { id, label, .. } if id == "snapshot" && Terminal::interactive() => {
-                println!("{}{label}…{}", s.dim, s.n);
+                say!("{}{label}…{}", s.dim, s.n);
             }
             Event::Begin { .. } | Event::End { .. } => {}
             Event::Header { title, lines } => self.header(&title, &lines),
             // The window's: the terminal prints the ✘ lines a fix fixes itself.
             Event::Fixing(_) | Event::Waiting(_) => {}
             Event::Summary(results) => self.summary(&results),
-            Event::Done(m) => println!("{}{}✔{} {m}", self.indent(), s.ok, s.n),
-            Event::Warn(m) => println!("{}{}!{} {m}", self.indent(), s.warn, s.n),
-            Event::Error(m) => eprintln!("{}✘{} {m}", s.err, s.n),
-            Event::Hint(m) => eprintln!("  {}{m}{}", s.dim, s.n),
+            Event::Done(m) => say!("{}{}✔{} {m}", self.indent(), s.ok, s.n),
+            Event::Warn(m) => say!("{}{}!{} {m}", self.indent(), s.warn, s.n),
+            Event::Error(m) => say_err!("{}✘{} {m}", s.err, s.n),
+            Event::Hint(m) => say_err!("  {}{m}{}", s.dim, s.n),
             // A command's own output inside a step (apt's, through the root helper): dimmed
             // and set in, under the step's lines.
             Event::Output(t) if self.step_start.get().is_some() => {
-                println!("      {}│ {t}{}", s.dim, s.n);
+                say!("      {}│ {t}{}", s.dim, s.n);
             }
-            Event::Text(t) | Event::Output(t) => println!("{t}"),
-            Event::Line(l) | Event::Changed(l) => println!("    {l}"),
+            Event::Text(t) | Event::Output(t) => say!("{t}"),
+            Event::Line(l) | Event::Changed(l) => say!("    {l}"),
             Event::Preview(previews) => {
                 for p in &previews {
                     self.preview(p);
                 }
-                println!();
+                say!();
             }
-            Event::Section(title) => println!("\n{}{}{title}{}", s.acc, s.b, s.n),
+            Event::Section(title) => say!("\n{}{}{title}{}", s.acc, s.b, s.n),
             Event::Check {
                 mark,
                 text,
@@ -234,15 +247,15 @@ impl Ui for Terminal {
             } => {
                 let fix = fix.map_or_else(String::new, |f| format!(" {}→ {f}{}", s.dim, s.n));
                 match mark {
-                    Mark::Ok => println!("  {}✔{} {text}", s.ok, s.n),
-                    Mark::Bad => println!("  {}✘{} {text}{fix}", s.err, s.n),
-                    Mark::Info => println!("  {}–{} {text}", s.dim, s.n),
+                    Mark::Ok => say!("  {}✔{} {text}", s.ok, s.n),
+                    Mark::Bad => say!("  {}✘{} {text}{fix}", s.err, s.n),
+                    Mark::Info => say!("  {}–{} {text}", s.dim, s.n),
                 }
                 // A problem's why, dim under it.
                 if mark == Mark::Bad
                     && let Some(why) = why
                 {
-                    println!("    {}{why}{}", s.dim, s.n);
+                    say!("    {}{why}{}", s.dim, s.n);
                 }
             }
         }
@@ -269,19 +282,21 @@ impl Ui for Terminal {
             }
             Question::Checklist { title, items, done } => {
                 if !Terminal::interactive() {
-                    eprintln!(
+                    say_err!(
                         "  {}No terminal to ask in: dot apps --yes sets up everything without asking{}",
-                        self.s.dim, self.s.n
+                        self.s.dim,
+                        self.s.n
                     );
                     return Answer::Cancel;
                 }
                 let s = &self.s;
-                println!(
+                say!(
                     "\n{}{title}{}: Space ticks or unticks, Enter starts.",
-                    s.b, s.n
+                    s.b,
+                    s.n
                 );
                 if !done.is_empty() {
-                    println!("{}Already done: {}{}", s.dim, done.join(", "), s.n);
+                    say!("{}Already done: {}{}", s.dim, done.join(", "), s.n);
                 }
                 let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
                 let ticked = vec![true; labels.len()];
@@ -301,9 +316,12 @@ impl Ui for Terminal {
                     return Answer::Cancel; // asked again next time, in a terminal
                 }
                 let s = &self.s;
-                println!(
+                say!(
                     "\n  {}Your name and email for git commits{} {}(asked once on this computer; Enter keeps it){}",
-                    s.b, s.n, s.dim, s.n
+                    s.b,
+                    s.n,
+                    s.dim,
+                    s.n
                 );
                 let ask = |prompt: &str, initial: &str| {
                     dialoguer::Input::<String>::with_theme(&theme)
@@ -320,9 +338,10 @@ impl Ui for Terminal {
             }
             Question::Save { mut message } => {
                 if !Terminal::interactive() {
-                    eprintln!(
+                    say_err!(
                         "  {}No terminal to ask in: dot push --yes saves without asking{}",
-                        self.s.dim, self.s.n
+                        self.s.dim,
+                        self.s.n
                     );
                     return Answer::Cancel;
                 }
@@ -367,5 +386,33 @@ fn time(secs: u64) -> String {
         format!("{secs}s")
     } else {
         format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dot_core::ui::StepName;
+
+    /// Bug: after dot pull applied the changes (12 steps), its dot apps counted on from
+    /// there: "[13/5]".
+    #[test]
+    fn each_command_counts_its_own_steps() {
+        let ui = Terminal::new(false);
+        for steps in [3, 2] {
+            ui.event(Event::Plan(vec![StepName::new("x"); steps]));
+            for n in 1..=steps {
+                ui.event(Event::Begin {
+                    id: n.to_string(),
+                    label: "x".into(),
+                    plain: None,
+                });
+                assert_eq!((ui.step.get(), ui.steps.get()), (n, steps));
+                ui.event(Event::End {
+                    id: n.to_string(),
+                    outcome: Outcome::Done,
+                });
+            }
+        }
     }
 }

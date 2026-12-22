@@ -433,6 +433,14 @@ a = yaml.safe_load(open(sys.argv[1]))["autoinstall"]
 assert a["identity"]["username"] == "tester" and a["shutdown"] == "poweroff", a
 assert any("qemu-guest-agent" in c for c in a["late-commands"]) and len(a["late-commands"]) == 4, a["late-commands"]' "$T/vm/answers/user-data"
 fi
+# keyboard <X11 layouts>: the layout the installer's answers give for them.
+keyboard() {
+  mkdir -p "$T/vm/bin"; printf '#!/bin/sh\necho "   X11 Layout: %s"\n' "$1" > "$T/vm/bin/localectl"; chmod +x "$T/vm/bin/localectl"
+  PATH="$T/vm/bin:$PATH" vm answers "$T/vm/keyboard"
+  sed -n "s/^  keyboard: \({[^}]*}\).*/\1/p" "$T/vm/keyboard/user-data"
+}
+t "test-vm: two keyboard layouts give the first" same "$(keyboard us,de)" "{layout: 'us'}"
+t "test-vm: Norway's keyboard isn't YAML's false" same "$(keyboard no)" "{layout: 'no'}"
 
 # The download cache: the disk is formatted only when blank, and apt's folder goes on it.
 mount_script="$(vm cache_mount_script)"

@@ -171,3 +171,96 @@ fn helper_ping_says_so_when_there_is_no_helper() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("didn't answer"));
 }
+
+/// Bug: `dot help | head -1` said "thread 'main' panicked … Broken pipe", and dot install
+/// stopped halfway through its steps when what read its output went away.
+#[test]
+fn it_carries_on_when_no_one_reads_its_output() {
+    let (t, _) = home();
+    for args in [&["help"][..], &["commands", "--json"], &["no-such-command"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = common::dot()
+            .args(args)
+            .env("HOME", t.path())
+            .env_remove("DOTFILES")
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
+            .status()
+            .unwrap();
+        let expected = if args[0] == "no-such-command" { 2 } else { 0 };
+        assert_eq!(status.code(), Some(expected), "{args:?}");
+    }
+}
+
+/// Bug: Ctrl+C at a question left the terminal without a cursor.
+#[test]
+fn ctrl_c_at_a_question_brings_the_cursor_back() {
+    let (t, dotfiles) = home();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dotfiles)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .env("HOME", t.path())
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    };
+    let github = t.path().join("github.git");
+    git(&["init", "-q", "-b", "main"]);
+    git(&["init", "-q", "--bare", github.to_str().unwrap()]);
+    git(&["remote", "add", "origin", github.to_str().unwrap()]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "x"]);
+    git(&["push", "-q", "-u", "origin", "main"]);
+    std::fs::write(dotfiles.join("new.txt"), "new\n").unwrap();
+    // A terminal of its own: Ctrl+C once the question is there, then what dot printed.
+    let in_a_terminal = r#"
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], ["dot", "push", "--no-snapshot"])
+out, pressed, end = b"", False, time.time() + 30
+while time.time() < end:
+    if not select.select([fd], [], [], 0.2)[0]:
+        if not pressed and b"Change the message" in out:
+            os.write(fd, b"\x03")
+            pressed = True
+        continue
+    try:
+        out += os.read(fd, 65536)
+    except OSError:
+        break
+else:
+    os.kill(pid, 9)
+os.waitpid(pid, 0)
+assert pressed, out
+hidden, shown = out.rfind(b"\x1b[?25l"), out.rfind(b"\x1b[?25h")
+assert 0 <= hidden < shown, out[-200:]
+"#;
+    let app = common::dot();
+    let mut python = std::process::Command::new("python3");
+    python
+        .args(["-I", "-c", in_a_terminal])
+        .arg(app.get_program())
+        .env("HOME", t.path())
+        .env("TERM", "xterm-256color")
+        .env_remove("DOTFILES")
+        .env_remove("YES_ALL");
+    for (name, value) in app.get_envs() {
+        match value {
+            Some(v) => python.env(name, v),
+            None => python.env_remove(name),
+        };
+    }
+    let out = python.output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+}
