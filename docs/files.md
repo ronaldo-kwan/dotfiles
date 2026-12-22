@@ -80,6 +80,7 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `dot` | Runs the dot app (`/usr/bin/dotfiles`) with what you typed. `.bashrc`'s `dot()` runs the app directly and adds `dot cd`; this file is for a computer without the app yet: it offers to install the pinned release first |
 | `crates/dot-core/src/check.rs` | The health check (`dot check`), and its fixes; `--notify` is the weekly reminder |
 | `crates/dot-core/src/ssh.rs` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
+| `crates/dot-core/src/applied.rs` | Which version of each saved setting this computer last applied or saved, so `dot push` doesn't undo another computer's |
 | `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
 | `scripts/test-scripts.sh` | Quick checks of the scripts that stay scripts: `dot`, `bootstrap.sh`, `install-app.sh`, the git hooks, the website's build, the VM test and `see-window.sh`, in four groups at once (a few seconds); GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |

@@ -96,6 +96,8 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> Pulled {
             Outcome::Failed("couldn't reach GitHub".into())
         },
     });
+    // Before anything new comes in: what's here now counts as applied, the first time.
+    crate::applied::waiting(paths);
     let mut dotfiles_failed = false;
     let mut pulled = Vec::new();
     for (dir, reached) in repos.iter().zip(reached) {

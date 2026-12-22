@@ -1,6 +1,7 @@
 //! The dot app's logic, without GTK, so the terminal commands, the window and the tests all
 //! share it.
 
+pub mod applied;
 pub mod applist;
 pub mod apps;
 pub mod brave;

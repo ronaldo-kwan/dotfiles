@@ -197,6 +197,23 @@ t "pre-push: in another repo (the Obsidian vault) it does nothing" bash -c '
   git init -q "$1/vault" && cd "$1/vault" && echo "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000" \
     | bash "$2/.githooks/pre-push" origin url >/dev/null' _ "$T" "$ROOT"
 
+echo "The weekly update (system/etc/cron.weekly/system-update)"
+# Its commands replaced by stand-ins: "apt-get update" fails when BAD_SOURCE is set.
+weekly="$T/weekly"; mkdir -p "$weekly/bin"
+printf '#!/bin/sh\necho "apt-get $*" >> "%s/ran"\n[ "$1" != update ] || [ -z "$BAD_SOURCE" ] || exit 100\n' "$weekly" > "$weekly/bin/apt-get"
+printf '#!/bin/sh\necho "flatpak $*" >> "%s/ran"\n' "$weekly" > "$weekly/bin/flatpak"
+printf '#!/bin/sh\nexit 0\n' > "$weekly/bin/sleep"
+chmod +x "$weekly"/bin/*
+sed -e "s#^LOG=.*#LOG=$weekly/log#" -e "s#@USER@#$(id -un)#" -e "s#^  \[ -S .*#  echo \"\$2\" >> $weekly/said; return 0#" \
+  "$ROOT/system/etc/cron.weekly/system-update" > "$weekly/job"
+weekly_run() { rm -f "$weekly/ran" "$weekly/said"; BAD_SOURCE="$1" PATH="$weekly/bin:$PATH" sh "$weekly/job"; }
+weekly_run ""
+t "updates Ubuntu's packages and the Flatpak apps" same "$(cut -d' ' -f1,2 "$weekly/ran" | tr '\n' ,)" "apt-get update,apt-get -y,flatpak update,"
+t "says nothing failed when nothing did" not grep -qs "failed" "$weekly/said"
+weekly_run 1
+t "one bad update source doesn't hold back the rest" same "$(cut -d' ' -f1,2 "$weekly/ran" | tr '\n' ,)" "apt-get update,apt-get -y,flatpak update,"
+t "and it says so" grep -qx "System update failed" "$weekly/said"
+
 echo "Brave Origin's settings (system/etc/brave)"
 # (The recommended policy is made from your saved search engine: tested further down.)
 policy="$ROOT/system/etc/brave/policies/managed/dotfiles.json"

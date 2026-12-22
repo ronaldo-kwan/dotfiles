@@ -9,6 +9,7 @@
 //! (scripts/snapshot.sh, dump-desktop-settings.sh and save-app-settings.sh did this before
 //! the dot app.)
 
+use crate::applied;
 use crate::applist;
 use crate::brave;
 use crate::choices::Choices;
@@ -94,12 +95,31 @@ fn replace(file: &Path, text: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&new, file)
 }
 
-/// Writes every snapshot into `dir` (a setup folder). Err if one couldn't be (it's left as it
-/// was), saying which; the others are written anyway.
-pub fn write(paths: &Paths, dir: &Path) -> Result<(), String> {
+/// How [`write`] went.
+#[derive(Debug)]
+pub struct Written {
+    /// Err if a snapshot couldn't be written (it's left as it was), saying which; the others
+    /// are written anyway.
+    pub result: Result<(), String>,
+    /// Left as saved, because another computer's version isn't applied here yet
+    /// ([`applied`]): by their path in setup/.
+    pub waiting: Vec<&'static str>,
+}
+
+/// Writes every snapshot into `dir` (a setup folder), but those another computer changed that
+/// aren't applied here yet.
+pub fn write(paths: &Paths, dir: &Path) -> Written {
     if !dir.is_dir() {
-        return Err(format!("{} not found", dir.display()));
+        return Written {
+            result: Err(format!("{} not found", dir.display())),
+            waiting: Vec::new(),
+        };
     }
+    let (result, waiting) = applied::keep_waiting(paths, dir, || write_all(paths, dir));
+    Written { result, waiting }
+}
+
+fn write_all(paths: &Paths, dir: &Path) -> Result<(), String> {
     let choices = Choices::load(&paths.choices_file());
     std::thread::scope(|scope| {
         // VS Code takes longest to answer (it starts Electron): asked first, alongside the

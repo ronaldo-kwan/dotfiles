@@ -12,6 +12,7 @@
 //! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app;
 //! the lines are worded the same, so what you knew from it still fits.)
 
+use crate::applied;
 use crate::apps::{self, Apps, Status};
 use crate::brave;
 use crate::choices::{Choices, list_of};
@@ -274,8 +275,8 @@ pub fn differences(a: &Path, b: &Path) -> Vec<String> {
 }
 
 /// Fresh snapshots, written into a copy of setup/ (so looking doesn't change it): the copy
-/// (kept while the TempDir lives).
-fn fresh_snapshots(paths: &Paths) -> Option<tempfile::TempDir> {
+/// (kept while the TempDir lives), and the ones a save leaves out ([`snapshot::Written`]).
+fn fresh_snapshots(paths: &Paths) -> Option<(tempfile::TempDir, Vec<&'static str>)> {
     let tmp = tempfile::tempdir().ok()?;
     let ok = Command::new("cp")
         .arg("-r")
@@ -286,14 +287,25 @@ fn fresh_snapshots(paths: &Paths) -> Option<tempfile::TempDir> {
     if !ok {
         return None;
     }
-    let _ = snapshot::write(paths, &tmp.path().join("setup"));
-    Some(tmp)
+    let written = snapshot::write(paths, &tmp.path().join("setup"));
+    Some((tmp, written.waiting))
 }
 
-/// The snapshots that differ from this computer.
-fn stale_snapshots(paths: &Paths) -> Vec<String> {
+/// How the snapshots compare with this computer.
+#[derive(Default)]
+struct Snapshots {
+    /// Changed here since they were saved.
+    stale: Vec<String>,
+    /// Changed by another computer, and not applied here yet: a save leaves them out.
+    waiting: Vec<&'static str>,
+}
+
+fn compare_snapshots(paths: &Paths) -> Snapshots {
     fresh_snapshots(paths)
-        .map(|tmp| differences(&paths.setup(), &tmp.path().join("setup")))
+        .map(|(tmp, waiting)| Snapshots {
+            stale: differences(&paths.setup(), &tmp.path().join("setup")),
+            waiting,
+        })
         .unwrap_or_default()
 }
 
@@ -1168,7 +1180,10 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
             );
         }
     } else if choices.chosen_any("flatpak:") {
-        f.missing_tools.push("flatpak".into());
+        // (It's one of the terminal tools too, so it's usually there already.)
+        if !f.missing_tools.iter().any(|t| t == "flatpak") {
+            f.missing_tools.push("flatpak".into());
+        }
         f.bad(
             "flatpak isn't installed",
             "Your saved apps can't be installed yet",
@@ -1711,7 +1726,8 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     }
 }
 
-fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<String>) {
+fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], snapshots: &Snapshots) {
+    let Snapshots { stale, waiting } = snapshots;
     f.section("Saved settings");
     let paths = f.paths;
     // Extensions and themes saved from Brave (setup/apps/brave-settings.json) that this
@@ -1746,11 +1762,24 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], stale: Vec<S
             );
         }
     }
-    if stale.is_empty() {
-        f.ok(
-            "snapshots match this computer",
-            "Your saved settings match this computer",
+    if !waiting.is_empty() {
+        f.bad(
+            format!(
+                "changed on another computer, not applied here yet: {}",
+                applied::names(waiting)
+            ),
+            "Some settings from another computer aren't applied here yet",
+            "Until they are, a save leaves them out; applying them replaces this computer's own.",
+            Some(Fix::Install),
         );
+    }
+    if stale.is_empty() {
+        if waiting.is_empty() {
+            f.ok(
+                "snapshots match this computer",
+                "Your saved settings match this computer",
+            );
+        }
     } else {
         f.bad(
             format!("snapshots out of date: {}", stale.join(", ")),
@@ -1821,7 +1850,7 @@ fn notify(paths: &Paths, ui: &dyn Ui) -> u8 {
         let repos = repos.clone();
         std::thread::spawn(move || repo::fetch(&repos, 10))
     };
-    let stale = stale_snapshots(paths);
+    let stale = compare_snapshots(paths).stale;
     let mut msgs = Vec::new();
     if !stale.is_empty() {
         msgs.push(format!(
@@ -1931,7 +1960,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     std::thread::scope(|scope| {
         // The slowest look, which changes nothing and asks nothing, started now and taken
         // at the end: fresh snapshots to compare with setup/.
-        let stale = scope.spawn(|| stale_snapshots(paths));
+        let snapshots = scope.spawn(|| compare_snapshots(paths));
         // And what's asked once and kept: the graphics cards, VS Code's extensions.
         scope.spawn(apps::has_nvidia);
         let extensions = scope.spawn(|| {
@@ -1951,8 +1980,8 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         let gh = gh.join().ok().flatten();
         check_safety(&mut f, &choices, gh);
         let _ = fetch.join();
-        let stale = stale.join().unwrap_or_default();
-        check_saved(&mut f, &choices, &repos, stale);
+        let snapshots = snapshots.join().unwrap_or_default();
+        check_saved(&mut f, &choices, &repos, &snapshots);
     });
 
     let s = if ui.captures_output() {
@@ -2680,9 +2709,14 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             true,
             |x| preview_save(x, paths),
             |x| {
-                snapshot::write(paths, &paths.setup())?;
+                let written = snapshot::write(paths, &paths.setup());
+                written.result?;
                 x.f.ui
                     .event(Event::Line("✔ setup/ now matches this computer".into()));
+                if !written.waiting.is_empty() {
+                    let left_out = push::left_out(&written.waiting);
+                    x.f.ui.event(Event::Line(format!("! {left_out}")));
+                }
                 Ok(())
             },
         ));
@@ -2740,7 +2774,7 @@ fn apps_here(paths: &Paths, ui: &dyn Ui, root: &Root) -> Result<(), String> {
 fn preview_save(x: &Fixes, paths: &Paths) {
     let s = x.s;
     x.why(Fix::Save);
-    if let Some(tmp) = fresh_snapshots(paths) {
+    if let Some((tmp, _)) = fresh_snapshots(paths) {
         let diff = Command::new("diff")
             .args(["-ru", "-U0", "setup"])
             .arg(tmp.path().join("setup"))

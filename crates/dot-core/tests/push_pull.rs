@@ -3,7 +3,7 @@
 
 use dot_core::paths::Paths;
 use dot_core::ui::{Answer, Event, Recorder};
-use dot_core::{pull, push};
+use dot_core::{applied, pull, push};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -404,4 +404,117 @@ fn push_never_saves_a_conflict() {
         std::fs::read_to_string(w.other.join("README.md")).unwrap(),
         "theirs\n"
     );
+}
+
+/// With the snapshots refreshed first, as dot push does.
+fn fresh(yes: bool) -> push::Options {
+    push::Options {
+        snapshot: true,
+        ..opts(yes)
+    }
+}
+
+/// A computer with only Claude Code's settings chosen (a snapshot made from one file in the
+/// home folder, so nothing else of the computer the test runs on is read), both up to date.
+fn with_a_setting(text: &str) -> (World, PathBuf) {
+    let w = world();
+    let here = w.paths.home.join(".claude/settings.json");
+    for (f, t) in [
+        (w.paths.choices_file(), "claude-md\n"),
+        (here.clone(), text),
+    ] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, t).unwrap();
+    }
+    std::fs::create_dir_all(w.paths.setup().join("apps")).unwrap();
+    assert_eq!(push::run(&w.paths, &Recorder::default(), &fresh(true)), 0);
+    git(&w.other, &["pull", "-q"]);
+    assert_eq!(
+        std::fs::read_to_string(w.other.join(SETTING)).unwrap(),
+        text
+    );
+    (w, here)
+}
+
+const SETTING: &str = "setup/apps/claude-settings.json";
+const SMALL: &str = "{\n  \"dock\": \"small\"\n}\n";
+const BIG: &str = "{\n  \"dock\": \"big\"\n}\n";
+const MINE: &str = "{\n  \"dock\": \"mine\"\n}\n";
+
+/// Another computer's change, got but not applied here, isn't undone by a save from here: it
+/// says what it left out. Once applied, changes here are saved again.
+#[test]
+fn a_save_leaves_out_what_another_computer_changed_until_its_applied() {
+    // By dot pull, and by the command dot suggests when that can't.
+    for by_hand in [false, true] {
+        let (w, here) = with_a_setting(SMALL);
+        commit(&w.other, SETTING, BIG, "Big");
+        git(&w.other, &["push", "-q"]);
+        if by_hand {
+            let args = ["pull", "-q", "--rebase", "--autostash"];
+            git(&w.paths.dotfiles, &args);
+        } else {
+            assert_eq!(pull::run(&w.paths, &Recorder::default()).code, 0);
+        }
+        // Twice: the first save's own commit doesn't make it count as applied.
+        for n in ["1", "2"] {
+            std::fs::write(w.paths.dotfiles.join("README.md"), n).unwrap();
+            let ui = Recorder::default();
+            assert_eq!(push::run(&w.paths, &ui, &fresh(true)), 0);
+            let m = ui.messages();
+            assert!(
+                m.iter()
+                    .any(|l| l.contains("left out") && l.contains("Claude Code settings")),
+                "{m:?}"
+            );
+            git(&w.other, &["pull", "-q"]);
+            assert_eq!(
+                std::fs::read_to_string(w.other.join("README.md")).unwrap(),
+                n
+            );
+            assert_eq!(std::fs::read_to_string(w.other.join(SETTING)).unwrap(), BIG);
+        }
+        // Applied (as dot install does), then changed here.
+        std::fs::write(&here, BIG).unwrap();
+        applied::record(&w.paths, &["apps/claude-settings.json"]);
+        for text in [MINE, SMALL] {
+            std::fs::write(&here, text).unwrap();
+            let ui = Recorder::default();
+            assert_eq!(push::run(&w.paths, &ui, &fresh(true)), 0);
+            assert!(!ui.messages().iter().any(|l| l.contains("left out")));
+            git(&w.other, &["pull", "-q"]);
+            assert_eq!(
+                std::fs::read_to_string(w.other.join(SETTING)).unwrap(),
+                text
+            );
+        }
+    }
+}
+
+/// Changes only made here are saved as before: after a save you said no to, after its files
+/// were put back by hand, and when you committed them yourself.
+#[test]
+fn a_save_never_leaves_out_this_computers_own_changes() {
+    let (w, here) = with_a_setting(SMALL);
+    let no = fresh(false); // (Recorder answers Cancel)
+    std::fs::write(&here, MINE).unwrap();
+    assert_eq!(push::run(&w.paths, &Recorder::default(), &no), 0);
+    assert_eq!(
+        std::fs::read_to_string(w.paths.dotfiles.join(SETTING)).unwrap(),
+        MINE
+    );
+    git(&w.paths.dotfiles, &["checkout", "-q", "--", "setup"]);
+    assert_eq!(push::run(&w.paths, &Recorder::default(), &no), 0);
+    git(&w.paths.dotfiles, &["commit", "-qam", "By hand"]);
+    assert_eq!(push::run(&w.paths, &Recorder::default(), &fresh(true)), 0);
+    std::fs::write(&here, BIG).unwrap();
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &fresh(true)), 0);
+    assert!(
+        !ui.messages().iter().any(|l| l.contains("left out")),
+        "{:?}",
+        ui.messages()
+    );
+    git(&w.other, &["pull", "-q"]);
+    assert_eq!(std::fs::read_to_string(w.other.join(SETTING)).unwrap(), BIG);
 }

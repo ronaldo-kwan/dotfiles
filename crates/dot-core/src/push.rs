@@ -148,10 +148,10 @@ fn snapshot(paths: &Paths, ui: &dyn Ui) {
         plain: Some("Gather your latest settings".into()),
     });
     let written = crate::snapshot::write(paths, &paths.setup());
-    if let Err(why) = &written {
+    if let Err(why) = &written.result {
         ui.event(Event::Line(why.clone()));
     }
-    if written.is_ok() {
+    if written.result.is_ok() {
         ui.event(Event::End {
             id: "snapshot".into(),
             outcome: Outcome::Done,
@@ -164,6 +164,26 @@ fn snapshot(paths: &Paths, ui: &dyn Ui) {
         });
         ui.event(Event::Warn(why.into()));
     }
+    if !written.waiting.is_empty() {
+        ui.event(Event::Warn(left_out(&written.waiting)));
+        let how = if ui.captures_output() {
+            APPLY_IN_THE_WINDOW
+        } else {
+            "To save this computer's own version, apply theirs first (dot install), then change it"
+        };
+        ui.event(Event::Hint(how.into()));
+    }
+}
+
+const APPLY_IN_THE_WINDOW: &str =
+    "To save this computer's own version, apply theirs first (Health offers it), then change it.";
+
+/// What a save leaves out, and why.
+pub(crate) fn left_out(waiting: &[&str]) -> String {
+    format!(
+        "left out of this save, as another computer changed them and they aren't applied here yet: {}",
+        crate::applied::names(waiting)
+    )
 }
 
 fn preview(paths: &Paths, dir: &Path, message: &str) -> Preview {
@@ -218,10 +238,16 @@ fn save(paths: &Paths, dir: &Path, message: &str, ui: &dyn Ui) -> bool {
         c.arg("-C").arg(dir).args(args);
         ui::run(ui, c).is_ok_and(|s| s.success())
     };
-    if git::has_changes(dir)
-        && !(git_run(&["add", "-A"]) && git_run(&["commit", "-q", "-m", message]))
-    {
-        return fail("commit");
+    if git::has_changes(dir) {
+        let commit = || git_run(&["add", "-A"]) && git_run(&["commit", "-q", "-m", message]);
+        let committed = if dir == paths.dotfiles {
+            crate::applied::through_a_commit(paths, commit)
+        } else {
+            commit()
+        };
+        if !committed {
+            return fail("commit");
+        }
     }
     if !git_run(&["push", "-q"]) {
         return fail("push");
@@ -237,4 +263,17 @@ fn save(paths: &Paths, dir: &Path, message: &str, ui: &dyn Ui) -> bool {
         last.trim()
     )));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window's Plain mode shows only plain words (the rest goes under Details).
+    #[test]
+    fn what_a_save_leaves_out_is_said_in_plain_words() {
+        let all = left_out(&crate::applied::UNITS);
+        assert!(crate::plain::is_plain(&all), "{all}");
+        assert!(crate::plain::is_plain(APPLY_IN_THE_WINDOW));
+    }
 }

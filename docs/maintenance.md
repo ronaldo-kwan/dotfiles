@@ -41,6 +41,7 @@ It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles`
 
 - `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer. (The window's [Apps page](apps.md#the-apps-page) only downloads and removes on this computer.)
 - Things GNOME remembers by itself (window sizes, last-used folders, timestamps) are left out of the snapshots on purpose.
+- **Settings another computer changed that you haven't applied here yet are left out**, so a save can't undo them: `dot push` names them, and `dot check` shows them until you run `dot install`. Applying them replaces this computer's own version. (Which version each computer last applied or saved is in `~/.local/state/dotfiles/applied`; Obsidian's settings aren't covered.)
 - On a computer set up with only some parts chosen on the website, only those parts are refreshed; the rest stays as saved, so a partial setup never overwrites the full one.
 
 ## More than one computer
@@ -148,7 +149,7 @@ systemctl --user disable --now dotfiles-reminder.timer  # switch it off
 
 | Job | What it does | Log |
 |---|---|---|
-| **Weekly updates** (`system/etc/cron.weekly/system-update`) | Updates Ubuntu packages and Flatpak apps, and shows a notification if an update fails, gets stuck, or needs a restart | `/var/log/system-update.log` |
+| **Weekly updates** (`system/etc/cron.weekly/system-update`) | Updates Ubuntu packages and Flatpak apps, and shows a notification if an update fails, gets stuck, or needs a restart. If one app's update source fails, everything else still updates | `/var/log/system-update.log` |
 | **Monthly clean-up** (`system/etc/cron.monthly/system-cleanup`) | Removes packages nothing needs any more (`apt autoremove`: old kernels, leftover dependencies) and unused Flatpak runtimes. Notifies if it fails | `/var/log/system-cleanup.log` |
 
 To install one by hand:
@@ -209,11 +210,11 @@ Optional: saving works without them, since the dotfiles and notes push over HTTP
 2. Writes `~/.config/git/signing.gitconfig`, so git signs every commit and tag with it.
 3. Adds the key to GitHub for signing in and for signing. gh asks for permission once in the browser.
 
-The key never leaves the computer, and each computer gets its own. `dot install` turns signing back on when the key exists, and never creates keys.
+The key never leaves the computer, and each computer gets its own. `dot install` turns signing back on when the key exists (unless you turned it off, as below), and never creates keys.
 
 ```bash
 git log --show-signature -1                 # check a commit
-rm ~/.config/git/signing.gitconfig          # stop signing
+git config --file ~/.config/git/user.gitconfig commit.gpgsign false   # stop signing, then dot install
 ```
 
 ## After upgrading Ubuntu

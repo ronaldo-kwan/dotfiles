@@ -8,6 +8,7 @@
 //! through [`DEFER_DESKTOP`]), FLATPAKS_WAIT=1, REINSTALL_EXTENSIONS=1, EXTENSIONS_SITE, FLATPAKS_BG,
 //! DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL (from the website).
 
+use crate::applied;
 use crate::choices::{Choices, list_of};
 use crate::fonts;
 use crate::links;
@@ -209,7 +210,13 @@ fn setup_list(ctx: &Ctx, name: &str) -> Vec<String> {
 /// website's DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL answer it without asking.
 fn git_identity(ctx: &Ctx) {
     let file = ctx.paths.home.join(".config/git/user.gitconfig");
-    if file.exists() {
+    // (The file alone doesn't say: it can hold another setting, or have been left empty.)
+    let has = |k: &str| {
+        let f = file.to_string_lossy();
+        ctx.output_of(cmd("git", &["config", "--file", &f, "--get", k]))
+            .is_some_and(|v| !v.trim().is_empty())
+    };
+    if file.exists() && has("user.name") && has("user.email") {
         return;
     }
     let env = |k: &str| std::env::var(k).unwrap_or_default();
@@ -930,6 +937,9 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
             ],
         ));
     }
+    if !ctx.dry_run {
+        applied::record(ctx.paths, &applied::DESKTOP);
+    }
     if ctx.dry_run || before.is_some() && dump() == before {
         ctx.line("already as saved");
     } else {
@@ -1083,6 +1093,14 @@ fn app_settings(ctx: &Ctx) -> Outcome {
             problems.borrow_mut().push(e);
         }
     };
+    // Each kind of setting put back without a problem, since the count of them before it: this
+    // computer has the saved ones now. (Also when there was nothing to put back, or not on this
+    // computer, like another screen's display settings: nothing's left to apply.)
+    let applied = |units: &[&str], before: usize| {
+        if !ctx.dry_run && problems.borrow().len() == before {
+            applied::record(ctx.paths, units);
+        }
+    };
     // Apps that start at login, named after the app's Flatpak ID
     let mut autostart: Vec<PathBuf> = std::fs::read_dir(saved.join("autostart"))
         .map(|d| d.flatten().map(|e| e.path()).collect())
@@ -1101,7 +1119,9 @@ fn app_settings(ctx: &Ctx) -> Outcome {
             );
         }
     }
+    applied(&["apps/autostart"], 0);
     let desktop = ctx.choices.chosen("desktop");
+    let before = problems.borrow().len();
     if desktop && saved.join("mimeapps.list").is_file() {
         put(
             &saved.join("mimeapps.list"),
@@ -1123,7 +1143,11 @@ fn app_settings(ctx: &Ctx) -> Outcome {
             None => ctx.note("saved display settings are for another screen (or no desktop is running); left alone"),
         }
     }
+    if desktop {
+        applied(&["apps/mimeapps.list", "apps/monitors.xml"], before);
+    }
     let qbit = saved.join("qBittorrent");
+    let before = problems.borrow().len();
     if qbit.join("qBittorrent.conf").is_file() && ctx.choices.chosen("pkg:qbittorrent") {
         if running(&["-x", "qbittorrent"]) {
             skipped = Some(
@@ -1147,6 +1171,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
                 let name = t.file_name().expect("a file").to_owned();
                 put(&t, home.join(".config/qBittorrent/themes").join(name));
             }
+            applied(&["apps/qBittorrent"], before);
         }
     }
     // Brave Origin's own settings (crate::brave: an allowlist, merged into its profile). Brave rewrites its settings file while open and on closing, so only when closed.
@@ -1178,6 +1203,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
                 home,
             ) {
                 Ok(said) => {
+                    applied(&["apps/brave-settings.json"], problems.borrow().len());
                     if let Some(said) = said {
                         ctx.line(said);
                     }
@@ -1463,6 +1489,9 @@ fn claude_settings(ctx: &Ctx) -> Outcome {
             return Outcome::Failed("couldn't put back Claude Code's settings".into());
         }
     }
+    if !ctx.dry_run {
+        applied::record(ctx.paths, &[crate::claude::SAVED]);
+    }
     // A dry run wrote nothing: what the file would be is the saved copy, if it went in.
     let now = if ctx.dry_run && crate::claude::readable(&saved) {
         &saved
@@ -1619,6 +1648,83 @@ mod tests {
             new_flatpaks("", "com.readest.Readest\n", &wanted),
             ["com.readest.Readest"]
         );
+    }
+
+    /// Settings put back count as applied (a save here can then change them); a dry run's don't.
+    #[test]
+    fn settings_put_back_count_as_applied() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().join("home"),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let git = |args: &[&str]| {
+            let me = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            let unsigned = ["-c", "commit.gpgsign=false"];
+            let all = [&me[..], &unsigned, args].concat();
+            assert!(crate::git::ok(&paths.dotfiles, &all), "{args:?}");
+        };
+        let saved = paths.setup().join(crate::claude::SAVED);
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(paths.setup().join("apps/qBittorrent")).unwrap();
+        let conf = paths.setup().join("apps/qBittorrent/qBittorrent.conf");
+        git(&["init", "-q"]);
+        for text in ["{}", "{\"a\": 1}"] {
+            std::fs::write(&saved, text).unwrap();
+            std::fs::write(&conf, text).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-qm", "x"]);
+            // The first time it looks, what's there counts as applied.
+            let waiting = applied::waiting(&paths);
+            assert_eq!(waiting.is_empty(), text == "{}", "{waiting:?}");
+        }
+        let ui = crate::ui::Recorder::default();
+        let run = |dry_run| {
+            let choices = Choices::from("claude-md", "", None);
+            let ctx = Ctx {
+                paths: &paths,
+                choices: &choices,
+                ui: &ui,
+                dry_run,
+            };
+            claude_settings(&ctx);
+            app_settings(&ctx);
+            applied::waiting(&paths)
+        };
+        assert_eq!(run(true), ["apps/qBittorrent", crate::claude::SAVED]);
+        // (qBittorrent isn't chosen here: nothing was put back.)
+        assert_eq!(run(false), ["apps/qBittorrent"]);
+    }
+
+    /// A user.gitconfig without your name and email (another setting in it): still asked, and
+    /// what's in it stays. Before, Health's fix for the missing name did nothing.
+    #[test]
+    fn git_is_told_who_you_are_when_its_file_doesnt_say() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().into(),
+            vault: t.path().into(),
+        };
+        let file = t.path().join(".config/git/user.gitconfig");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "[commit]\n\tgpgsign = false\n").unwrap();
+        let ui = crate::ui::Recorder::default();
+        let me = Answer::Identity("Me".into(), "me@example.org".into());
+        ui.answers.lock().unwrap().push(me);
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &Choices::default(),
+            ui: &ui,
+            dry_run: false,
+        };
+        git_identity(&ctx);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("email = me@example.org"), "{text}");
+        assert!(text.contains("gpgsign = false"), "{text}");
+        git_identity(&ctx);
+        assert_eq!(ui.asked.lock().unwrap().len(), 1, "asked once");
     }
 
     /// Flatpak refuses them all when Flathub doesn't have one: the others still install.

@@ -23,16 +23,23 @@ echo "=== $(date) ===" >> "$LOG"
 ( sleep 3600; notify critical "System update looks stuck" "Still running after 1 hour. Check $LOG" ) >/dev/null 2>&1 &
 WATCHDOG=$!
 
+# Each part runs even if one before it failed: one app's update source that's down or changed
+# its key makes "apt-get update" fail, and mustn't hold back every other update (Ubuntu's
+# security fixes, the Flatpak apps). STATUS: the first failure's code.
+STATUS=0
+part() {
+  "$@" >> "$LOG" 2>&1 || { code=$?; [ "$STATUS" -ne 0 ] || STATUS=$code; }
+}
+part apt-get update
 # shellcheck disable=SC2086  # $OPTS is split into its options on purpose (sh has no arrays)
-apt-get update >> "$LOG" 2>&1 \
-  && apt-get $OPTS --with-new-pkgs upgrade >> "$LOG" 2>&1 \
-  && { ! command -v flatpak >/dev/null || flatpak update -y --noninteractive >> "$LOG" 2>&1; }
-STATUS=$?
+part apt-get $OPTS --with-new-pkgs upgrade
+if command -v flatpak >/dev/null; then part flatpak update -y --noninteractive; fi
 
 kill "$WATCHDOG" 2>/dev/null
 
 if [ "$STATUS" -ne 0 ]; then
-  notify critical "System update failed" "Error code $STATUS. Details in $LOG"
-elif [ -f /var/run/reboot-required ]; then
+  notify critical "System update failed" "Some updates didn't install (error code $STATUS). Details in $LOG"
+fi
+if [ -f /var/run/reboot-required ]; then
   notify normal "Restart needed" "Updates were installed that need a restart to take effect."
 fi

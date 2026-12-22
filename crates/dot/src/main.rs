@@ -48,7 +48,7 @@ fn main() -> ExitCode {
             let dir = rest
                 .first()
                 .map_or_else(|| paths.setup(), std::path::PathBuf::from);
-            match dot_core::snapshot::write(&paths, &dir) {
+            match dot_core::snapshot::write(&paths, &dir).result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("snapshot: {e}");
