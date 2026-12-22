@@ -11,4 +11,5 @@
 
 ## Writing style
 - Never use em dashes (the long dash character). This applies to everything: code, comments, docs, commit messages, UI text and chat replies.
+- Never use semicolons (;) in writing: the same places as above. Code that needs them to work (Rust, CSS, shell and so on) keeps them.
 - Use a comma, colon, parentheses, or a separate sentence instead.
