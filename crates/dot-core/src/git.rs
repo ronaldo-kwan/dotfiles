@@ -99,7 +99,19 @@ pub fn status_short(dir: &Path) -> Vec<String> {
 
 /// The lines that changed in files git already has, as a diff with no context.
 pub fn diff_head(dir: &Path) -> String {
-    output(dir, &["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"]).unwrap_or_default()
+    output(
+        dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "HEAD",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+        ],
+    )
+    .unwrap_or_default()
 }
 
 /// How many of a file's changed lines [`changes`] keeps.
@@ -191,7 +203,9 @@ fn diff_by_file(diff: &str) -> BTreeMap<String, Vec<String>> {
     let mut file: Option<String> = None;
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("+++ ") {
-            file = rest.trim_matches('"').strip_prefix("b/").map(str::to_owned);
+            // git puts a tab after a name with a space in it.
+            let name = rest.trim_end_matches('\t').trim_matches('"');
+            file = name.strip_prefix("b/").map(str::to_owned);
             continue;
         }
         if line.starts_with("--- ") || line.starts_with("diff ") {

@@ -36,6 +36,9 @@ pub(crate) struct SaveWords {
     pub sends_saved: &'static str,
     pub offline: &'static str,
     pub unsent_about: &'static str,
+    /// The same when GitHub did answer: something else stopped the sending (the checks before
+    /// a push, or GitHub itself).
+    pub stopped_about: &'static str,
     /// A repo's row once saved (Plain leaves the commit's hash out).
     pub saved_to_github: Option<&'static str>,
     /// A repo's row when saving it failed with words that aren't plain.
@@ -61,6 +64,7 @@ pub(crate) fn words(mode: Mode) -> SaveWords {
             sends_saved: "Sends the commits saved on this computer.",
             offline: "GitHub can't be reached: Save commits here, and Try Again sends it once you're online.",
             unsent_about: "GitHub couldn't be reached, so the commits wait on this computer. Nothing is lost: Try Again sends them once you're online.",
+            stopped_about: "The push was stopped, so the commits wait on this computer. Nothing is lost: the Details below say why.",
             saved_to_github: None,
             save_failed: None,
             in_settings: "in your dotfiles",
@@ -80,6 +84,7 @@ pub(crate) fn words(mode: Mode) -> SaveWords {
             sends_saved: "Sends the changes saved on this computer.",
             offline: "GitHub can't be reached: Save keeps your changes here, and Try Again sends them once you're online.",
             unsent_about: "GitHub couldn't be reached, so your changes wait on this computer. Nothing is lost: Try Again sends them once you're online.",
+            stopped_about: "Sending them was stopped, so your changes wait on this computer. Nothing is lost: the Details below say why.",
             saved_to_github: Some("Saved and sent to GitHub"),
             save_failed: Some("This couldn't be saved. The Details below say why."),
             in_settings: "in your settings",
@@ -555,11 +560,12 @@ impl Saving {
                 None,
             )
         } else if self.unsent.get() {
+            let (icon, about) = why_unsent(self.reached.get(), &words(self.mode));
             (
-                "network-offline-symbolic",
+                icon,
                 "warning",
                 "Saved Here, Not on GitHub Yet",
-                words(self.mode).unsent_about,
+                about,
                 Some(("Try Again", true)),
             )
         } else {
@@ -626,6 +632,16 @@ impl Saving {
         self.end.set_visible(true);
         b.grab_focus();
         true
+    }
+}
+
+/// Why the commits are still here, with its icon: `reached` is whether GitHub answered when
+/// it was asked what's new, just before.
+fn why_unsent(reached: bool, w: &SaveWords) -> (&'static str, &'static str) {
+    if reached {
+        ("dialog-warning-symbolic", w.stopped_about)
+    } else {
+        ("network-offline-symbolic", w.unsent_about)
     }
 }
 
@@ -760,6 +776,7 @@ mod tests {
             w.sends_saved,
             w.offline,
             w.unsent_about,
+            w.stopped_about,
             w.in_settings,
             w.no_changes_notes,
             w.no_changes_settings,
@@ -783,6 +800,21 @@ mod tests {
         assert_eq!(w.repo_settings, "Your Settings");
         for t in texts(&w) {
             assert!(is_plain(t), "{t:?} isn't plain");
+        }
+    }
+
+    /// Bug: when the checks before a push stopped it, the page said GitHub couldn't be
+    /// reached, and to try again once online.
+    #[test]
+    fn a_stopped_push_isnt_called_offline() {
+        for mode in [Mode::Plain, Mode::Developer] {
+            let w = words(mode);
+            let (icon, about) = why_unsent(true, &w);
+            assert_eq!(icon, "dialog-warning-symbolic");
+            assert!(!about.contains("reached") && about.contains("Details"));
+            let (icon, about) = why_unsent(false, &w);
+            assert_eq!(icon, "network-offline-symbolic");
+            assert!(about.contains("couldn't be reached"));
         }
     }
 

@@ -7,9 +7,10 @@
 
 set -uo pipefail
 [[ -f "${1:-}" ]] || exit 0
-# Comment lines (what git shows in the editor) don't end up in the message.
-found="$(grep -v '^#' "$1" | grep -inE \
-  '^[[:space:]]*co-authored-by:.*(claude|anthropic|copilot|chatgpt|openai|gemini)|generated (with|by) .*(claude|copilot|chatgpt|gemini|ai)\b' || true)"
+# Comment lines (what git shows in the editor) don't end up in the message, nor does the
+# diff that git commit -v puts under its ">8" line.
+found="$(sed '/^# -* >8 -*$/,$d; /^#/d' "$1" | grep -inE \
+  '^[[:space:]]*co-authored-by:.*(claude|anthropic|copilot|chatgpt|openai|gemini)|generated (with|by) .*\b(claude|copilot|chatgpt|gemini|ai)\b' || true)"
 [[ -z "$found" ]] && exit 0
 printf '  \033[31m✘\033[0m the commit message credits an AI tool:\n'
 printf '      %s\n' "$found"

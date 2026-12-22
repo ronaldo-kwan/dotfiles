@@ -2824,8 +2824,7 @@ fn preview_push(x: &Fixes, paths: &Paths, refreshed: bool) {
             out.push(format!("    {}Changed files:{}", s.dim, s.n));
             out.extend(files.lines().take(12).map(|l| format!("      {l}")));
             if d == paths.dotfiles {
-                let diff = git::output(&d, &["diff", "HEAD", "-U0", "--no-color", "--no-ext-diff"])
-                    .unwrap_or_default();
+                let diff = git::diff_head(&d);
                 let all = format!("git -C {} diff", paths.tilde(&d));
                 out.extend(
                     git::diff_lines(&diff, 30, &all, s)

@@ -341,7 +341,7 @@ impl Ui {
             #[weak(rename_to = ui)]
             ui,
             move |w| {
-                if w.is_active() && !ui.running.get() {
+                if w.is_active() && look_again(ui.running.get(), ui.fetching.get()) {
                     ui.refresh(false);
                 }
             }
@@ -815,7 +815,7 @@ impl Ui {
 
     /// Opens the dotfiles in VS Code (dot edit), and says so.
     fn edit(&self) {
-        let dot = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
+        let dot = this_app();
         let opened = Command::new(dot)
             .arg("edit")
             .env("DOTFILES", &self.paths.dotfiles)
@@ -842,7 +842,7 @@ impl Ui {
     /// (dot ssh: ssh-keygen's passphrase, gh's sign-in), or are still bash scripts, with
     /// their own questions and progress. It's this app, run again in the terminal.
     fn start_terminal(self: &Rc<Self>, name: &'static str, args: Vec<String>) {
-        let dot = std::env::current_exe().unwrap_or_else(|_| "dotfiles".into());
+        let dot = this_app();
         let title = commands::find(name)
             .map(|c| c.label)
             .filter(|l| !l.is_empty())
@@ -1001,12 +1001,33 @@ fn restart() {
     let program = if installed.exists() {
         installed.to_path_buf()
     } else {
-        std::env::current_exe().unwrap_or_else(|_| "dotfiles".into())
+        this_app()
     };
     let e = Command::new(&program)
         .args(std::env::args_os().skip(1))
         .exec();
     eprintln!("couldn't start {}: {e}", program.display());
+}
+
+/// Whether to read where the repos stand when the window comes to the front: not while a
+/// command runs, nor while GitHub is being asked. That ends with the same look, and until
+/// then (as the window opens, say) "Everything is on GitHub" would be a guess.
+fn look_again(running: bool, fetching: u32) -> bool {
+    !running && fetching == 0
+}
+
+/// This app's program, to run again. An update puts a new file in its place while the window
+/// is open, and Linux then calls the running one "/usr/bin/dotfiles (deleted)": the new one
+/// is under the name without that.
+fn this_app() -> std::path::PathBuf {
+    app_program(std::env::current_exe().unwrap_or_else(|_| "dotfiles".into()))
+}
+
+fn app_program(exe: std::path::PathBuf) -> std::path::PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(p) if !exe.exists() => p.into(),
+        _ => exe,
+    }
 }
 
 /// How a command ended, from its wait status: Ok if it exited with 0.
@@ -1168,10 +1189,33 @@ fn search_entries(
 
 #[cfg(test)]
 mod tests {
-    use super::{Go, Mark, Rank, search_entries, wait_status};
+    use super::{Go, Mark, Rank, app_program, look_again, search_entries, wait_status};
     use crate::apps_page::{Look, SearchName};
     use crate::mode::Mode;
     use crate::native::{Say, identity_words, shown_message};
+
+    /// Bug: after an update, with the window still open, VS Code and SSH and Signing said
+    /// "No such file or directory": the app looked for "dotfiles (deleted)".
+    #[test]
+    fn it_finds_itself_after_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("dotfiles");
+        std::fs::write(&app, "new").unwrap();
+        assert_eq!(app_program(dir.path().join("dotfiles (deleted)")), app);
+        assert_eq!(app_program(app.clone()), app);
+        let odd = dir.path().join("mine (deleted)");
+        std::fs::write(&odd, "really called that").unwrap();
+        assert_eq!(app_program(odd.clone()), odd);
+    }
+
+    /// Bug: the window opening counts as coming to the front, so the Overview said
+    /// "Everything is on GitHub" before GitHub had answered.
+    #[test]
+    fn coming_back_waits_for_github() {
+        assert!(look_again(false, 0));
+        assert!(!look_again(false, 1), "the look after the fetch is coming");
+        assert!(!look_again(true, 0), "a command is running");
+    }
 
     #[test]
     fn search_follows_the_mode() {

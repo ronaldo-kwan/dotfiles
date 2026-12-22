@@ -77,16 +77,26 @@ secret_in() {
 # there. What you type into a plugin's settings goes to its data.json, checked in full.
 # Most lines can't match at all, and a quick look inside bash ([[ =~ ]], the same patterns)
 # says so without starting grep, so the whole history is checked in seconds.
-file='' line=0 tokens_only='' commit='' where=''
+# A file's name is only looked for above its lines (`head`, from "diff --git" to the first
+# "@@"): an added line that starts with "++ " looks like a name otherwise. git puts a tab
+# after a name with a space in it, and quotes around one with a quote or a tab in it.
+file='' line=0 tokens_only='' commit='' where='' head=1
 while IFS= read -r l; do
+  if (( head )); then
+    case "$l" in
+      '+++ '*)
+        file="${l#+++ }"; file="${file%$'\t'}"
+        [[ "$file" == \"*\" ]] && { file="${file#\"}"; file="${file%\"}"; file="${file//\\\"/\"}"; }
+        file="${file#b/}"
+        case "$file" in .obsidian/plugins/*/main.js) tokens_only=1 ;; *) tokens_only='' ;; esac
+        continue ;;
+      '--- '*) continue ;;
+    esac
+  fi
   case "$l" in
+    'diff --git '*) head=1; continue ;;
     'commit '*) [[ -n "$history" ]] && commit="${l#commit }"; continue ;;
-    '+++ b/'*)
-      file="${l#+++ b/}"
-      case "$file" in .obsidian/plugins/*/main.js) tokens_only=1 ;; *) tokens_only='' ;; esac
-      continue ;;
-    '+++ '*|'--- '*) continue ;;
-    '@@ '*) [[ "$l" =~ ^@@\ -[0-9,]+\ \+([0-9]+) ]] && line="${BASH_REMATCH[1]}"; continue ;;
+    '@@ '*) head=0; [[ "$l" =~ ^@@\ -[0-9,]+\ \+([0-9]+) ]] && line="${BASH_REMATCH[1]}"; continue ;;
     '+'*)
       text="${l:1}"
       if [[ "$text" =~ $tokens || ( -z "$tokens_only" && "$text" =~ $settings ) ]]; then
@@ -97,10 +107,15 @@ while IFS= read -r l; do
       line=$((line + 1)) ;;
     ' '*) line=$((line + 1)) ;;
   esac
-done < <(if [[ -n "$history" ]]; then
-           git log --all -p --no-renames -U0 --no-color --diff-filter=AMT --format='commit %h'
+# git's own diff, whatever your git settings say (a diff tool of your own, other prefixes),
+# with names as they are (core.quotePath: accents aren't written as \303\211).
+done < <(as_git=(--no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/)
+         if [[ -n "$history" ]]; then
+           git -c core.quotePath=false log --all -p --no-renames -U0 --no-color "${as_git[@]}" \
+             --diff-filter=AMT --format='commit %h'
          else
-           git diff --cached --no-renames -U0 --no-color --diff-filter=AMT
+           git -c core.quotePath=false diff --cached --no-renames -U0 --no-color "${as_git[@]}" \
+             --diff-filter=AMT
          fi)
 
 if (( found )) && [[ -n "$history" ]]; then

@@ -6,6 +6,44 @@
 use dot_core::git;
 use dot_core::style::Style;
 
+/// Bug: Save to GitHub showed no lines for a file with an accent or a space in its name: git
+/// writes the first as "b/\\303\\211…" in a diff, and a tab after the second.
+#[test]
+fn a_files_lines_are_found_whatever_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "git {args:?}");
+    };
+    let names = ["plain.txt", "Été.txt", "my file.txt"];
+    git(&["init", "-q"]);
+    for n in names {
+        std::fs::write(dir.path().join(n), "old\n").unwrap();
+    }
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "x"]);
+    for n in names {
+        std::fs::write(dir.path().join(n), "new\n").unwrap();
+    }
+    let changes = git::changes(dir.path(), true);
+    assert_eq!(changes.len(), 3);
+    for c in changes {
+        assert_eq!(c.lines, ["-old", "+new"], "{}", c.path);
+    }
+}
+
 #[test]
 fn the_commit_message_says_what_changed() {
     let cases: &[(&[&str], &str)] = &[
