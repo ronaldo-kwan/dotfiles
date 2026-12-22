@@ -40,6 +40,15 @@ pub static DEFER_DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// Wait for dot fresh's background Flatpak install, then check it. FLATPAKS_WAIT=1 too.
 pub static FLATPAKS_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Runs `f` with [`REINSTALL_EXTENSIONS`] on, and only `f`: the window stays open after a dot
+/// upgrade, and its later dot installs mustn't download every extension again.
+pub fn reinstalling_extensions<T>(f: impl FnOnce() -> T) -> T {
+    REINSTALL_EXTENSIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let out = f();
+    REINSTALL_EXTENSIONS.store(false, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
 fn set(flag: &std::sync::atomic::AtomicBool, env: &str) -> bool {
     env_on(env) || flag.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -374,22 +383,60 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
         ))
         .unwrap_or_default()
     };
+    let install = |label: &str, ids: &[String]| {
+        let mut c = cmd("flatpak", &["install", "-y", "--noninteractive", "flathub"]);
+        c.args(ids);
+        ctx.quiet(label, c)
+    };
+    install_flatpaks(ctx, &apps, &installed, &install)
+}
+
+/// Installs `apps`: all at once, and if that fails, the ones still missing one at a time.
+/// (Flatpak installs none of them when Flathub doesn't have one, like an app taken off it.)
+/// `installed` lists what's here (as [`new_flatpaks`] reads it); `install` installs some IDs.
+fn install_flatpaks(
+    ctx: &Ctx,
+    apps: &[String],
+    installed: &dyn Fn() -> String,
+    install: &dyn Fn(&str, &[String]) -> bool,
+) -> Outcome {
     let before = installed();
-    let mut c = cmd("flatpak", &["install", "-y", "--noninteractive", "flathub"]);
-    c.args(&apps);
     let label = format!(
         "Installing {} Flatpak apps (already installed ones are skipped)",
         apps.len()
     );
-    if !ctx.quiet(&label, c) {
-        return Outcome::Failed("flatpak install failed".into());
+    let mut failed: Vec<&str> = Vec::new();
+    if !install(&label, apps) {
+        let here = installed();
+        let missing: Vec<&String> = apps
+            .iter()
+            .filter(|a| {
+                !here
+                    .lines()
+                    .any(|l| l.split('\t').next() == Some(a.as_str()))
+            })
+            .collect();
+        if missing.len() > 1 {
+            ctx.warn("installing them together failed: now one app at a time, to find which");
+        }
+        for app in &missing {
+            if missing.len() == 1 && apps.len() == 1
+                || !install(&format!("Installing {app}"), std::slice::from_ref(app))
+            {
+                failed.push(app);
+            }
+        }
     }
     if !ctx.dry_run {
-        for name in new_flatpaks(&before, &installed(), &apps) {
+        for name in new_flatpaks(&before, &installed(), apps) {
             ctx.did(name);
         }
     }
-    Outcome::Done
+    if failed.is_empty() {
+        Outcome::Done
+    } else {
+        Outcome::Failed(format!("couldn't install: {}", failed.join(", ")))
+    }
 }
 
 /// The apps (of `wanted`, by ID) in `after` and not in `before`, by their names: both are
@@ -1571,6 +1618,66 @@ mod tests {
         assert_eq!(
             new_flatpaks("", "com.readest.Readest\n", &wanted),
             ["com.readest.Readest"]
+        );
+    }
+
+    /// Flatpak refuses them all when Flathub doesn't have one: the others still install.
+    #[test]
+    fn one_flatpak_flathub_doesnt_have_doesnt_stop_the_others() {
+        use std::cell::RefCell;
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().into(),
+            dotfiles: t.path().into(),
+            vault: t.path().into(),
+        };
+        let (choices, ui) = (Choices::default(), crate::ui::Recorder::default());
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &choices,
+            ui: &ui,
+            dry_run: false,
+        };
+        let run = |gone: &str, apps: &[&str]| {
+            let here = RefCell::new(vec!["a.b.Here".to_owned()]);
+            let calls = RefCell::new(0);
+            let apps: Vec<String> = apps.iter().map(|a| (*a).to_owned()).collect();
+            let out = install_flatpaks(
+                &ctx,
+                &apps,
+                &|| {
+                    here.borrow()
+                        .iter()
+                        .map(|i| format!("{i}\t{i}\n"))
+                        .collect()
+                },
+                &|_, ids| {
+                    *calls.borrow_mut() += 1;
+                    if ids.iter().any(|i| i == gone) {
+                        return false;
+                    }
+                    here.borrow_mut().extend_from_slice(ids);
+                    true
+                },
+            );
+            (out, here.into_inner(), calls.into_inner())
+        };
+        let (out, here, _) = run("a.b.Gone", &["a.b.Here", "a.b.Gone", "a.b.New"]);
+        assert_eq!(out, Outcome::Failed("couldn't install: a.b.Gone".into()));
+        assert!(here.contains(&"a.b.New".to_owned()), "{here:?}");
+        // All fine: one go. The only one is gone: not tried twice.
+        let (out, _, calls) = run("", &["a.b.New", "a.b.Newer"]);
+        assert_eq!((out, calls), (Outcome::Done, 1));
+        assert_eq!(run("a.b.Gone", &["a.b.Gone"]).2, 1);
+    }
+
+    #[test]
+    fn extensions_are_only_reinstalled_for_the_upgrade() {
+        let on = || REINSTALL_EXTENSIONS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(reinstalling_extensions(on));
+        assert!(
+            !on(),
+            "the window's next dot install would download them all again"
         );
     }
 

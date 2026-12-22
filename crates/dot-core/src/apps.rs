@@ -1562,7 +1562,7 @@ impl<'a> Apps<'a> {
 
     /// After the last app: one apt run installs every queued package (one refresh of the
     /// package lists, the downloads all at once, dpkg's follow-up jobs once). If that fails,
-    /// one app at a time, to find which.
+    /// one app at a time, to find which ([`install_apart`]).
     fn install_queued(&self, entries: &[Entry]) -> Result<(), String> {
         let queue = self.queue.borrow().clone();
         if queue.is_empty() {
@@ -1588,13 +1588,11 @@ impl<'a> Apps<'a> {
         }
         self.ctx
             .warn("installing them together failed: now one app at a time, to find which");
-        let mut failed = Vec::new();
-        for (i, packages) in &queue {
-            let p: Vec<&str> = packages.iter().map(String::as_str).collect();
-            if self.apt(AptAction::Install, &p).is_err() {
-                failed.push(short(entries[*i].name));
-            }
-        }
+        let groups: Vec<(&str, &[String])> = queue
+            .iter()
+            .map(|(i, p)| (short(entries[*i].name), p.as_slice()))
+            .collect();
+        let failed = install_apart(&groups, &|p| self.apt(AptAction::Install, p).is_ok());
         if failed.is_empty() {
             Ok(())
         } else {
@@ -1605,6 +1603,28 @@ impl<'a> Apps<'a> {
     pub fn queued(&self) -> Vec<usize> {
         self.queue.borrow().iter().map(|(i, _)| *i).collect()
     }
+}
+
+/// Installs each app's packages on their own, and if an app's fail, each of its packages:
+/// setup/apt-packages.txt counts as one app, and apt installs none of it when Ubuntu doesn't
+/// have one name (a new release dropped it). Gives what couldn't be installed.
+fn install_apart(groups: &[(&str, &[String])], install: &dyn Fn(&[&str]) -> bool) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (name, packages) in groups {
+        let all: Vec<&str> = packages.iter().map(String::as_str).collect();
+        if install(&all) {
+            continue;
+        }
+        if all.len() == 1 {
+            failed.push((*name).to_owned());
+            continue;
+        }
+        let bad: Vec<&str> = all.into_iter().filter(|p| !install(&[*p])).collect();
+        if !bad.is_empty() {
+            failed.push(format!("{name} ({})", bad.join(" ")));
+        }
+    }
+    failed
 }
 
 fn done_if(done: bool) -> Status {
@@ -2526,6 +2546,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One name Ubuntu doesn't have: the rest of Ubuntu's apps still install, and it's named.
+    #[test]
+    fn one_missing_package_doesnt_stop_the_others() {
+        let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (chrome, ubuntu) = (v(&["google-chrome-stable"]), v(&["vlc", "gone", "rclone"]));
+        let here = std::cell::RefCell::new(Vec::new());
+        let failed = install_apart(&[("Chrome", &chrome), ("Ubuntu apps", &ubuntu)], &|p| {
+            let ok = !p.contains(&"gone");
+            if ok {
+                here.borrow_mut().extend(p.iter().map(|s| (*s).to_owned()));
+            }
+            ok
+        });
+        assert_eq!(failed, ["Ubuntu apps (gone)"]);
+        assert_eq!(here.into_inner(), ["google-chrome-stable", "vlc", "rclone"]);
     }
 
     #[test]

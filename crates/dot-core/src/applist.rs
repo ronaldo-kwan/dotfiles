@@ -711,6 +711,26 @@ pub fn plan(app: &App, action: Action) -> Plan {
     }
 }
 
+/// The other saved apps that go when `app` is uninstalled (`goes` as [`removal_preview`] gives
+/// it): left off this computer with it, or dot apps would put them back, and `app` with them
+/// (Software's Flathub plugin needs Software). Not the NVIDIA toolkit: its choice is the
+/// graphics driver's too.
+pub fn goes_along<'a>(apps: &'a [App], app: &App, goes: &[String]) -> Vec<&'a App> {
+    let going = |p: &String| {
+        goes.iter()
+            .any(|g| g == p || g.split(':').next() == Some(p.as_str()))
+    };
+    apps.iter()
+        .filter(|a| {
+            a.word != app.word
+                && a.word != TOOLKIT
+                && a.state == State::Installed
+                && !matches!(a.source, Source::Flathub | Source::Snap | Source::Docker)
+                && a.packages.iter().any(going)
+        })
+        .collect()
+}
+
 /// The lists after a change for this app.
 pub fn edited(lists: &Lists, app: &App, change: Change) -> Lists {
     let mut l = lists.clone();

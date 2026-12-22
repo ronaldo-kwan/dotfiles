@@ -144,6 +144,14 @@ pub fn switched_off(dir: &Path) -> Vec<String> {
     off
 }
 
+/// Is OBS's PPA to be added for this release (`codename`)? `sources`: OBS's update sources'
+/// file names. When they're all for older releases, or when there's none though OBS is here
+/// (`installed`): the PPA didn't support this release yet the last time, and was removed.
+fn obs_ppa_missing(sources: &[String], codename: &str, installed: bool) -> bool {
+    let current = format!("-{codename}.sources");
+    (installed || !sources.is_empty()) && !sources.iter().any(|n| n.ends_with(&current))
+}
+
 /// Step 1: the apps' update sources back on (OBS's PPA added again for the new release).
 pub fn reenable_sources(ctx: &Ctx, root: &Root, dir: &Path) -> Outcome {
     switch_sources_on(ctx, root, dir, dir != Path::new(SOURCES_DIR))
@@ -204,8 +212,12 @@ fn switch_sources_on(ctx: &Ctx, root: &Root, dir: &Path, direct: bool) -> Outcom
         .iter()
         .filter(|f| name(f).starts_with("obsproject-"))
         .collect();
-    let current = format!("-{codename}.sources");
-    if !obs.is_empty() && !obs.iter().any(|f| name(f).ends_with(&current)) {
+    let names: Vec<String> = obs.iter().map(|f| name(f)).collect();
+    // (Another folder, as in the tests, says nothing about the OBS on this computer.)
+    let obs_here = dir == Path::new(SOURCES_DIR)
+        && ctx.choices.chosen("app:obs")
+        && apps::installed("obs-studio");
+    if obs_ppa_missing(&names, &codename, obs_here) {
         let remove_all = || {
             for f in &obs {
                 if direct {
@@ -275,6 +287,9 @@ fn update_all(ctx: &Ctx, root: &Root) -> Outcome {
 
 /// Step 5: is the NVIDIA driver running?
 fn check_nvidia(ctx: &Ctx) -> Outcome {
+    if !ctx.choices.chosen("nvidia") {
+        return Outcome::Skipped("not chosen".into());
+    }
     if !apps::has_nvidia() {
         ctx.line("no NVIDIA card visible");
         return Outcome::Done;
@@ -391,16 +406,17 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
                 _ => Outcome::Failed("dot apps didn't finish".into()),
             },
             3 => {
-                install::REINSTALL_EXTENSIONS.store(true, std::sync::atomic::Ordering::Relaxed);
-                let code = install::run(
-                    paths,
-                    &inside,
-                    &install::Options {
-                        yes: true,
-                        dry_run: o.dry_run,
-                        desktop_only: false,
-                    },
-                );
+                let code = install::reinstalling_extensions(|| {
+                    install::run(
+                        paths,
+                        &inside,
+                        &install::Options {
+                            yes: true,
+                            dry_run: o.dry_run,
+                            desktop_only: false,
+                        },
+                    )
+                });
                 if code == 0 {
                     Outcome::Done
                 } else {
@@ -433,6 +449,35 @@ mod tests {
     use crate::choices::Choices;
     use crate::paths::Paths;
     use crate::ui::Recorder;
+
+    /// "Run this again in a few weeks": the PPA was removed then, so there's no file to see.
+    #[test]
+    fn obs_ppa_is_tried_again_after_it_wasnt_ready() {
+        let file = |c: &str| vec![format!("obsproject-ubuntu-obs-studio-{c}.sources")];
+        assert!(obs_ppa_missing(&file("noble"), "resolute", false));
+        assert!(obs_ppa_missing(&[], "resolute", true));
+        assert!(!obs_ppa_missing(&file("resolute"), "resolute", true));
+        assert!(!obs_ppa_missing(&[], "resolute", false), "no OBS here");
+    }
+
+    /// A computer that left the NVIDIA driver off isn't told its upgrade failed.
+    #[test]
+    fn the_nvidia_driver_isnt_checked_when_left_off() {
+        let paths = Paths {
+            home: "/nowhere".into(),
+            dotfiles: "/nowhere".into(),
+            vault: "/nowhere".into(),
+        };
+        let ui = Recorder::default();
+        let choices = Choices::from("", "nvidia", None);
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &choices,
+            ui: &ui,
+            dry_run: false,
+        };
+        assert_eq!(check_nvidia(&ctx), Outcome::Skipped("not chosen".into()));
+    }
 
     /// Every step the window lists reads in plain words when shown in Plain mode. (The
     /// steps themselves need root and a real system, so this checks their names.)

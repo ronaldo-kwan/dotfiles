@@ -686,6 +686,33 @@ fn only_here(word: &str, id: &str, source: Source) -> App {
 }
 
 #[test]
+fn saved_apps_that_go_along_are_left_off_too() {
+    let saved = |word: &str, id: &str, source| App {
+        state: State::Installed,
+        ..only_here(word, id, source)
+    };
+    let apps = [
+        saved("pkg:gnome-software", "gnome-software", Source::Ubuntu),
+        saved("pkg:the-plugin", "the-plugin", Source::Ubuntu),
+        saved("pkg:vlc", "vlc", Source::Ubuntu),
+        saved(TOOLKIT, "nvidia-container-toolkit", Source::Maker),
+        only_here("pkg:mine", "mine", Source::Ubuntu),
+    ];
+    let goes = [
+        "gnome-software",
+        "the-plugin:amd64",
+        "nvidia-container-toolkit",
+        "mine",
+    ]
+    .map(str::to_owned);
+    let words: Vec<&str> = goes_along(&apps, &apps[0], &goes)
+        .iter()
+        .map(|a| a.word.as_str())
+        .collect();
+    assert_eq!(words, ["pkg:the-plugin"]);
+}
+
+#[test]
 fn save_adds_an_app_thats_only_here_to_its_list() {
     let lists = Lists {
         ubuntu: "vlc                            # VLC media player\n-localsend                     # LocalSend, sends files\n".into(),

@@ -1433,7 +1433,7 @@ impl AppsPage {
                     Err(e) => self.failed(&format!("Couldn't install {}", app.name), &e),
                 }
             }
-            Action::Install => self.run(app.clone(), action, buttons, spinner),
+            Action::Install => self.run(app.clone(), action, vec![], buttons, spinner),
         }
     }
 
@@ -1554,9 +1554,17 @@ impl AppsPage {
             body += "\n\n";
             body += w;
         }
+        // Saved apps that go with it are left off here too, or they'd bring it back.
+        let along: Vec<App> = applist::goes_along(&self.shown.borrow().apps, &app, &goes)
+            .into_iter()
+            .cloned()
+            .collect();
         if app.state == State::Installed {
-            body +=
-                "\n\nOnly this computer changes: it stays saved, so new computers still get it.";
+            body += if along.is_empty() {
+                "\n\nOnly this computer changes: it stays saved, so new computers still get it."
+            } else {
+                "\n\nOnly this computer changes: they stay saved, so new computers still get them."
+            };
         }
         let dialog = adw::AlertDialog::new(Some(&format!("Remove {}?", app.name)), Some(&body));
         dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
@@ -1574,7 +1582,13 @@ impl AppsPage {
                 spinner,
                 move |_, response| {
                     if response == "remove" {
-                        p.run(app.clone(), Action::Uninstall, &buttons, &spinner);
+                        p.run(
+                            app.clone(),
+                            Action::Uninstall,
+                            along.clone(),
+                            &buttons,
+                            &spinner,
+                        );
                     }
                 }
             ),
@@ -1583,8 +1597,15 @@ impl AppsPage {
     }
 
     /// Does what the button says (uninstalling, or installing a Flatpak, in the background),
-    /// then says so and reads the apps again.
-    fn run(self: &Rc<Self>, app: App, action: Action, buttons: &gtk::Box, spinner: &adw::Spinner) {
+    /// then says so and reads the apps again. `along`: the saved apps that go with it.
+    fn run(
+        self: &Rc<Self>,
+        app: App,
+        action: Action,
+        along: Vec<App>,
+        buttons: &gtk::Box,
+        spinner: &adw::Spinner,
+    ) {
         if self.ui.running.replace(true) {
             return;
         }
@@ -1610,6 +1631,9 @@ impl AppsPage {
                     let mut after = before.clone();
                     for c in &plan.changes {
                         after = applist::edited(&after, &app, *c);
+                    }
+                    for a in &along {
+                        after = applist::edited(&after, a, applist::Change::LeaveOffHere);
                     }
                     after.write(&paths, &before)
                 })
