@@ -516,6 +516,62 @@ pub fn save(prefs_file: &Path, previous: Option<&Path>, home: &Path) -> Result<S
     Ok(pyjson::dumps(&home_out(&Value::Object(kept), home), Some(1)) + "\n")
 }
 
+/// [`save`] for the saved file, as dot push does it: a saved extension this Brave never had
+/// stays on the list (they're added by hand, so a new computer doesn't have them for a while);
+/// one that was here and is gone, you removed: it leaves the list. `had` is the file that
+/// remembers which were here: their IDs, a line each.
+pub fn save_here(
+    prefs_file: &Path,
+    saved_file: &Path,
+    had: &Path,
+    home: &Path,
+) -> Result<String, String> {
+    let text = save(prefs_file, Some(saved_file), home)?;
+    let Ok(Value::Object(mut kept)) = serde_json::from_str(&text) else {
+        return Ok(text);
+    };
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+    let id = |e: &Value| {
+        let id = e.get("id").and_then(Value::as_str);
+        id.unwrap_or_default().to_owned()
+    };
+    let ids = |l: &[Value]| l.iter().map(id).collect::<BTreeSet<String>>();
+    let saved = read_json(saved_file).unwrap_or_default();
+    let saved = list(saved.get(EXTENSIONS));
+    let mut all = list(kept.get(EXTENSIONS));
+    let here = ids(&all);
+    let before = std::fs::read_to_string(had).unwrap_or_default();
+    let was: BTreeSet<String> = before.lines().map(str::to_owned).collect();
+    all.extend(
+        saved
+            .iter()
+            .filter(|e| !here.contains(&id(e)) && !was.contains(&id(e)))
+            .cloned(),
+    );
+    all.sort_by_key(|e| {
+        let name = e.get("name").and_then(Value::as_str).unwrap_or_default();
+        (name.to_lowercase(), id(e))
+    });
+    // (One you removed is remembered until it's off the list: a look mustn't forget it.)
+    let on_the_list = ids(&saved);
+    let now: String = was
+        .iter()
+        .filter(|i| on_the_list.contains(*i))
+        .chain(&here)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|i| format!("{i}\n"))
+        .collect();
+    if now != before {
+        let _ = std::fs::create_dir_all(had.parent().expect("a folder"));
+        let _ = std::fs::write(had, now);
+    }
+    if !all.is_empty() {
+        kept.insert(EXTENSIONS.into(), Value::Array(all));
+    }
+    Ok(pyjson::dumps(&Value::Object(kept), Some(1)) + "\n")
+}
+
 /// Copies a new tab page background of your own into the profile, from images_dir. Drops
 /// the background settings when its image isn't there (Brave would show nothing): then a
 /// line saying so.

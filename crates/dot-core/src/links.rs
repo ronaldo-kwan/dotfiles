@@ -99,6 +99,9 @@ pub fn link_configs(ctx: &Ctx) -> Outcome {
         let Ok(meta) = std::fs::symlink_metadata(&target) else {
             continue;
         };
+        if through_a_folder(&target, &f.source) {
+            continue;
+        }
         if meta.file_type().is_symlink() {
             if !target.exists() {
                 let mut c = Command::new("rm");
@@ -174,6 +177,14 @@ pub fn link_configs(ctx: &Ctx) -> Outcome {
     }
 }
 
+/// Is `target` the repo's own file, because a folder above it is the link (~/.config/bat →
+/// home/bat/.config/bat)? It's in place then: moving it aside would move the repo's file.
+fn through_a_folder(target: &Path, source: &Path) -> bool {
+    std::fs::symlink_metadata(target).is_ok_and(|m| !m.is_symlink())
+        && std::fs::canonicalize(target)
+            .is_ok_and(|t| std::fs::canonicalize(source).is_ok_and(|s| s == t))
+}
+
 enum LinkError {
     /// A link that points somewhere else is in the way (not one of the dotfiles').
     Elsewhere,
@@ -186,6 +197,9 @@ enum LinkError {
 /// else, "../.." from ~/.config/bat would climb from there instead.
 /// Links `target` to `source`. True when it made the link, false when it was there already.
 fn link(target: &Path, source: &Path) -> Result<bool, LinkError> {
+    if through_a_folder(target, source) {
+        return Ok(false);
+    }
     let dir = target.parent().expect("in the home folder");
     std::fs::create_dir_all(dir).map_err(LinkError::Io)?;
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -257,6 +271,39 @@ mod tests {
                 prop_assert_eq!(ups, f.components().count() - shared);
             }
         }
+    }
+
+    /// A whole config folder linked into the repo: its files are in place already. (Once, the
+    /// repo's own file was moved to config.orig, and the link made in its place led nowhere.)
+    #[test]
+    fn a_file_in_a_linked_folder_is_left_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            home: t.path().join("me"),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let folder = paths.config_dir().join("btop/.config/btop");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(paths.home.join(".config")).unwrap();
+        std::fs::write(folder.join("btop.conf"), "mine").unwrap();
+        std::os::unix::fs::symlink(&folder, paths.home.join(".config/btop")).unwrap();
+        let ui = crate::ui::Recorder::default();
+        let choices = crate::choices::Choices::from("terminal", "", None);
+        assert!(choices.packages().contains(&"btop"));
+        let done = link_configs(&Ctx {
+            paths: &paths,
+            choices: &choices,
+            ui: &ui,
+            dry_run: false,
+        });
+        assert_eq!(done, Outcome::Done);
+        let names: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("btop.conf")).unwrap(),
+            "mine"
+        );
     }
 
     #[test]

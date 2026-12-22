@@ -540,7 +540,8 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
         // (The saved file goes in too: its search engine stays if this profile hasn't
         // picked one.)
         let saved = out.join("brave-settings.json");
-        if let Ok(text) = brave::save(&prefs, Some(&saved), home) {
+        let had = home.join(".local/state/dotfiles/brave-extensions");
+        if let Ok(text) = brave::save_here(&prefs, &saved, &had, home) {
             let _ = replace(&saved, text.as_bytes());
         }
     }
@@ -603,7 +604,7 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
     //    settings stay as they are, so a new computer doesn't wipe them.
     let obsidian = home.join(".var/app/md.obsidian.Obsidian/config/obsidian/obsidian.json");
     if choices.chosen("notes")
-        && let Some(vault) = open_vault(&obsidian)
+        && let Some(vault) = open_vault(&obsidian, &paths.vault)
     {
         let settings = vault.join(".obsidian");
         if settings.is_dir() {
@@ -614,12 +615,16 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
     }
 }
 
-/// The vault Obsidian has open (or, with none open, the first it knows).
-fn open_vault(obsidian_json: &Path) -> Option<PathBuf> {
+/// Your notes' vault, if Obsidian knows it (whichever is open: another one's settings mustn't
+/// replace its saved ones); else the one it has open, or the first it knows.
+fn open_vault(obsidian_json: &Path, notes: &Path) -> Option<PathBuf> {
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(obsidian_json).ok()?).ok()?;
     let vaults: Vec<&serde_json::Value> = v.get("vaults")?.as_object()?.values().collect();
     let path = |v: &&serde_json::Value| v.get("path").and_then(|p| p.as_str()).map(PathBuf::from);
+    if vaults.iter().filter_map(path).any(|p| p == notes) {
+        return Some(notes.to_path_buf());
+    }
     let open = vaults
         .iter()
         .find(|v| v.get("open").is_some_and(|o| o.as_bool() == Some(true)))
@@ -696,6 +701,18 @@ fn qbittorrent(conf: &str, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another vault open in Obsidian doesn't take the place of your notes' saved settings.
+    #[test]
+    fn obsidians_settings_are_your_notes_vaults() {
+        let t = tempfile::tempdir().unwrap();
+        let list = t.path().join("obsidian.json");
+        let text = r#"{"vaults": {"a": {"path": "/n"}, "b": {"path": "/work", "open": true}}}"#;
+        std::fs::write(&list, text).unwrap();
+        let open = |notes: &str| open_vault(&list, Path::new(notes)).unwrap();
+        assert_eq!(open("/n"), Path::new("/n"));
+        assert_eq!(open("/not-known"), Path::new("/work"));
+    }
 
     /// A model of dconf: folder ("org/gnome/shell", no slashes at the ends) → key → value.
     type Tree = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;

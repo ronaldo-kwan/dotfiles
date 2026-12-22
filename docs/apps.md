@@ -110,7 +110,7 @@ Suggestions as you type go to the engine you picked (turn off **Improve search s
 
 `dot push` saves which extensions and themes you added from the Chrome Web Store: their names and IDs only, never what they store (your Bitwarden vault stays in Bitwarden). They go in this repo, which is public. They aren't installed for you, so nothing is forced on: on a computer that doesn't have them, `dot check` lists them ("Brave extensions you saved that aren't added here") and offers to open their store pages in Brave, where you click **Add to Brave**. A theme applies as soon as it's added. Their pinned icons come back by themselves once they're added.
 
-If you remove one, the next `dot push` shows it leaving the list. On a computer without them, don't `dot push` before adding them, or the list is saved without them (its preview shows that too).
+If you remove one, the next `dot push` shows it leaving the list. One a computer never had stays on the list, so you can `dot push` from it before adding them.
 
 ### Your own Brave settings
 

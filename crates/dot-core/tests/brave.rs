@@ -484,3 +484,53 @@ fn the_saved_file_in_the_repo_saves_back_the_same() {
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(dot_core::pyjson::dumps(&v, Some(1)) + "\n", text);
 }
+
+/// Saving from a computer that doesn't have a saved extension yet keeps it on the list (once,
+/// it left it for every computer); removing one here takes it off.
+#[test]
+fn an_extension_leaves_the_list_only_when_its_removed_here() {
+    let t = tempfile::tempdir().unwrap();
+    let f = |rel: &str| t.path().join(rel);
+    let (prefs, saved, had) = (f("p/Default/Preferences"), f("saved.json"), f("state/had"));
+    let brave_has = |ids: &[&str]| {
+        let all: serde_json::Map<String, Value> = ids
+            .iter()
+            .map(|i| {
+                let e = json!({"from_webstore": true, "location": 1, "manifest": {"name": i}});
+                ((*i).to_owned(), e)
+            })
+            .collect();
+        write(
+            &prefs,
+            &json!({"extensions": {"settings": all}}).to_string(),
+        );
+    };
+    let look = || brave::save_here(&prefs, &saved, &had, &home()).unwrap();
+    let ids = |text: &str| -> Vec<String> {
+        let v: Value = serde_json::from_str(text).unwrap();
+        let list = v["extensions"].as_array().cloned().unwrap_or_default();
+        list.iter()
+            .map(|e| e["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let list = |ids: &[&str]| {
+        let all: Vec<Value> = ids.iter().map(|i| json!({"id": i, "name": i})).collect();
+        write(&saved, &json!({"extensions": all}).to_string());
+    };
+    list(&["aa", "cc"]);
+    brave_has(&["bb"]);
+    assert_eq!(ids(&look()), ["aa", "bb", "cc"]);
+    write(&saved, &look());
+    // Added from the list, then removed: off it, however often dot looks before the save.
+    brave_has(&["aa", "bb"]);
+    write(&saved, &look());
+    brave_has(&["bb"]);
+    for _ in 0..3 {
+        assert_eq!(ids(&look()), ["bb", "cc"]);
+    }
+    write(&saved, &look());
+    assert_eq!(ids(&look()), ["bb", "cc"]);
+    // Another computer still wants it: it stays.
+    list(&["aa", "bb", "cc"]);
+    assert_eq!(ids(&look()), ["aa", "bb", "cc"]);
+}

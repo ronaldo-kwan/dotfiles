@@ -1322,10 +1322,27 @@ fn obsidian(ctx: &Ctx) -> Outcome {
     }
     let vault = &ctx.paths.vault;
     let shown = ctx.tilde(vault);
-    if !vault.exists() {
-        let have_repo =
-            have("gh") && ctx.run_quiet_ok(cmd("gh", &["repo", "view", "obsidian-vault"]));
-        if !have_repo {
+    let on_github =
+        || have("gh") && ctx.run_quiet_ok(cmd("gh", &["repo", "view", "obsidian-vault"]));
+    let empty = std::fs::read_dir(vault).is_ok_and(|mut d| d.next().is_none());
+    // A vault you made in Obsidian first (its own name for one is this folder's): your notes
+    // come into it.
+    if vault.is_dir() && !empty && !vault.join(".git").exists() && on_github() {
+        if ctx.dry_run {
+            ctx.line(format!("would bring your notes from GitHub into {shown}"));
+        } else {
+            let clone = |to: &Path| {
+                let mut c = cmd("gh", &["repo", "clone", "obsidian-vault"]);
+                c.arg(to).args(["--", "--quiet", "--no-checkout"]);
+                ctx.run(c)
+            };
+            if let Err(why) = git_into(vault, clone) {
+                return Outcome::Failed(why);
+            }
+        }
+    }
+    if !vault.exists() || empty {
+        if !on_github() {
             return Outcome::Skipped(
                 "no obsidian-vault repo found on GitHub (or gh isn't signed in), so no notes cloned".into(),
             );
@@ -1350,12 +1367,18 @@ fn obsidian(ctx: &Ctx) -> Outcome {
                 &["rev-parse", "-q", "--verify", "origin/main"],
             ))
         {
-            ctx.run_quiet_ok(cmd_in(
-                vault,
-                &["checkout", "-q", "-f", "-B", "main", "origin/main"],
-            ));
-            ctx.run_quiet_ok(cmd_in(vault, &["branch", "-q", "-u", "origin/main"]));
-            ctx.line(format!("notes fetched into {shown}"));
+            match first_notes(vault) {
+                Ok(kept) => {
+                    ctx.did(format!("notes fetched into {shown}"));
+                    if !kept.is_empty() {
+                        ctx.warn(format!(
+                            "these notes were on GitHub too, and different; yours are kept as: {}",
+                            kept.join(", ")
+                        ));
+                    }
+                }
+                Err(why) => return Outcome::Failed(why),
+            }
         } else {
             ctx.line("vault already there; the notes repo is still empty");
         }
@@ -1378,6 +1401,97 @@ fn obsidian(ctx: &Ctx) -> Outcome {
     }
     register_obsidian_vault(ctx);
     Outcome::Done
+}
+
+/// Makes a folder of notes a clone of the notes repo, with nothing checked out yet
+/// ([`first_notes`] does that): `clone` clones it, without a checkout, to the path it's given.
+fn git_into(vault: &Path, clone: impl FnOnce(&Path) -> bool) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("couldn't bring in the notes: {e}");
+    let near = vault.parent().expect("in the home folder");
+    let tmp = tempfile::Builder::new()
+        .prefix(".dotfiles-notes")
+        .tempdir_in(near)
+        .map_err(fail)?;
+    let new = tmp.path().join("notes");
+    if !clone(&new) {
+        return Err("couldn't clone the notes".into());
+    }
+    if crate::git::ok(&new, &["rev-parse", "-q", "--verify", "HEAD"]) {
+        // Not on any commit yet: git would take every note not in the folder for deleted.
+        if !crate::git::ok(&new, &["rev-parse", "-q", "--verify", "origin/main"]) {
+            return Err("the notes repo has no main branch".into());
+        }
+        if !crate::git::ok(&new, &["symbolic-ref", "HEAD", "refs/heads/main"])
+            || !crate::git::ok(&new, &["update-ref", "-d", "refs/heads/main"])
+        {
+            return Err("couldn't bring in the notes".into());
+        }
+    }
+    std::fs::rename(new.join(".git"), vault.join(".git")).map_err(fail)
+}
+
+/// The notes repo's first notes, into a vault that has none of its commits: a note of yours
+/// with the same name as one of them, but other text, is kept beside it as "Ideas (this
+/// computer).md" (their names, returned). If git can't, everything's left as it was.
+fn first_notes(vault: &Path) -> Result<Vec<String>, String> {
+    let fail = |e: std::io::Error| format!("couldn't bring in the notes: {e}");
+    let list = crate::git::output(vault, &["ls-tree", "-r", "-z", "origin/main"])
+        .ok_or("couldn't read the notes repo")?;
+    // The files in the way, out of it (git refuses even the same ones): inside .git, so
+    // they're on the same disk.
+    let aside = tempfile::tempdir_in(vault.join(".git")).map_err(fail)?;
+    let mut moved: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    let back = |moved: &[(PathBuf, PathBuf, bool)]| {
+        for (at, to, _) in moved {
+            let _ = std::fs::rename(to, at);
+        }
+    };
+    for (n, line) in list.split('\0').enumerate() {
+        // "100644 blob <ID>\tFolder/Ideas.md"
+        let Some((what, path)) = line.split_once('\t') else {
+            continue;
+        };
+        let at = vault.join(path);
+        if !std::fs::symlink_metadata(&at).is_ok_and(|m| !m.is_dir()) {
+            continue;
+        }
+        let same = crate::git::output(vault, &["hash-object", "--", path])
+            .is_some_and(|id| what.ends_with(id.trim()));
+        // (Obsidian's settings: the ones that come with your notes.)
+        let keep = !same && !path.starts_with(".obsidian/");
+        let to = aside.path().join(n.to_string());
+        if let Err(e) = std::fs::rename(&at, &to) {
+            back(&moved);
+            return Err(fail(e));
+        }
+        moved.push((at, to, keep));
+    }
+    let checkout = ["checkout", "-q", "-B", "main", "--track", "origin/main"];
+    if !crate::git::ok(vault, &checkout) {
+        back(&moved);
+        return Err("git couldn't bring in the notes; yours are as they were".into());
+    }
+    let mut kept = Vec::new();
+    for (at, to, _) in moved.iter().filter(|(.., keep)| *keep) {
+        let part =
+            |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let (stem, ext) = (part(at.file_stem()), part(at.extension()));
+        let dot = if ext.is_empty() { "" } else { "." };
+        let name = (1..)
+            .map(|n| match n {
+                1 => format!("{stem} (this computer){dot}{ext}"),
+                n => format!("{stem} (this computer {n}){dot}{ext}"),
+            })
+            .find(|name| !at.with_file_name(name).exists())
+            .expect("a free name");
+        if let Err(e) = std::fs::rename(to, at.with_file_name(&name)) {
+            // Don't let the folder they're in be deleted.
+            let left = aside.keep();
+            return Err(format!("{}; your notes are in {}", fail(e), left.display()));
+        }
+        kept.push(name);
+    }
+    Ok(kept)
 }
 
 fn cmd_in(dir: &Path, args: &[&str]) -> Command {
@@ -1647,6 +1761,107 @@ mod tests {
         assert_eq!(
             new_flatpaks("", "com.readest.Readest\n", &wanted),
             ["com.readest.Readest"]
+        );
+    }
+
+    /// Your notes from GitHub into a vault with notes of its own: every one of both is there
+    /// after. (Once, a note with the same name was overwritten.)
+    #[test]
+    fn notes_come_into_a_vault_without_losing_any() {
+        let t = tempfile::tempdir().unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            let me = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            let unsigned = ["-c", "commit.gpgsign=false"];
+            let all = [&me[..], &unsigned, args].concat();
+            assert!(crate::git::ok(dir, &all), "{args:?}");
+        };
+        let (repo, other) = (t.path().join("notes.git"), t.path().join("other"));
+        let at = |d: &Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+        let put = |d: &Path, files: &[(&str, &str)]| {
+            for (f, text) in files {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), text).unwrap();
+            }
+        };
+        run(
+            t.path(),
+            &["init", "-q", "--bare", "-b", "main", "notes.git"],
+        );
+        let url = repo.to_str().unwrap();
+        // Cloned while the repo was still empty; and a folder made before any clone.
+        let early = t.path().join("early");
+        run(t.path(), &["clone", "-q", url, "early"]);
+        let made = t.path().join("made");
+        run(t.path(), &["clone", "-q", url, "other"]);
+        put(
+            &other,
+            &[
+                ("Ideas.md", "theirs"),
+                ("Same.md", "same"),
+                ("In/Été.md", "theirs"),
+                (".obsidian/app.json", "{}"),
+            ],
+        );
+        run(&other, &["checkout", "-q", "-B", "main"]);
+        run(&other, &["add", "-A"]);
+        run(&other, &["commit", "-qm", "x"]);
+        run(&other, &["push", "-q", "origin", "main"]);
+        for vault in [&early, &made] {
+            put(
+                vault,
+                &[
+                    ("Ideas.md", "mine"),
+                    ("Ideas (this computer).md", "older"),
+                    ("Same.md", "same"),
+                    ("In/Été.md", "mine"),
+                    ("Welcome.md", "hi"),
+                    (".obsidian/app.json", "{ }"),
+                ],
+            );
+        }
+        run(&early, &["fetch", "-q"]);
+        let clone = |to: &Path| {
+            let to = to.to_str().unwrap();
+            crate::git::ok(t.path(), &["clone", "-q", "--no-checkout", url, to])
+        };
+        git_into(&made, clone).unwrap();
+        for vault in [&early, &made] {
+            let mut kept = first_notes(vault).unwrap();
+            kept.sort();
+            assert_eq!(
+                kept,
+                ["Ideas (this computer 2).md", "Été (this computer).md"]
+            );
+            for (f, text) in [
+                ("Ideas.md", "theirs"),
+                ("Ideas (this computer).md", "older"),
+                ("Ideas (this computer 2).md", "mine"),
+                ("Same.md", "same"),
+                ("In/Été.md", "theirs"),
+                ("In/Été (this computer).md", "mine"),
+                ("Welcome.md", "hi"),
+                (".obsidian/app.json", "{}"),
+            ] {
+                assert_eq!(at(vault, f), text, "{f}");
+            }
+            // Up to date with GitHub, with only what's yours to save.
+            let status = crate::git::output(vault, &["status", "--porcelain", "-uall"]).unwrap();
+            assert_eq!(
+                status.lines().filter(|l| l.starts_with("??")).count(),
+                4,
+                "{status}"
+            );
+            assert_eq!(status.lines().count(), 4, "{status}");
+            assert_eq!(crate::repo::behind(vault) + crate::repo::ahead(vault), 0);
+        }
+        // Something git can't work around: nothing changes.
+        let blocked = t.path().join("blocked");
+        put(&blocked, &[("Ideas.md", "mine"), ("In", "a file")]);
+        git_into(&blocked, clone).unwrap();
+        assert!(first_notes(&blocked).is_err());
+        assert_eq!(
+            (at(&blocked, "Ideas.md"), at(&blocked, "In")),
+            ("mine".into(), "a file".into())
         );
     }
 
