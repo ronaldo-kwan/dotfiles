@@ -3,7 +3,7 @@
 //! steps, and asks with buttons). A command runs on its own thread and talks only to a
 //! [`Ui`], so it never knows which one it has.
 
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,7 +345,7 @@ fn reader(
 ) -> Option<std::thread::JoinHandle<()>> {
     let from = from?;
     Some(std::thread::spawn(move || {
-        for line in BufReader::new(from).lines().map_while(Result::ok) {
+        for line in dot_privileged::exec::output_lines(from) {
             if to.send(line).is_err() {
                 break;
             }

@@ -147,81 +147,128 @@ pub fn install_fonts(ctx: &Ctx) -> Outcome {
         Ok(t) => t,
         Err(e) => return Outcome::Failed(e.to_string()),
     };
-    let result = (|| -> Result<(), String> {
-        if want_nerd {
-            let archive = tmp.path().join("RobotoMono.tar.xz");
+    let nerd = || -> Result<(), String> {
+        let archive = tmp.path().join("RobotoMono.tar.xz");
+        fetch_checked(
+            ctx,
+            &nerd_font_url(),
+            NERD_FONT_SHA256,
+            &archive,
+            &format!("Downloading RobotoMono Nerd Font {NERD_FONT_VERSION}"),
+        )?;
+        let extract = tmp.path().join("extract");
+        std::fs::create_dir_all(&extract).map_err(|e| e.to_string())?;
+        let unpacked = Command::new("tar")
+            .arg("-xJf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&extract)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !unpacked {
+            return Err("couldn't unpack the Nerd Font".into());
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&extract)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().unwrap_or_default().to_string_lossy();
+                n.starts_with("RobotoMonoNerdFont") && n.ends_with(".ttf")
+            })
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            return Err("the Nerd Font archive has no RobotoMonoNerdFont files".into());
+        }
+        ctx.copy_into(&nerd_font_dir(home), &files)?;
+        if !ctx.dry_run {
+            std::fs::write(pin_file(home), format!("{NERD_FONT_SHA256}\n"))
+                .map_err(|e| e.to_string())?;
+        }
+        ctx.did(format!("RobotoMono Nerd Font {NERD_FONT_VERSION}"));
+        Ok(())
+    };
+    let mono = || -> Result<(), String> {
+        let dir = tmp.path().join("mono");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        for (name, sum) in ROBOTO_MONO_FILES {
+            let url = format!(
+                "{ROBOTO_MONO_URL}/{}",
+                name.replace('[', "%5B").replace(']', "%5D")
+            );
+            let to = dir.join(name);
             fetch_checked(
                 ctx,
-                &nerd_font_url(),
-                NERD_FONT_SHA256,
-                &archive,
-                &format!("Downloading RobotoMono Nerd Font {NERD_FONT_VERSION}"),
+                &url,
+                sum,
+                &to,
+                &format!("Downloading Roboto Mono ({name})"),
             )?;
-            let extract = tmp.path().join("extract");
-            std::fs::create_dir_all(&extract).map_err(|e| e.to_string())?;
-            let unpacked = Command::new("tar")
-                .arg("-xJf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(&extract)
-                .status()
-                .is_ok_and(|s| s.success());
-            if !unpacked {
-                return Err("couldn't unpack the Nerd Font".into());
-            }
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&extract)
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    let n = p.file_name().unwrap_or_default().to_string_lossy();
-                    n.starts_with("RobotoMonoNerdFont") && n.ends_with(".ttf")
-                })
-                .collect();
-            files.sort();
-            if files.is_empty() {
-                return Err("the Nerd Font archive has no RobotoMonoNerdFont files".into());
-            }
-            ctx.copy_into(&nerd_font_dir(home), &files)?;
-            if !ctx.dry_run {
-                std::fs::write(pin_file(home), format!("{NERD_FONT_SHA256}\n"))
-                    .map_err(|e| e.to_string())?;
-            }
-            ctx.did(format!("RobotoMono Nerd Font {NERD_FONT_VERSION}"));
+            files.push(to);
         }
-        if want_mono {
-            let dir = tmp.path().join("mono");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let mut files = Vec::new();
-            for (name, sum) in ROBOTO_MONO_FILES {
-                let url = format!(
-                    "{ROBOTO_MONO_URL}/{}",
-                    name.replace('[', "%5B").replace(']', "%5D")
-                );
-                let to = dir.join(name);
-                fetch_checked(
-                    ctx,
-                    &url,
-                    sum,
-                    &to,
-                    &format!("Downloading Roboto Mono ({name})"),
-                )?;
-                files.push(to);
-            }
-            ctx.copy_into(&mono_font_dir(home), &files)?;
-            ctx.did("Roboto Mono");
-        }
+        ctx.copy_into(&mono_font_dir(home), &files)?;
+        ctx.did("Roboto Mono");
         Ok(())
-    })();
-    if let Err(why) = result {
-        ctx.warn(why);
-        return Outcome::Failed("a font couldn't be installed".into());
-    }
+    };
+    let all = each(ctx, &[(want_nerd, &nerd), (want_mono, &mono)]);
     let mut c = Command::new("fc-cache");
     c.arg("-f").arg(fonts_dir(home));
-    if ctx.run(c) {
-        Outcome::Done
-    } else {
+    if !ctx.run(c) {
         Outcome::Failed("fc-cache failed".into())
+    } else if !all {
+        Outcome::Failed("a font couldn't be installed".into())
+    } else {
+        Outcome::Done
+    }
+}
+
+/// Downloads a font and puts it in place, or says why not.
+type Install<'a> = &'a dyn Fn() -> Result<(), String>;
+
+/// Installs the wanted fonts, each on its own: one that can't be downloaded gets a warning and
+/// doesn't stop the other. True if none failed.
+fn each(ctx: &Ctx, fonts: &[(bool, Install)]) -> bool {
+    let mut all = true;
+    for (_, install) in fonts.iter().filter(|(want, _)| *want) {
+        if let Err(why) = install() {
+            ctx.warn(why);
+            all = false;
+        }
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Once, the desktop's font wasn't tried when the terminal's couldn't be downloaded.
+    #[test]
+    fn one_font_that_fails_doesnt_stop_the_other() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            home: t.path().into(),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let ui = crate::ui::Recorder::default();
+        let choices = crate::choices::Choices::default();
+        let ctx = Ctx {
+            paths: &paths,
+            choices: &choices,
+            ui: &ui,
+            dry_run: false,
+        };
+        let ran = std::cell::Cell::new(0);
+        let good = || {
+            ran.set(ran.get() + 1);
+            Ok(())
+        };
+        let bad = || Err("offline".to_owned());
+        assert!(!each(&ctx, &[(true, &bad), (true, &good), (false, &good)]));
+        assert_eq!(ran.get(), 1);
+        assert!(each(&ctx, &[(false, &bad), (true, &good)]));
     }
 }

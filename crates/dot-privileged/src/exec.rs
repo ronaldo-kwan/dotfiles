@@ -120,6 +120,16 @@ fn write(path: &Path, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&new, path)
 }
 
+/// A program's output, line by line, until it closes it. Whatever it writes: a character that
+/// isn't UTF-8 (a package's old Latin-1 message) becomes a question mark. Stopping there instead
+/// would close its output, and the next thing it wrote would kill it (apt, halfway through).
+pub fn output_lines(from: impl Read) -> impl Iterator<Item = String> {
+    BufReader::new(from)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
+}
+
 /// Runs a program, its output line by line to `emit`, both streams as they come.
 fn run(
     program: &str,
@@ -169,7 +179,7 @@ fn run(
     .map(|from| {
         let tx = tx.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(from).lines().map_while(Result::ok) {
+            for line in output_lines(from) {
                 if tx.send(line).is_err() {
                     break;
                 }
@@ -256,6 +266,18 @@ mod tests {
         assert_eq!(code, 3);
         lines.sort();
         assert_eq!(lines, ["got hi", "oops"]);
+    }
+
+    /// Once, the program was killed (its output closed) after a character that isn't UTF-8.
+    #[test]
+    fn a_program_carries_on_after_a_character_that_isnt_utf8() {
+        let mut lines = Vec::new();
+        let script = "printf 'caf\\351\\r\\n'; sleep 0.2; echo two; exec seq 1 50000";
+        let args = ["-c".into(), script.into()];
+        let code = run("sh", &args, &[], None, &mut |l| lines.push(l));
+        assert_eq!(code, 0);
+        assert_eq!(lines[..2], ["caf\u{fffd}", "two"]);
+        assert_eq!(lines.len(), 50_002);
     }
 
     #[test]

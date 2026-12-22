@@ -412,12 +412,14 @@ pub fn caller(pkexec_uid: Option<&str>, sudo_uid: Option<&str>, passwd: &str) ->
     })
 }
 
-/// A login name: a lowercase letter or _, then lowercase letters, digits, _ and -.
+/// A login name, as Ubuntu and GNOME let you make one: a letter or _, then letters, digits,
+/// _, - and dots.
 fn user_name(name: &str) -> bool {
     let mut c = name.chars();
-    c.next().is_some_and(|f| f.is_ascii_lowercase() || f == '_')
+    c.next()
+        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
         && name.len() <= 32
-        && c.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || "_-".contains(ch))
+        && c.all(|ch| ch.is_ascii_alphanumeric() || "_-.".contains(ch))
 }
 
 /// What the helper does for a request: `caller` is the user who started it ([`caller`]).
@@ -1083,6 +1085,12 @@ mod tests {
             caller(Some("1000"), Some("1001"), users).as_deref(),
             Some("azuretc")
         );
+        let others = "Jo.Smith:x:1002:1002::/:/bin/sh\n-rm:x:1003:1003::/:/bin/sh\n";
+        assert_eq!(
+            caller(Some("1002"), None, others).as_deref(),
+            Some("Jo.Smith")
+        );
+        assert_eq!(caller(Some("1003"), None, others), None);
         assert_eq!(caller(Some("0"), None, users), None);
         assert_eq!(caller(None, None, users), None);
         assert_eq!(caller(Some("4242"), None, users), None);

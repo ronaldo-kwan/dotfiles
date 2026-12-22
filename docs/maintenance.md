@@ -384,7 +384,7 @@ To make one, after a setup has worked:
    gh workflow run pages.yml --repo ronaldo-kwan/dotfiles
    ```
 
-To set up a new computer from a release instead of `main`, tick **The latest release** on the website. That adds `DOTFILES_REF=v1.1.0` to the command, and `bootstrap.sh` sets up from that release: it puts the computer's `main` back to that version.
+To set up a new computer from a release instead of `main`, tick **The latest release** on the website. That adds `DOTFILES_REF=v1.1.0` to the command, and `bootstrap.sh` sets up from that release: it puts the computer's `main` back to that version, and installs that release's own app (its pin comes from the commit after the tag, on `main`).
 
 From then on it's like any computer that's behind GitHub: `dot check` and the weekly reminder say GitHub has new commits, and `dot pull` brings it up to the newest version. `dot push` waits until you've pulled.
 

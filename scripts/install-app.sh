@@ -33,5 +33,5 @@ if [[ "$(sha256sum "$deb" | cut -d' ' -f1)" != "$sum" ]]; then
   exit 1
 fi
 echo "✔ The download is the pinned dot app (its SHA-256 matches)"
-sudo apt-get install -y -qq "$deb"
+sudo apt-get -o DPkg::Lock::Timeout=900 install -y -qq "$deb"   # waits for Ubuntu's own updates
 echo "✔ The dot app $(pin tag) is installed (dot runs it; in this terminal: dotfiles)"

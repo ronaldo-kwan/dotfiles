@@ -59,7 +59,8 @@ echo "First: git and gh (GitHub, used later). Asks for your password."
 # A failed refresh (for example a wrong clock) isn't fatal: the installer's package
 # lists still work for these, and dot fresh fixes the clock and updates fully.
 sudo apt-get update -qq || echo "  (couldn't refresh the package lists; carrying on)"
-sudo apt-get install -y -qq git gh
+# (A new Ubuntu is often updating itself: wait for that, up to 15 minutes, don't stop.)
+sudo apt-get -o DPkg::Lock::Timeout=900 install -y -qq git gh
 
 # Remember what was picked on the website, so later runs (dot install, dot check) follow it.
 if [[ -n "${DOTFILES_CHOICES:-}${DOTFILES_SKIP:-}" ]]; then
@@ -103,7 +104,16 @@ fi
 # then sets this computer up: dot fresh. Without a pin, a release from before the app
 # (DOTFILES_REF) sets up with its own bash scripts, below.
 if [[ -f "$DIR/dist/app.pin" ]]; then
-  pin() { sed -n "s/^$1=//p" "$DIR/dist/app.pin" | head -n 1; }
+  pinned="$(cat "$DIR/dist/app.pin")"
+  # A release's own .deb is pinned after its tag, by a later commit: the tag's own pin is the
+  # release before it. So look for the commit on GitHub's main that pinned this one.
+  if [[ -n "${REF:-}" ]]; then
+    for c in $(git -C "$DIR" log --format=%H origin/main -- dist/app.pin); do
+      p="$(git -C "$DIR" show "$c:dist/app.pin" 2>/dev/null)" || continue
+      if grep -qxF "tag=$REF" <<< "$p"; then pinned="$p"; break; fi
+    done
+  fi
+  pin() { sed -n "s/^$1=//p" <<< "$pinned" | head -n 1; }
   url="$(pin url)" sum="$(pin sha256)"
   if [[ "$url" != https://* || ! "$sum" =~ ^[0-9a-f]{64}$ ]]; then
     echo "dist/app.pin isn't readable (it needs a url and a sha256). Nothing was installed."
@@ -117,7 +127,7 @@ if [[ -f "$DIR/dist/app.pin" ]]; then
     exit 1
   fi
   echo "✔ The download is the pinned dot app (its SHA-256 matches)"
-  sudo apt-get install -y -qq "$deb"
+  sudo apt-get -o DPkg::Lock::Timeout=900 install -y -qq "$deb"
   rm -f "$deb"
   DOTFILES="$DIR" exec dotfiles fresh "$@"
 fi
