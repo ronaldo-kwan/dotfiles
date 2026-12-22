@@ -25,9 +25,10 @@ permissions:
 
 concurrency:
   # A newer push to the same pull request cancels the run it makes outdated. On main every
-  # commit keeps its own run, so each one's result stays.
-  group: check-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # run is a group of its own, so each commit's result stays: in one group, GitHub cancels
+  # the run that's waiting when another comes in, whatever cancel-in-progress says.
+  group: check-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -107,7 +108,7 @@ jobs:
         run: bash .githooks/pre-commit --history
       - name: The website's options build from the repo's lists
         run: python3 scripts/build-site.py
-      - name: The system check before a new computer's setup (bootstrap.sh's; the Rust test parity_fresh checks dot fresh's says the same)
+      - name: The system check before a new computer's setup (bootstrap.sh's; crates/dot/tests/fresh.rs checks dot fresh's says the same)
         run: |
           d=$(mktemp -d)
           printf 'ID=ubuntu\nVERSION_ID="26.04"\nPRETTY_NAME="Ubuntu 26.04 LTS"\n' > $d/ok
@@ -157,7 +158,8 @@ jobs:
       - name: dot builds without GTK (the logic must never come to need it)
         run: |
           cargo build -p dot --no-default-features --locked
-          ! cargo tree -p dot --no-default-features -e normal --locked | grep -q gtk
+          cargo tree -p dot --no-default-features -e normal --locked > /tmp/tree.txt
+          ! grep gtk /tmp/tree.txt
 
   app:
     name: The dot app, built for the jobs below (its commands; no window, so no GTK)

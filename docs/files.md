@@ -88,30 +88,29 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint; GitHub's checks run it, and so do the checks before a push that changes scripts |
 | `scripts/see-window.sh` | Shows the dot app's window in a web browser (GTK's Broadway backend, at `http://127.0.0.1:8085`), with a scratch home and a scratch clone of the dotfiles, so this desktop is left alone; `--dry-run` prints what it would run ([how](maintenance.md#the-rust-app)) |
+| `scripts/test-rust.sh` | The dot app's own tests; GitHub's checks run it, and so do the checks before a push that changes `crates/` |
+| `scripts/dev-install.sh` | Builds the dot app's .deb from this folder and installs it, to try a change to it ([how](maintenance.md#the-rust-app)) |
+| `scripts/pin-release.sh` | Pins a release's .deb in `dist/app.pin`, after checking it, so new computers get that one ([how](maintenance.md#releases)) |
 | `scripts/test-desktop.sh` | Loads the saved desktop settings and checks each one; only runs in GitHub's checks (it changes desktop settings) |
 | `scripts/test-vm.sh` | `dot vm`: tests the whole setup like a new computer, in a GNOME Boxes virtual machine: a fresh Ubuntu, the website's command, the restart, then `dot check`. Keeps apt's downloads on a cache disk between tests, so later ones take about 7 minutes ([how](maintenance.md#a-test-in-a-virtual-machine)) |
 
-### Shared
-
-| File | What it is |
-|---|---|
-
 ## Snapshots (`setup/`)
 
-Written by `dot push` and restored by `dot install`, except `apt-packages.txt`, which you edit by hand and `dot apps` installs.
+Written by `dot push` and restored by `dot install`, except `apt-packages.txt` and `dev-packages.txt`, which `dot apps` installs (**Save** on the window's [Apps page](apps.md#the-apps-page) adds to the first; otherwise you edit them by hand).
 
 | File | What it is |
 |---|---|
 | `git-identity` | Name and email suggested for git commits; saved per computer in `~/.config/git/user.gitconfig` |
 | `vscode-extensions.txt` | VS Code extensions (the Catppuccin theme). Like `flatpaks.txt`, `dot push` only adds to it: delete a line to stop every computer getting that extension |
 | `apt-packages.txt` | Ubuntu packages I installed myself: VLC, qBittorrent, Tweaks, Extension Manager, Backups and rclone (for Google Drive), Software with Flathub, GNOME wallpapers and sounds, codecs, vainfo, the Roboto font. `-name` lines are installed here on purpose but not wanted on new computers |
+| `dev-packages.txt` | Ubuntu packages to build the dot app itself (the **dev** choice): Rust and GTK 4's development files |
 | `flatpaks.txt` | Flatpak apps: Discord, Obsidian, Firefox and others. `dot push` adds the ones you install and never takes one off, even if it isn't installed on this computer: to stop every computer getting an app, delete its line. `-id` lines, as in `apt-packages.txt`, are kept off new computers |
 | `gnome-desktop.dconf` | Desktop look: Adwaita theme and icons, Roboto fonts, dark mode, blue accent, close-only window buttons, 4 fixed workspaces, and which extensions are on or off (Ubuntu Dock, desktop icons and web search are off) |
 | `desktop-settings.dconf` | Window shortcuts (<kbd>Super</kbd> + <kbd>W</kbd>, <kbd>Super</kbd> + <kbd>1</kbd>–<kbd>4</kbd> for workspaces), the screenshot shortcut, power (never sleep on AC), sound theme, Files list view, file dialogs, search order, the Backups schedule, Text Editor and Ptyxis settings |
 | `gnome-shortcuts.dconf` | Custom keyboard shortcuts: <kbd>Super</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>T</kbd> / <kbd>E</kbd> / <kbd>F</kbd> / <kbd>O</kbd> |
 | `gnome-extension-settings.dconf` | Settings for Caffeine, Clipboard Indicator, Ubuntu Dock, Tiling Assistant |
 | `dock-favorites.txt` | Apps pinned to the dock, in order |
-| `gnome-extensions.txt` | GNOME extensions that `dot install` installs from extensions.gnome.org |
+| `gnome-extensions.txt` | GNOME extensions that `dot install` installs from extensions.gnome.org. A `-id` line is one switched off on every computer: downloaded, but left off |
 | `apps/` | Display settings (`monitors.xml`: scale and resolution, without the screen's serial number; put back only on a computer with the same screen), apps that start at login (only Flatpak apps from `flatpaks.txt`, since only those are put back), default apps (Brave Origin as browser, Showtime for video, Calendar), qBittorrent settings and theme, Obsidian vault settings, theme and the list of community plugins (not the notes or the plugins themselves), Brave Origin's own settings (`brave-settings.json`: an allowlist, see [Apps](apps.md#your-own-brave-settings)), Claude Code's settings (`claude-settings.json`: all of `~/.claude/settings.json`, with the Claude Code instructions chosen; a token in it is stopped by the [secret check](maintenance.md#secret-check-before-commits)), and Storyteller's `storyteller/compose.yaml` (written by hand, not by `dot push`; its secret key stays on each computer, see [Apps](apps.md#what-else-it-sets-up)). Cookies and window sizes are left out, and home-folder paths are stored as `@HOME@` |
 | `wallpaper/` | The wallpaper (`tropic_island_night.jpg` from [catppuccin-wallpapers](https://github.com/zhichaoh/catppuccin-wallpapers); its MIT licence is in `licenses/wallpaper.txt`); `dot install` copies it to `~/Pictures/Wallpapers/current`. `catppuccin-tropic-island-night-16x10.jpg` is a 16:10 crop of it for 16:10 screens (not set by `dot install`). `login-blurred.jpg` is a blurred, darkened copy for the login screen (`dot apps`) |
 | `keys/chatgpt.asc` | OpenAI's public signing key for the ChatGPT app's update source (OpenAI doesn't publish it at an address of its own); `dot apps` checks its fingerprint |
@@ -130,6 +129,7 @@ Written by `dot push` and restored by `dot install`, except `apt-packages.txt`, 
 | `.editorconfig` | How editors write the files: UTF-8, Unix line endings, spaces, a newline at the end |
 | `.github/workflows/check.yml` | The [GitHub checks](maintenance.md#github-checks) |
 | `.github/workflows/pages.yml` | Builds and publishes the website |
+| `.github/workflows/release.yml` | Builds the dot app's .deb for a version tag and adds it to that release ([how](maintenance.md#its-releases)) |
 | `.github/dependabot.yml` | Opens a pull request each week when the workflows' actions have new releases |
 | `site/` | The [website](https://ronaldo-kwan.github.io/dotfiles/): pick options and get your own command (`index.html`, `index.css`, `app.js`). `docs/` is the [docs site](https://ronaldo-kwan.github.io/dotfiles/docs/) with these pages (`docs/index.html`, `docs/docs.js`, `docs/docs.css`). Both use `style.css`, `common.js` and `theme.js` (the saved light/dark choice, before the page is drawn). `options.json` and `docs/docs.json` are generated |
 | `scripts/build-site.py` | Writes `site/options.json` from `site/apps.json` (what `dot apps` sets up, written by the app's tests) and the lists in `setup/`, and `site/docs/docs.json` from `README.md`, `docs/` and `dot`'s own help, so the site matches the scripts |

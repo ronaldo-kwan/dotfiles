@@ -37,7 +37,7 @@ syntax() {
 }
 node_check() {   # every site script, saved or not yet committed
   local f ok=0
-  while IFS= read -r f; do node --check "$f" || ok=1; done \
+  while IFS= read -r f; do [[ ! -e "$f" ]] || node --check "$f" || ok=1; done \
     < <(git ls-files --cached --others --exclude-standard 'site/*.js')
   return "$ok"
 }
@@ -50,7 +50,9 @@ eslint() {
 }
 
 no_em_dashes() {   # in our own text, saved or not yet committed: not what dot push saves (setup/), nor others' licences
-  ! git grep -nI --untracked -e $'\xe2\x80\x94' -e '&mdash;' -- . ':!setup' ':!licenses' ':!package-lock.json' ':!scripts/lint.sh'
+  local rc=0
+  git grep -nI --untracked -e $'\xe2\x80\x94' -e '&mdash;' -- . ':!setup' ':!licenses' ':!package-lock.json' ':!scripts/lint.sh' || rc=$?
+  (( rc == 1 ))   # none found (0: some; more: git couldn't look)
 }
 
 step "syntax (bash -n, sh -n)" syntax

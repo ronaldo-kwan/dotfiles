@@ -196,7 +196,7 @@ stow --dir ~/code/github/dotfiles/home --target ~ --no-folding \
 ### VS Code extensions and Flatpak apps
 
 ```bash
-xargs -n1 code --install-extension < ~/code/github/dotfiles/setup/vscode-extensions.txt
+sed 's/#.*//; /^-/d' ~/code/github/dotfiles/setup/vscode-extensions.txt | xargs -n1 code --install-extension
 sed 's/#.*//; /^-/d' ~/code/github/dotfiles/setup/flatpaks.txt | xargs flatpak install -y flathub
 ```
 

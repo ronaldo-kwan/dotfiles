@@ -334,6 +334,62 @@ app_of() {   # app_of <ref>: the app that's installed when setting up from it
 }
 t "DOTFILES_REF installs that release's own app, not the one before it" \
   same "$(app_of v1.1.0) $(app_of v1.2.0) $(app_of "")" "1.1.0 1.2.0 1.2.0"
+# The release workflow's own steps, with a stand-in gh, and the pin made from what it built.
+step_of() {   # step_of <workflow> <step name>: what that step runs
+  python3 -I -c '
+import re, sys, textwrap
+step = open(sys.argv[1]).read().split("- name: " + sys.argv[2] + "\n", 1)[1]
+print(textwrap.dedent(re.search(r"        run: \|\n((?:          .*\n|\n)+)", step + "\n").group(1)))' "$ROOT/.github/workflows/$1" "$2"
+}
+rel="$T/release"; mkdir -p "$rel/bin" "$rel/has" "$rel/repo/scripts"
+cat > "$rel/bin/gh" <<'EOF'
+#!/bin/bash
+# The release's files are in $REL/has; upload and download copy them.
+case "$1 $2" in
+  "release view") if [[ "$*" == *assets* ]]; then ls "$REL/has"; fi ;;
+  "release upload") for f in "$@"; do if [[ -f "$f" ]]; then cp "$f" "$REL/has/"; fi; done ;;
+  "release download") while [[ "$1" != --dir ]]; do shift; done; cp "$REL"/has/* "$2" ;;
+  "attestation "*) ;;
+esac
+EOF
+chmod +x "$rel/bin/gh"; export REL="$rel"
+printf '[workspace.package]\nversion = "3.16.0"\n' > "$rel/Cargo.toml"
+step_of release.yml "The tag is the app's version" > "$rel/tag.sh"
+step_of release.yml "Add it to the tag's release" > "$rel/add.sh"
+tag_ok() { ( cd "$rel" && TAG="$1" bash -eo pipefail tag.sh >/dev/null ); }
+t "release: the app's own version as the tag is built" tag_ok v3.16.0
+t "release: a tag that isn't the app's version stops before the build" not tag_ok v3.17.0
+add_build() {   # add_build <what's in the .deb>: a build added to the release
+  ( cd "$rel" && deb=dotfiles_3.16.0-1_amd64.deb && echo "$1" > "$deb" && sha256sum "$deb" > "$deb.sha256" &&
+    PATH="$rel/bin:$PATH" TAG=v3.16.0 DEB="$deb" GITHUB_REPOSITORY=o/r bash -eo pipefail add.sh >/dev/null )
+}
+add_build first; t "release: the .deb is added to the tag's release" same "$(cat "$rel"/has/*.deb)" first
+add_build second; t "release: run again, it keeps the .deb that may be pinned" same "$(cat "$rel"/has/*.deb)" first
+rm -f "$rel"/has/*.sha256; add_build third; t "release: one that was only half added is added whole" same "$(cat "$rel"/has/*.deb)" third
+cp "$ROOT/scripts/pin-release.sh" "$rel/repo/scripts/"
+pin_it() { PATH="$rel/bin:$PATH" bash "$rel/repo/scripts/pin-release.sh" "$1" >/dev/null 2>&1; }
+pinned_it() { pin_it v3.16.0 && grep -qx 'tag=v3.16.0' "$rel/repo/dist/app.pin"; }
+t "pin-release: pins the release's .deb" pinned_it
+other_version() { rm -f "$rel/repo/dist/app.pin"; ! pin_it v3.17.0 && [[ ! -e "$rel/repo/dist/app.pin" ]]; }
+t "pin-release: another version's .deb under the tag isn't pinned" other_version
+built_tags() {   # the release workflow's tag patterns, as one regular expression
+  sed -n 's/^    tags: \[\(.*\)\].*/\1/p' "$ROOT/.github/workflows/release.yml" | tr -d '" ' | tr ',' '\n' \
+    | sed 's/\./\\./g; s/\*/.*/g; s/^/^/; s/$/$/'
+}
+tags_built() {
+  local v
+  for v in v3.0.0 v4.0.0 v10.2.0; do grep -qE "$(built_tags)" <<< "$v" || { echo "      not built: $v"; return 1; }; done
+  for v in v1.0.0 v2.0.0; do ! grep -qE "$(built_tags)" <<< "$v" || { echo "      built: $v"; return 1; }; done
+}
+t "release: every version from the app's first is built (v4 and v10 too, not v2)" tags_built
+in_files_md() {   # every script, workflow and hook has its line in docs/files.md
+  local f ok=0
+  for f in "$ROOT"/scripts/* "$ROOT"/.github/workflows/* "$ROOT"/.githooks/*; do
+    [[ ! -f "$f" ]] || grep -qF "| \`${f#"$ROOT"/}\` |" "$ROOT/docs/files.md" || { echo "      not there: ${f#"$ROOT"/}"; ok=1; }
+  done
+  return "$ok"
+}
+t "docs/files.md has every script, workflow and git hook" in_files_md
 # scripts/install-app.sh: the same, for a computer set up before the app.
 inst() {   # inst <url> <sha256>: install-app.sh with this pin; what sudo ran is in $T/app.sudo
   printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/inst.pin"

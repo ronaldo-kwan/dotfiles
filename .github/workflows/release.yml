@@ -1,7 +1,8 @@
 # Builds the Rust app's .deb (dotfiles_<version>_amd64.deb: dot, its root helper, the
 # polkit policy, the app launcher and icon) on Ubuntu 26.04.
-# - A v3.* tag: adds the .deb and its SHA-256 to that tag's GitHub release (made if there
-#   isn't one), with a build provenance attestation, so you can check where it came from:
+# - A version tag, v3.0.0 or later (the app's own version, in Cargo.toml): adds the .deb and
+#   its SHA-256 to that tag's GitHub release (made if there isn't one), with a build
+#   provenance attestation, so you can check where it came from:
 #     gh attestation verify dotfiles_*.deb --repo ronaldo-kwan/dotfiles
 #   bootstrap.sh will download it from there and check it against the SHA-256 pinned in
 #   the repo (docs/maintenance.md, "The Rust app").
@@ -11,7 +12,7 @@ name: release
 
 on:
   push:
-    tags: ["v3.*"]
+    tags: ["v[3-9].*", "v[1-9][0-9]+.*"]   # not v1 and v2: before the app
   workflow_dispatch:
 
 permissions:
@@ -40,6 +41,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The tag is the app's version
+        # Another version's .deb under this tag, once pinned, would be "older than the pinned
+        # one" on every computer, however often it's updated.
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::The tag is $TAG, but Cargo.toml says $version. Set the version there first, then tag that commit (docs/maintenance.md, Releases)."
+            exit 1
+          fi
       - name: cargo-deb ${{ env.CARGO_DEB_VERSION }}
         run: cargo install --locked --root /usr/local cargo-deb --version "$CARGO_DEB_VERSION"
       - name: Build
@@ -79,12 +93,14 @@ jobs:
             ${{ env.DEB }}.sha256
           retention-days: 7
       - name: Build provenance attestation
-        if: startsWith(github.ref, 'refs/tags/v3.')
+        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ env.DEB }}
       - name: Add it to the tag's release
-        if: startsWith(github.ref, 'refs/tags/v3.')
+        # Only once: run again, the build gives another file (its dates, a newer Rust), and
+        # new computers install the app only if it's the very file pinned in dist/app.pin.
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -92,4 +108,9 @@ jobs:
         run: |
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes ""
+          there="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -qxF "$DEB" <<< "$there" && grep -qxF "$DEB.sha256" <<< "$there"; then
+            echo "::notice::$TAG already has $DEB: kept as it is, since it may be pinned."
+            exit 0
+          fi
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$DEB" "$DEB.sha256"

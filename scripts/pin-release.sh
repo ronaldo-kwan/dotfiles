@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pins the dot app's .deb from a release (made by .github/workflows/release.yml when a v3.*
+# Pins the dot app's .deb from a release (made by .github/workflows/release.yml when a version
 # tag is pushed): downloads the .deb and its .sha256 from GitHub, checks that they match and
 # that GitHub's build provenance says the release workflow made it from this repo, then writes
 # dist/app.pin. bootstrap.sh reads that pin, downloads the same .deb, and installs it only if
@@ -21,6 +21,8 @@ gh release download "$tag" --repo "$repo" --pattern 'dotfiles_*_amd64.deb*' --di
 debs=("$tmp"/dotfiles_*_amd64.deb)
 [[ ${#debs[@]} == 1 && -f "${debs[0]}" ]] || { echo "the release $tag has no single dotfiles_*_amd64.deb" >&2; exit 1; }
 deb="${debs[0]##*/}"
+# Under another version's tag, dot check would call it older than the pinned one for ever.
+[[ "$deb" == "dotfiles_${tag#v}-"* ]] || { echo "the release $tag has $deb, another version: not pinned" >&2; exit 1; }
 
 want="$(cut -d' ' -f1 "$tmp/$deb.sha256")"
 got="$(sha256sum "$tmp/$deb" | cut -d' ' -f1)"

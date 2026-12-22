@@ -39,7 +39,7 @@ It refreshes the snapshots, lists what will be saved in `~/code/github/dotfiles`
 
 **The snapshots.** The files in `setup/` are snapshots of extensions, apps, shortcuts, the dock, desktop settings like the theme and app settings (Claude Code's `~/.claude/settings.json` among them), so they don't update themselves: `dot push` refreshes them first. To see what changed without committing anything, run `dot push --dry-run`.
 
-- `setup/apt-packages.txt` is the exception: edit it by hand when you install or remove an Ubuntu app you want on every computer. (The window's [Apps page](apps.md#the-apps-page) only downloads and removes on this computer.)
+- `setup/apt-packages.txt` is the exception: press **Save** on an Ubuntu app you installed (the window's [Apps page](apps.md#the-apps-page)) to add it for every computer, or edit the file by hand. Removing an app there only takes it off this computer.
 - Things GNOME remembers by itself (window sizes, last-used folders, timestamps) are left out of the snapshots on purpose.
 - **Settings another computer changed that you haven't applied here yet are left out**, so a save can't undo them: `dot push` names them, and `dot check` shows them until you run `dot install`. Applying them replaces this computer's own version. (Which version each computer last applied or saved is in `~/.local/state/dotfiles/applied`; Obsidian's settings aren't covered.)
 - On a computer set up with only some parts chosen on the website, only those parts are refreshed; the rest stays as saved, so a partial setup never overwrites the full one.
@@ -67,10 +67,10 @@ If both computers have new commits, or a file changed on GitHub has unsaved chan
 
 - **Overview** asks GitHub what's new (5 seconds at most), then says in one sentence where your dotfiles and notes stand, with one button: **Get Changes** while GitHub has commits from another computer (that comes first), then **Review and Save…** while anything is unsaved or not pushed, and none when everything is saved. Below are round buttons for **Apps**, **Add-ons**, **Health**, **VS Code** and **GitHub** (the repo in your browser). If GitHub can't be reached, a yellow bar at the top says so, with a plain **Try Again**: what's shown is what this computer last heard. When a newer dot app is pinned than the one installed (it comes with **Get Changes**), a quiet row under the round buttons says so, with **Update…**, so the big button stays the only blue one: it installs the pinned release in a terminal page (apt asks for your password there), then **Restart Dotfiles** opens the new version. Refreshing only asks GitHub about new commits; it never installs the app. **Review and Save…** opens **Save to GitHub**: it asks GitHub and refreshes the snapshots (one grey line says so, a yellow one when GitHub can't be reached: Save then commits here, and Try Again sends it once you're online), then asks first, "Save 4 Changes to GitHub?", with what would be saved under **Your Dotfiles** and **Your Notes**: a row for each change by its name ("Default apps" for `setup/apps/mimeapps.list`, "Desktop settings", a note by its title), its path and how many lines it adds and removes (a dotfiles row opens to show them). The commit message, **Cancel** and **Save to GitHub** are in a bar under the page (only notes: they're saved as "Update notes"). While it saves, each repo has a spinner; then it says how it ended: **Everything Is on GitHub** with each commit, **Saved Here, Not on GitHub Yet** with **Try Again** when the push couldn't reach GitHub, or **Nothing Was Saved** with **Review Again** after Cancel.
 - **Apps** lists every app, and **Add-ons** what has no window of its own and the GNOME extensions, by category or by where they come from; see [The Apps page](apps.md#the-apps-page).
-- **Health** is the [health check](#health-check), run in the background when the window opens and after each command. When something needs you, the top says how many ("3 Things Need You"), with **Fix All N…**, and under it **Needs You** lists every problem, each with its part of the check, why it matters in a sentence and the button that fixes it (**Fix**, **Save**, **Switch On**, **Open Backups**…). When nothing does, the page starts with the tiles. **All Checks** has a tile for each part of the check (Config Links, Terminal Tools, Apps and System Jobs…): how many of its checks are fine, like **2 / 4**, and **All fine** or **2 need you**. Clicking a tile lists all its checks underneath, each with ✔ or ⚠; clicking it again hides them. Optional things, like [signed commits](#signed-commits), have a quiet **Set Up…** and don't count. Searching for a check opens its part.
-- **Fix All** goes through the fixes one step to a screen: a bar with a segment for each step, the question in plain words ("Set up the missing apps?"), what it does and the problems it fixes, and **Skip** or the step's own button; **Show What It Does** has what it would change. At the end it says how many problems it fixed, and lists what's left for you, each with its button. Fixes that need a terminal (updating the dot app, setting up SSH) are listed there too.
+- **Health** is the [health check](#health-check), run in the background when the window opens and after each command. The top says how much is fine ("44 of 47 Checks Are Fine"), with a bar, and how many problems are important or can wait. When there's more than one, **Fix in 3 Steps…** is next to it, with how many of the problems those steps fix ("Fixes 4 of 5"), and **What Fix does, step by step** lists them, with what's left for you to do yourself. Under it is every problem, the important ones first, each with a tag (**Important**, **Can wait** or **Nice to have**), why it matters in a sentence and the button that fixes it. **All Checks** has a tile for each part of the check (Config Links, Terminal Tools, Apps and System Jobs…) with how many of its checks are fine. Clicking a tile lists its checks underneath: the problems as rows, the fine ones as ticks; clicking it again hides them. Optional things, like [signed commits](#signed-commits), have a quiet **Set Up…** and don't count. Searching for a check opens its part.
+- **Fix** goes through those steps one to a screen: a bar with a segment for each step, the question in plain words ("Set up the missing apps?"), what it does and the problems it fixes, and **Skip** or the step's own button; **Show What It Does** has what it would change. At the end it says how many problems it fixed, and lists what's left for you, each with its button. Fixes that need a terminal (updating the dot app, setting up SSH) are listed there too.
 
-The main menu also has a **Plain** / **Developer** choice under the three circles. Plain is the default: every page is in plain words, with no file names, commands or paths, and what only a developer needs is left out (the command-line tools on the Add-ons page and in the search, the **VS Code** and **GitHub** buttons, and the health checks of the developer tools). Plain never hides a problem silently: a problem in a hidden check still counts in every number, and shows as a quiet line saying a developer item needs you, and **Fix All** says how many developer items it fixes too. Developer is the window with all of it, as it was before. The choice is kept in `~/.config/dotfiles/mode` (no file means Plain) and only changes this window: the terminal prints the same in both. Plain also gives two command pages names of their own, **Your Settings and Desktop** (for **Configs and Desktop**) and **Your GitHub Key** (for **SSH and Signing**), on the page and in the search.
+The main menu also has a **Plain** / **Developer** choice under the three circles. Plain is the default: every page is in plain words, with no file names, commands or paths, and what only a developer needs is left out (the command-line tools on the Add-ons page and in the search, the **VS Code** and **GitHub** buttons, and the health checks of the developer tools). Plain never hides a problem silently: a problem in a hidden check still counts in every number, and shows as a quiet line saying a developer item needs you, and the fixes say how many developer items they fix too. Developer is the window with all of it, as it was before. The choice is kept in `~/.config/dotfiles/mode` (no file means Plain) and only changes this window: the terminal prints the same in both. Plain also gives two command pages names of their own, **Your Settings and Desktop** (for **Configs and Desktop**) and **Your GitHub Key** (for **SSH and Signing**), on the page and in the search.
 
 The search (<kbd>Ctrl</kbd>+<kbd>F</kbd>) finds pages, actions, apps, extensions and the health check's rows; <kbd>Enter</kbd> picks the first. Commands open a page of their own over the page: its steps as they go, its questions in the page with buttons that say what they do (<kbd>Enter</kbd> gives the usual answer), and the commands' output under **Details**; when it's done, how it ended is at the top. **SSH and Signing** still runs in a terminal inside the window, with its own questions (<kbd>Ctrl</kbd>+<kbd>C</kbd> stops it). The back button (or <kbd>Alt</kbd>+<kbd>←</kbd>) returns to the page, which shows what changed. <kbd>Ctrl</kbd>+<kbd>R</kbd> asks GitHub again and checks again, <kbd>Ctrl</kbd>+<kbd>?</kbd> lists the shortcuts, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes. When the window is narrow, the sidebar folds away: the back button at the top left brings it back. Closing the window while a command runs asks first.
 
@@ -101,7 +101,7 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 
 </details>
 
-**Apps you installed yourself** that aren't saved stay only on this computer: the health check doesn't ask about them. To have one on new computers too, add it to `setup/apt-packages.txt` (an Ubuntu app), or to `dot apps` with its source if it only comes from its maker, a PPA or a downloaded `.deb` (see how ChatGPT is done: an `APPS` entry, its `APP_PARTS` line and its install function). The window's [Apps page](apps.md#the-apps-page) shows them under **Only on This Computer**.
+**Apps you installed yourself** that aren't saved stay only on this computer: the health check doesn't ask about them. To have one on new computers too, press **Save** on its card on the window's [Apps page](apps.md#the-apps-page) (an app from Ubuntu or Flathub), or add it to `dot apps` with its source if it only comes from its maker, a PPA or a downloaded `.deb` (see how ChatGPT is done: an `APPS` entry, its `APP_PARTS` line and its install function). The page tags them all **Not saved**.
 
 **Automatic backups** count as part of the setup: `dot check` shows ✘ while Backups' "Back Up Automatically" is off, and also while it's on but no backup has run yet, or the last one is more than twice their interval ago. A new computer gets it switched on from `setup/`, but not where to back up to: there it says "haven't run yet" until you connect Google Drive in Backups. Turn it on there, then run `dot push`, so new computers get it switched on too.
 
@@ -238,7 +238,7 @@ Then restart. If an extension is still off, switch it on in the Extensions app.
 
 ## GitHub checks
 
-[`.github/workflows/check.yml`](../.github/workflows/check.yml) runs on every push to `main`, every pull request, and every Monday (a newer push to the same pull request cancels the run it replaces; each job also stops after a time limit, so a stuck download can't hold it for hours). The Monday run catches a maker that moved a download or changed a signing key within a week, and GitHub emails you when it fails. (GitHub pauses scheduled runs in a repo with no activity for 60 days; **Actions → check → Enable workflow** starts them again.) Every job runs on the `ubuntu-26.04` runner rather than `ubuntu-latest`, so a new runner image only comes in when `check.yml` says so. Before setting up a new computer, run it by hand (`gh workflow run check.yml --repo ronaldo-kwan/dotfiles`, or **Actions → check → Run workflow**), so a maker changing a download link or signing key shows up as a failed run rather than halfway through the setup; see [New computer](new-computer.md#first-check-the-dotfiles-still-work). In a clean Ubuntu 26.04 container it runs:
+[`.github/workflows/check.yml`](../.github/workflows/check.yml) runs on every push to `main`, every pull request, and every Monday (a newer push to the same pull request cancels the run it replaces, while every push to `main` keeps its own; each job also stops after a time limit, so a stuck download can't hold it for hours). The Monday run catches a maker that moved a download or changed a signing key within a week, and GitHub emails you when it fails. (GitHub pauses scheduled runs in a repo with no activity for 60 days; **Actions → check → Enable workflow** starts them again.) Every job runs on the `ubuntu-26.04` runner rather than `ubuntu-latest`, so a new runner image only comes in when `check.yml` says so. Before setting up a new computer, run it by hand (`gh workflow run check.yml --repo ronaldo-kwan/dotfiles`, or **Actions → check → Run workflow**), so a maker changing a download link or signing key shows up as a failed run rather than halfway through the setup; see [New computer](new-computer.md#first-check-the-dotfiles-still-work). In a clean Ubuntu 26.04 container it runs:
 
 - [`actionlint`](https://github.com/rhysd/actionlint) on the workflow files themselves (mistyped keys, wrong job names in `needs:`, bad `${{ }}` expressions), so a broken workflow fails here instead of on the day it's needed; one fixed version, checked against its checksum like the fonts below (`ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` in `check.yml`)
 - [`scripts/lint.sh`](../scripts/lint.sh): a syntax check of every script, `shellcheck` at every level (with the settings in [`.shellcheckrc`](../.shellcheckrc)), `pyflakes` on `scripts/build-site.py` and `node --check` on the website's scripts, with Ubuntu 26.04's own versions of each, and [ESLint](https://eslint.org) on the website's scripts (the versions in `package-lock.json`, with the rules in [`eslint.config.mjs`](../eslint.config.mjs)). Run it yourself with `bash scripts/lint.sh` (the setup installs its tools); the first run puts ESLint in `node_modules/`
@@ -294,7 +294,7 @@ gh release view --repo actions/checkout --json tagName --jq .tagName   # e.g. v7
 gh api repos/actions/checkout/commits/v7.0.1 --jq .sha
 ```
 
-Then replace the commit ID and the version comment on every line that uses it (`grep -rn 'actions/checkout@' .github/workflows`), and read the release notes for a new major version. The actions are `actions/checkout`, `actions/configure-pages`, `actions/upload-pages-artifact` and `actions/deploy-pages`. Pushing runs both workflows on the new versions.
+Then replace the commit ID and the version comment on every line that uses it (`grep -rn 'actions/checkout@' .github/workflows`), and read the release notes for a new major version. `grep -rhn 'uses:' .github/workflows` lists them all. Pushing runs both workflows on the new versions.
 
 actionlint is pinned the same way as the fonts: `ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` in `check.yml`, from the release's `checksums.txt`. ESLint is in `package.json` and `package-lock.json`, and Dependabot updates those too, in a pull request of its own.
 
@@ -363,28 +363,36 @@ A release marks a version that set up a real computer properly, so there's a kno
 | Minor (`v1.1.0`) | Something new: an app, a setting, a `dot` command | Adding an app |
 | Patch (`v1.0.1`) | Fixes only | A changed download address |
 
-To make one, after a setup has worked:
+The tag is the [dot app](#the-rust-app)'s version, since each release has the app built from it (the release workflow stops when they differ). To make one, after a setup has worked:
 
-1. Run the checks (`gh workflow run check.yml --repo ronaldo-kwan/dotfiles`) and wait for them to pass.
-2. Tag `main`, signed like the commits, and push the tag:
-
-   ```bash
-   git tag -s v1.1.0 -m "v1.1.0: <one line on what's new>" && git push origin v1.1.0
-   ```
-
-3. Publish it with notes grouped as **Features**, **Fixes**, **CI** and **Docs** (see [v1.0.0](https://github.com/ronaldo-kwan/dotfiles/releases/tag/v1.0.0)). `git log --oneline v1.0.0..v1.1.0` lists what went in:
+1. Set the new version: `version` in `Cargo.toml`, then `cargo update --workspace --offline`, which puts it in `Cargo.lock` too. Commit both and push.
+2. Wait for the [GitHub checks](#github-checks) to pass on that commit.
+3. Tag it, signed like the commits, and push the tag. The release workflow builds the app's .deb and makes the release ([Its releases](#its-releases)):
 
    ```bash
-   gh release create v1.1.0 --verify-tag --title v1.1.0 --notes-file notes.md
+   git tag -s v3.1.0 -m "v3.1.0: <one line on what's new>" && git push origin v3.1.0
    ```
 
-4. Rebuild the website, so its **The latest release** switch offers the new one (it reads the newest `v*` tag when it's built):
+4. Add notes to it, grouped as **Features**, **Fixes**, **CI** and **Docs** (see [v1.0.0](https://github.com/ronaldo-kwan/dotfiles/releases/tag/v1.0.0)). `git log --oneline v3.0.0..v3.1.0` lists what went in:
+
+   ```bash
+   gh release edit v3.1.0 --notes-file notes.md
+   ```
+
+5. Pin its .deb, so new computers get this app:
+
+   ```bash
+   bash scripts/pin-release.sh v3.1.0     # checks its SHA-256 and build provenance, writes dist/app.pin
+   git add dist/app.pin && git commit -m "Pin the dot app v3.1.0" && git push
+   ```
+
+6. Rebuild the website, so its **The latest release** switch offers the new one (it reads the newest `v*` tag when it's built):
 
    ```bash
    gh workflow run pages.yml --repo ronaldo-kwan/dotfiles
    ```
 
-To set up a new computer from a release instead of `main`, tick **The latest release** on the website. That adds `DOTFILES_REF=v1.1.0` to the command, and `bootstrap.sh` sets up from that release: it puts the computer's `main` back to that version, and installs that release's own app (its pin comes from the commit after the tag, on `main`).
+To set up a new computer from a release instead of `main`, tick **The latest release** on the website. That adds `DOTFILES_REF=v3.1.0` to the command, and `bootstrap.sh` sets up from that release: it puts the computer's `main` back to that version, and installs that release's own app (its pin comes from the commit after the tag, on `main`).
 
 From then on it's like any computer that's behind GitHub: `dot check` and the weekly reminder say GitHub has new commits, and `dot pull` brings it up to the newest version. `dot push` waits until you've pulled.
 
@@ -427,16 +435,10 @@ dot helper-ping                                     # GNOME asks for your passwo
 
 ### Its releases
 
-A `v3.*` tag makes [`.github/workflows/release.yml`](../.github/workflows/release.yml) build the .deb on Ubuntu 26.04, check it installs and that its helper answers, and add it with its SHA-256 and a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) to the tag's release (it makes the release if there isn't one; then use `gh release edit` for the notes in [Releases](#releases)). `gh workflow run release.yml --repo ronaldo-kwan/dotfiles` builds it without publishing, kept with the run for a week.
+A version tag (v3.0.0 or later) makes [`.github/workflows/release.yml`](../.github/workflows/release.yml) build the .deb on Ubuntu 26.04, check it installs and that its helper answers, and add it with its SHA-256 and a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) to the tag's release (it makes the release if there isn't one). Running it again for a tag that has its .deb keeps that one: a new build is never the same file, and the pinned SHA-256 would no longer match. `gh workflow run release.yml --repo ronaldo-kwan/dotfiles` builds it without publishing, kept with the run for a week.
 
-**New computers get the app from a pinned release.** `bootstrap.sh` reads `dist/app.pin` (a release's .deb and its SHA-256), downloads that .deb, installs it only if its SHA-256 matches, then runs `dotfiles fresh`. Without a pin, a release from before the app (`DOTFILES_REF`) runs its own bash `fresh-install.sh`; a fork needs a release of its own first. `scripts/install-app.sh` installs the same pinned .deb on a computer set up before the app, and `dot check` says when the installed app is older than the pin (the window offers **Update…** on its Overview and Health pages). To pin a new release of the app:
-
-```bash
-git tag -s v3.1.0 -m "v3.1.0: <what's new>" && git push origin v3.1.0   # release.yml builds the .deb
-bash scripts/pin-release.sh v3.1.0     # checks its SHA-256 and build provenance, writes dist/app.pin
-git add dist/app.pin && git commit -m "Pin the dot app v3.1.0" && git push
-```
+**New computers get the app from a pinned release.** `bootstrap.sh` reads `dist/app.pin` (a release's .deb and its SHA-256), downloads that .deb, installs it only if its SHA-256 matches, then runs `dotfiles fresh`. Without a pin, a release from before the app (`DOTFILES_REF`) runs its own bash `fresh-install.sh`; a fork needs a release of its own first. `scripts/install-app.sh` installs the same pinned .deb on a computer set up before the app, and `dot check` says when the installed app is older than the pin (the window offers **Update…** on its Overview and Health pages). [Releases](#releases) has the steps to make and pin a new one.
 
 `pin-release.sh` checks the build provenance with `gh attestation verify` when `gh` has it (2.49 or later). Ubuntu 26.04's `gh` (2.46) doesn't, so it then checks through GitHub's API that the repo holds an attestation saying its release workflow built that exact file from that tag, and says it's the weaker check: not the attestation's signature.
 
-A tag can't hold its own pin (the .deb is built after it), so a new computer set up from the latest release on the website gets the app pinned before it (or, from before the app, its bash scripts); set up from `main`, it gets the newest pin. Pin again when the app changes in a way new computers need, then [test it in a virtual machine](#a-test-in-a-virtual-machine).
+A tag can't hold its own pin (the .deb is built after it), so for a new computer set up from a release, `bootstrap.sh` looks for that release's pin in the commits after it on `main`; set up from `main`, it gets the newest pin. Pin again when the app changes in a way new computers need, then [test it in a virtual machine](#a-test-in-a-virtual-machine).

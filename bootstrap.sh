@@ -24,7 +24,7 @@ set -euo pipefail
 # says why and asks first (Enter = no; DOTFILES_ANY_SYSTEM=1 carries on, --yes doesn't, since
 # the website's commands have it). Anything else stops before
 # changing anything. OS_RELEASE_FILE is for tests. (dot fresh checks the same way:
-# crates/dot/tests/parity_fresh.rs compares them.)
+# crates/dot/tests/fresh.rs compares them.)
 check_system() {
   local id like ver name problems=() a
   # shellcheck source=/dev/null
