@@ -58,7 +58,7 @@ dot pull
 > [!TIP]
 > If you also changed settings on this computer, run `dot push` first. Applying the pulled settings replaces this computer's desktop settings with the ones in the repo.
 
-If both computers have new commits, `dot pull` stops and tells you what to run (`git -C ~/code/github/dotfiles pull --rebase`, then `dot push`). `dot check` and the [weekly reminder](#weekly-reminder) tell you when GitHub has commits this computer doesn't.
+If both computers have new commits, or a file changed on GitHub has unsaved changes here, `dot pull` stops and tells you what to run (`git -C ~/code/github/dotfiles pull --rebase --autostash`, then `dot push`). If git can't put a file together, `dot push` names it and waits until you've settled it. `dot check` and the [weekly reminder](#weekly-reminder) tell you when GitHub has commits this computer doesn't.
 
 ## The `dot` window
 

@@ -51,6 +51,23 @@ pub fn has_changes(dir: &Path) -> bool {
     output(dir, &["status", "--porcelain"]).is_some_and(|s| !s.trim().is_empty())
 }
 
+/// Files git couldn't put together (a merge or a stash that conflicts): they have both
+/// versions in them, between <<<<<<< and >>>>>>>.
+pub fn conflicts(dir: &Path) -> Vec<String> {
+    output(
+        dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            "--diff-filter=U",
+        ],
+    )
+    .map(|s| s.lines().map(str::to_owned).collect())
+    .unwrap_or_default()
+}
+
 /// The files a commit would take: changed since the last commit, and new ones git isn't
 /// told to ignore. Sorted, each once.
 pub fn changed_files(dir: &Path) -> Vec<String> {

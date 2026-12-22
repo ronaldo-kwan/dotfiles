@@ -100,7 +100,8 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
     code
 }
 
-/// Can it be pushed? Not when it isn't on a branch, or GitHub has commits it doesn't.
+/// Can it be pushed? Not when it isn't on a branch, has a conflict to settle (committing it
+/// would save both versions, <<<<<<< and all), or GitHub has commits it doesn't.
 fn ready(paths: &Paths, dir: &Path, ui: &dyn Ui) -> bool {
     let name = paths.name(dir);
     if !git::on_branch(dir) {
@@ -110,6 +111,18 @@ fn ready(paths: &Paths, dir: &Path, ui: &dyn Ui) -> bool {
         ui.event(Event::Hint(
             "Get it back on main: dot pull, then dot push".into(),
         ));
+        return false;
+    }
+    let conflicts = git::conflicts(dir);
+    if !conflicts.is_empty() {
+        ui.event(Event::Error(format!(
+            "{name} has a conflict to settle first: {}",
+            conflicts.join(", ")
+        )));
+        ui.event(Event::Hint(format!(
+            "Keep the lines you want in each (without <<<<<<<, ======= and >>>>>>>), then: git -C {} add -A, and dot push",
+            paths.tilde(dir)
+        )));
         return false;
     }
     let behind = repo::behind(dir);

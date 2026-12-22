@@ -108,7 +108,9 @@ pub fn write(paths: &Paths, dir: &Path) -> Result<(), String> {
             .then(|| scope.spawn(crate::step::vscode_extensions));
         let failed = write_the_rest(paths, &choices, dir);
         if let Some(Ok(Some(list))) = code.map(|c| c.join()) {
-            let _ = std::fs::write(dir.join("vscode-extensions.txt"), list);
+            let file = dir.join("vscode-extensions.txt");
+            let saved = std::fs::read_to_string(&file).unwrap_or_default();
+            let _ = replace(&file, vscode_lines(&list, &saved).as_bytes());
         }
         failed
     })
@@ -119,7 +121,7 @@ pub fn write(paths: &Paths, dir: &Path) -> Result<(), String> {
 fn write_the_rest(paths: &Paths, choices: &Choices, dir: &Path) -> Result<(), String> {
     let mut left: Vec<&str> = Vec::new();
     if have("flatpak") {
-        flatpaks(choices, dir);
+        flatpaks(dir);
     }
     if have("dconf") && choices.chosen("desktop") {
         match Dconf::load() {
@@ -181,15 +183,15 @@ const DESKTOP_FILES: [&str; 4] = [
     "desktop-settings.dconf",
 ];
 
-/// Flatpaks: what's installed, plus the saved ones this computer didn't choose. Sorted as
+/// Flatpaks: what's installed, plus every saved one that isn't. Sorted as
 /// `sort -u` sorts (by this computer's language), so the file doesn't change for nothing.
-fn flatpaks(choices: &Choices, dir: &Path) {
+fn flatpaks(dir: &Path) {
     let Some(installed) = output("flatpak", &["list", "--app", "--columns=application"]) else {
         return; // left as it was
     };
     let file = dir.join("flatpaks.txt");
     let saved = std::fs::read_to_string(&file).unwrap_or_default();
-    let all = flatpak_lines(&installed, &saved, choices);
+    let all = flatpak_lines(&installed, &saved);
     let sorted = Command::new("sort")
         .arg("-u")
         .stdin(Stdio::piped())
@@ -207,12 +209,24 @@ fn flatpaks(choices: &Choices, dir: &Path) {
     }
 }
 
-/// flatpaks.txt's lines, before sorting: the apps installed here; the saved ones this
-/// computer doesn't take (not chosen, or left off here), so another computer still gets
-/// them; and the "-id" lines (kept off new computers). Never an app kept off new computers,
-/// even if it's installed here. Each keeps its comment ("# Readest, e-book reader"), which
+/// vscode-extensions.txt: the saved lines as they are, then the ones installed here that
+/// aren't in it. Like the Flatpaks, a save never takes one off: it may just not be on this
+/// computer yet. (VS Code doesn't mind capitals in an ID.)
+fn vscode_lines(installed: &str, saved: &str) -> String {
+    let known: Vec<String> = applist::lines(saved).map(|l| l.id.to_lowercase()).collect();
+    let new = installed
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !known.contains(&id.to_lowercase()));
+    saved.lines().chain(new).map(|l| format!("{l}\n")).collect()
+}
+
+/// flatpaks.txt's lines, before sorting: the apps installed here; every saved one that isn't
+/// (not chosen or left off here, or saved on another computer and not installed here yet: a
+/// save adds apps to the list, only you take one off); and the "-id" lines (kept off new
+/// computers). Never an app kept off new computers, even if it's installed here. Each keeps its comment ("# Readest, e-book reader"), which
 /// the Apps page and the website read for its name and what it does.
-pub(crate) fn flatpak_lines(installed: &str, saved: &str, choices: &Choices) -> String {
+pub(crate) fn flatpak_lines(installed: &str, saved: &str) -> String {
     let off: std::collections::BTreeSet<&str> = applist::lines(saved)
         .filter(|l| l.off)
         .map(|l| l.id)
@@ -235,7 +249,7 @@ pub(crate) fn flatpak_lines(installed: &str, saved: &str, choices: &Choices) -> 
     for l in applist::lines(saved) {
         if l.off {
             all += &line(&format!("-{}", l.id), l.id);
-        } else if !off.contains(l.id) && !choices.chosen(&format!("flatpak:{}", l.id)) {
+        } else if !off.contains(l.id) {
             all += &line(l.id, l.id);
         }
     }
@@ -475,7 +489,8 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
     //    aren't saved.
     if choices.chosen("desktop") {
         let _ = std::fs::remove_dir_all(out.join("autostart"));
-        let flatpaks = std::fs::read_to_string(dir.join("flatpaks.txt")).unwrap_or_default();
+        let flatpaks =
+            applist::words(&std::fs::read_to_string(dir.join("flatpaks.txt")).unwrap_or_default());
         let mut files: Vec<PathBuf> = std::fs::read_dir(cfg.join("autostart"))
             .into_iter()
             .flatten()
@@ -486,7 +501,7 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
         files.sort();
         for f in files {
             let id = f.file_stem().unwrap_or_default().to_string_lossy();
-            if flatpaks.lines().any(|l| l == id) {
+            if flatpaks.contains(id.as_ref()) {
                 let _ = std::fs::create_dir_all(out.join("autostart"));
                 let _ = std::fs::copy(
                     &f,
@@ -942,6 +957,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_save_adds_vscode_extensions_and_never_drops_one() {
+        let saved = "a.Theme\n# mine\nb.not-here-yet  # soon\n-c.off\n";
+        assert_eq!(
+            vscode_lines("a.theme\nc.off\nd.new\n", saved),
+            "a.Theme\n# mine\nb.not-here-yet  # soon\n-c.off\nd.new\n"
+        );
+        // None here (a new computer): the list as it was; none saved: what's here.
+        assert_eq!(vscode_lines("", saved), saved);
+        assert_eq!(vscode_lines("a.b\nc.d\n", ""), "a.b\nc.d\n");
+    }
+
+    #[test]
+    fn login_apps_are_kept_for_flatpaks_with_a_comment() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            home: t.path().join("home"),
+            dotfiles: t.path().join("d"),
+            vault: t.path().join("v"),
+        };
+        let (login, setup) = (paths.home.join(".config/autostart"), paths.setup());
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::create_dir_all(&setup).unwrap();
+        for id in ["org.a.Named", "org.b.Plain", "org.c.Off", "org.d.Gone"] {
+            std::fs::write(login.join(format!("{id}.desktop")), "x").unwrap();
+        }
+        let list = "org.a.Named   # Named, does a thing\norg.b.Plain\n-org.c.Off\n";
+        std::fs::write(setup.join("flatpaks.txt"), list).unwrap();
+        app_settings(&paths, &Choices::from("desktop", "", None), &setup);
+        let mut kept: Vec<_> = std::fs::read_dir(setup.join("apps/autostart"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["org.a.Named.desktop", "org.b.Plain.desktop"]);
     }
 
     #[test]

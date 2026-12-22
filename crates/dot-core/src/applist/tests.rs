@@ -435,35 +435,32 @@ proptest! {
 proptest! {
     #![proptest_config(crate::cases(256))]
 
-    /// dot push's flatpaks.txt: the apps installed here and the saved ones this computer
-    /// doesn't take, the "-id" lines kept, and never an app kept off new computers as a
-    /// saved one; written again from itself, the same.
+    /// dot push's flatpaks.txt: the apps installed here and every saved one, installed or
+    /// not, the "-id" lines kept, and never an app kept off new computers as a saved one;
+    /// written again from itself, the same.
     #[test]
     fn dot_push_keeps_saved_flatpaks_and_kept_off_ones(
         installed in proptest::sample::subsequence(FLATPAK_IDS.to_vec(), 0..=3),
         listed in proptest::collection::vec(0..3u8, FLATPAK_IDS.len()),
-        text in choices(),
     ) {
         let saved: String = FLATPAK_IDS.iter().zip(&listed).map(|(id, l)| match l {
             1 => format!("{id}\n"),
             2 => format!("-{id}\n"),
             _ => String::new(),
         }).collect();
-        let choices = Choices::from("", "", text);
         let installed = installed.join("\n");
-        let out = crate::snapshot::flatpak_lines(&installed, &saved, &choices);
+        let out = crate::snapshot::flatpak_lines(&installed, &saved);
         let got: BTreeSet<String> = out.lines().map(str::to_owned).collect();
         for (id, l) in FLATPAK_IDS.iter().zip(&listed) {
             let here = installed.lines().any(|i| i == *id);
             let kept_off = *l == 2;
-            let want_saved = !kept_off
-                && (here || (*l == 1 && !choices.chosen(&format!("flatpak:{id}"))));
+            let want_saved = !kept_off && (here || *l == 1);
             prop_assert_eq!(got.contains(*id), want_saved, "{} in {:?}", id, got);
             prop_assert_eq!(got.contains(&format!("-{id}")), kept_off, "{} in {:?}", id, got);
         }
         let mut sorted: Vec<&str> = got.iter().map(String::as_str).collect();
         sorted.sort();
-        let again = crate::snapshot::flatpak_lines(&installed, &(sorted.join("\n") + "\n"), &choices);
+        let again = crate::snapshot::flatpak_lines(&installed, &(sorted.join("\n") + "\n"));
         prop_assert_eq!(again.lines().map(str::to_owned).collect::<BTreeSet<_>>(), got);
     }
 }
@@ -477,13 +474,8 @@ fn dot_push_keeps_the_flatpaks_comments() {
                  md.obsidian.Obsidian           # Obsidian, notes\n\
                  -org.gnome.Maps                # Maps, finds places\n";
     let installed = "com.bilingify.readest\norg.gnome.Boxes\norg.gnome.Calendar\n";
-    // Obsidian is saved but not chosen here, so it stays for other computers.
-    let choices = Choices::from(
-        "flatpak:com.bilingify.readest flatpak:org.gnome.Boxes",
-        "",
-        None,
-    );
-    let out = crate::snapshot::flatpak_lines(installed, saved, &choices);
+    // Obsidian is saved but not installed here (yet, say): it stays, for every computer.
+    let out = crate::snapshot::flatpak_lines(installed, saved);
     let mut got: Vec<&str> = out.lines().collect();
     got.sort();
     got.dedup();
@@ -497,7 +489,7 @@ fn dot_push_keeps_the_flatpaks_comments() {
             "org.gnome.Calendar",
         ]
     );
-    let again = crate::snapshot::flatpak_lines(installed, &(got.join("\n") + "\n"), &choices);
+    let again = crate::snapshot::flatpak_lines(installed, &(got.join("\n") + "\n"));
     let mut again: Vec<&str> = again.lines().collect();
     again.sort();
     again.dedup();

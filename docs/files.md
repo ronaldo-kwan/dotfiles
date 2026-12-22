@@ -102,9 +102,9 @@ Written by `dot push` and restored by `dot install`, except `apt-packages.txt`, 
 | File | What it is |
 |---|---|
 | `git-identity` | Name and email suggested for git commits; saved per computer in `~/.config/git/user.gitconfig` |
-| `vscode-extensions.txt` | VS Code extensions (the Catppuccin theme) |
+| `vscode-extensions.txt` | VS Code extensions (the Catppuccin theme). Like `flatpaks.txt`, `dot push` only adds to it: delete a line to stop every computer getting that extension |
 | `apt-packages.txt` | Ubuntu packages I installed myself: VLC, qBittorrent, Tweaks, Extension Manager, Backups and rclone (for Google Drive), Software with Flathub, GNOME wallpapers and sounds, codecs, vainfo, the Roboto font. `-name` lines are installed here on purpose but not wanted on new computers |
-| `flatpaks.txt` | Flatpak apps: Discord, Obsidian, Firefox and others. `-id` lines, as in `apt-packages.txt`, are kept off new computers |
+| `flatpaks.txt` | Flatpak apps: Discord, Obsidian, Firefox and others. `dot push` adds the ones you install and never takes one off, even if it isn't installed on this computer: to stop every computer getting an app, delete its line. `-id` lines, as in `apt-packages.txt`, are kept off new computers |
 | `gnome-desktop.dconf` | Desktop look: Adwaita theme and icons, Roboto fonts, dark mode, blue accent, close-only window buttons, 4 fixed workspaces, and which extensions are on or off (Ubuntu Dock, desktop icons and web search are off) |
 | `desktop-settings.dconf` | Window shortcuts (<kbd>Super</kbd> + <kbd>W</kbd>, <kbd>Super</kbd> + <kbd>1</kbd>–<kbd>4</kbd> for workspaces), the screenshot shortcut, power (never sleep on AC), sound theme, Files list view, file dialogs, search order, the Backups schedule, Text Editor and Ptyxis settings |
 | `gnome-shortcuts.dconf` | Custom keyboard shortcuts: <kbd>Super</kbd> + <kbd>C</kbd> / <kbd>X</kbd> / <kbd>T</kbd> / <kbd>E</kbd> / <kbd>F</kbd> / <kbd>O</kbd> |

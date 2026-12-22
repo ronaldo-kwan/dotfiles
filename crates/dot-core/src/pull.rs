@@ -175,11 +175,18 @@ fn pull_repo(paths: &Paths, dir: &Path, reached: bool, ui: &dyn Ui) -> Got {
         ui.event(Event::Error(format!(
             "couldn't get the changes for {name} (see above)"
         )));
+        // Its own commits, or unsaved changes to a file that changed on GitHub too. dot push
+        // can't go first (GitHub has something new), so the way on is the same: --autostash
+        // puts unsaved changes back on top.
         ui.event(Event::Hint(format!(
-            "If this computer has its own new commits too: git -C {} pull --rebase, then dot push",
+            "To put this computer's changes on top of GitHub's: git -C {} pull --rebase --autostash, then dot push",
             paths.tilde(dir)
         )));
-        return fail("this computer has its own new commits too");
+        return fail(if repo::ahead(dir) == 0 && git::has_changes(dir) {
+            "unsaved changes here are in the way"
+        } else {
+            "this computer has its own new commits too"
+        });
     }
     let after = git::head(dir).unwrap_or_default();
     if after == before {

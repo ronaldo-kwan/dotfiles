@@ -178,7 +178,7 @@ After linking the config files below (including the `fontconfig` package), give 
 
 ```bash
 for a in $(flatpak list --app --columns=application); do
-  mkdir -p ~/.var/app/$a/config/fontconfig && cp ~/code/github/dotfiles/fontconfig/.config/fontconfig/fonts.conf ~/.var/app/$a/config/fontconfig/
+  mkdir -p ~/.var/app/$a/config/fontconfig && cp ~/code/github/dotfiles/home/fontconfig/.config/fontconfig/fonts.conf ~/.var/app/$a/config/fontconfig/
 done
 ```
 
@@ -197,7 +197,7 @@ stow --dir ~/code/github/dotfiles/home --target ~ --no-folding \
 
 ```bash
 xargs -n1 code --install-extension < ~/code/github/dotfiles/setup/vscode-extensions.txt
-xargs flatpak install -y flathub < ~/code/github/dotfiles/setup/flatpaks.txt
+sed 's/#.*//; /^-/d' ~/code/github/dotfiles/setup/flatpaks.txt | xargs flatpak install -y flathub
 ```
 
 ### Desktop look, shortcuts, extension settings and dock
@@ -208,7 +208,7 @@ The shortcuts replace any custom shortcuts already on the computer.
 dconf load /org/gnome/ < ~/code/github/dotfiles/setup/gnome-desktop.dconf
 dconf load /org/gnome/settings-daemon/plugins/media-keys/ < ~/code/github/dotfiles/setup/gnome-shortcuts.dconf
 dconf load /org/gnome/shell/extensions/ < ~/code/github/dotfiles/setup/gnome-extension-settings.dconf
-dconf load / < ~/code/github/dotfiles/setup/desktop-settings.dconf
+sed "s|@HOME@|$HOME|g" ~/code/github/dotfiles/setup/desktop-settings.dconf | dconf load /
 gsettings set org.gnome.shell favorite-apps "$(cat ~/code/github/dotfiles/setup/dock-favorites.txt)"
 ```
 

@@ -355,3 +355,53 @@ fn pull_puts_a_release_checkout_back_on_main() {
         "main"
     );
 }
+
+/// Another computer changed a file that has unsaved changes here: the way on that it gives
+/// works, and the reason is the real one (once, it said this computer had new commits).
+#[test]
+fn pull_over_unsaved_changes_says_so_and_how_to_go_on() {
+    let w = world();
+    commit(&w.other, "README.md", "first\ntheirs\n", "Theirs");
+    git(&w.other, &["push", "-q"]);
+    std::fs::write(w.paths.dotfiles.join("README.md"), "mine\nfirst\n").unwrap();
+    let ui = Recorder::default();
+    let pulled = pull::run(&w.paths, &ui);
+    assert_eq!(
+        pulled.repos[0].got,
+        pull::Got::Failed("unsaved changes here are in the way".into())
+    );
+    let m = ui.messages();
+    assert!(
+        m.iter().any(|l| l.contains("pull --rebase --autostash")),
+        "{m:?}"
+    );
+    // Nothing here was touched.
+    assert_eq!(
+        std::fs::read_to_string(w.paths.dotfiles.join("README.md")).unwrap(),
+        "mine\nfirst\n"
+    );
+}
+
+/// Files git couldn't put together (<<<<<<< in them) are never saved to GitHub.
+#[test]
+fn push_never_saves_a_conflict() {
+    let w = world();
+    commit(&w.other, "README.md", "theirs\n", "Theirs");
+    git(&w.other, &["push", "-q"]);
+    std::fs::write(w.paths.dotfiles.join("README.md"), "mine\n").unwrap();
+    git(
+        &w.paths.dotfiles,
+        &["pull", "-q", "--rebase", "--autostash"],
+    );
+    let text = std::fs::read_to_string(w.paths.dotfiles.join("README.md")).unwrap();
+    assert!(text.contains("<<<<<<<"), "{text}");
+    let ui = Recorder::default();
+    assert_eq!(push::run(&w.paths, &ui, &opts(true)), 1);
+    let m = ui.messages();
+    assert!(m.iter().any(|l| l.contains("README.md")), "{m:?}");
+    git(&w.other, &["pull", "-q"]);
+    assert_eq!(
+        std::fs::read_to_string(w.other.join("README.md")).unwrap(),
+        "theirs\n"
+    );
+}

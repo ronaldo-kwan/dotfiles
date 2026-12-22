@@ -112,7 +112,7 @@ pub fn status(dir: &Path, name: String) -> Status {
         .map(|o| o.lines().count() as u32)
         .unwrap_or(0);
     let behind = behind(dir);
-    let ahead = count(dir, "@{u}..HEAD");
+    let ahead = ahead(dir);
     let state = if behind > 0 {
         State::Behind(behind)
     } else if changed > 0 {
@@ -178,6 +178,11 @@ pub fn fetch(dirs: &[PathBuf], timeout_secs: u32) -> Vec<bool> {
 /// How many commits GitHub has that this computer doesn't (as last heard).
 pub fn behind(dir: &Path) -> u32 {
     count(dir, "HEAD..@{u}")
+}
+
+/// How many commits this computer has that GitHub doesn't (as last heard).
+pub fn ahead(dir: &Path) -> u32 {
+    count(dir, "@{u}..HEAD")
 }
 
 /// How many commits in a range; 0 if it can't tell (no upstream, say).
