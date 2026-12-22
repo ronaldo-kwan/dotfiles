@@ -1113,3 +1113,20 @@ fn switching_an_extension_off_and_on_again() {
     assert_eq!(extensions_after_switch(&off, uuid, true), list);
     assert_eq!(extensions_after_switch(list, uuid, true), list);
 }
+
+#[test]
+fn switches_flipped_together_are_all_saved() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("gnome-extensions.txt");
+    let ids: Vec<String> = (0..16).map(|n| format!("ext{n}@x")).collect();
+    for _ in 0..20 {
+        std::fs::write(&file, ids.join("\n") + "\n").unwrap();
+        std::thread::scope(|s| {
+            for id in &ids {
+                s.spawn(|| save_switch(&file, id, false).unwrap());
+            }
+        });
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(lines(&text).filter(|l| l.off).count(), ids.len(), "{text}");
+    }
+}

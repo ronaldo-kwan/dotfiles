@@ -269,12 +269,19 @@ pub fn switch_extension(paths: &Paths, uuid: &str, on: bool) -> Result<(), Strin
             said
         });
     }
-    let file = paths.setup().join("gnome-extensions.txt");
-    let before = std::fs::read_to_string(&file)
+    save_switch(&paths.setup().join("gnome-extensions.txt"), uuid, on)
+}
+
+/// Writes a switch into the list. One at a time: two flipped quickly run side by side, and
+/// each would write the list without the other's change.
+fn save_switch(file: &Path, uuid: &str, on: bool) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let before = std::fs::read_to_string(file)
         .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
     let after = extensions_after_switch(&before, uuid, on);
     if after != before {
-        std::fs::write(&file, after)
+        std::fs::write(file, after)
             .map_err(|e| format!("couldn't write {}: {e}", file.display()))?;
     }
     Ok(())

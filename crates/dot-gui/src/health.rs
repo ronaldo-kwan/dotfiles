@@ -1131,11 +1131,9 @@ impl Health {
         head.append(&name);
         let counted = s.counted();
         let score = gtk::Label::builder()
-            .label(if counted == 0 {
-                "—".to_string()
-            } else {
-                format!("{} / {counted}", s.count(Mark::Ok))
-            })
+            .label(format!("{} / {counted}", s.count(Mark::Ok)))
+            // Nothing counted: no score, the chip says it all.
+            .visible(counted > 0)
             .xalign(0.0)
             .css_classes(["heading", "numeric"])
             .build();

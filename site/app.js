@@ -24,6 +24,14 @@ const PRESETS = {
 };
 
 const SOURCES = { groups: "Setup", apps: "From its maker", ubuntu: "Ubuntu", flatpaks: "Flathub" };
+// Whether an item starts switched on, from what this browser remembers. Something added to the
+// page since then follows how you'd picked: your starting point, or on if you'd kept most things.
+function startsOn(item, saved) {
+  if (!saved.picked) return PRESETS.everything(item);
+  if (saved.picked.includes(item.token)) return true;
+  if (!saved.known || saved.known.includes(item.token)) return false;
+  return Object.hasOwn(PRESETS, saved.base) && PRESETS[saved.base](item);
+}
 const allItems = () => LISTS.flatMap((id) => data[id]);
 const boxes = () => [...document.querySelectorAll("#content input.sw")];
 
@@ -128,8 +136,6 @@ function save(state) {
 // Every category is a section of cards; only the picked one shows, but all of them hold their
 // switches, so the command always sees every pick.
 function build(saved) {
-  const picked = saved.picked ? new Set(saved.picked) : null;
-  const isOn = (item) => (picked ? picked.has(item.token) : PRESETS.everything(item));
   const sections = data.categories.map((cat) => {
     const sec = document.createElement("section");
     sec.className = "cat";
@@ -154,7 +160,7 @@ function build(saved) {
     const cards = document.createElement("div");
     cards.className = "cards";
     for (const id of LISTS) {
-      for (const item of data[id]) if (item.cat === cat.id) cards.append(card(item, id, isOn(item)));
+      for (const item of data[id]) if (item.cat === cat.id) cards.append(card(item, id, startsOn(item, saved)));
     }
     sec.append(head, cards);
     return sec;
@@ -302,9 +308,12 @@ function update() {
   const ok = validate();
   const vars = settings(on, all.length, off);
 
-  if (ok.cmd) paint($("cmd"), command(vars));
+  // Nothing picked has no command: to bootstrap.sh, no choices means everything.
+  const ready = ok.cmd && on.length > 0;
+  if (ready) paint($("cmd"), command(vars));
+  else if (ok.cmd) paint($("cmd"), [["Switch something on first.", "t-err"]]);
   else paint($("cmd"), [["Fix your name and email for git first (below).", "t-err"]]);
-  $("copy-cmd").disabled = !ok.cmd;
+  $("copy-cmd").disabled = !ready;
   if (!ok.cmd) { $("sec-you").open = true; openSheet(true); }
   $("cmd-status").textContent = "";
   $("cmd-status").classList.remove("bad");
@@ -324,7 +333,8 @@ function update() {
   document.querySelectorAll('input[name="preset"]').forEach((r) => { r.checked = r.value === preset; });
   $("own").hidden = preset !== "custom";
 
-  const state = { picked: on, release: $("release").checked };
+  const base = preset !== "custom" ? preset : off.length <= on.length ? "everything" : "";
+  const state = { picked: on, known: all.map((i) => i.value), base, release: $("release").checked };
   for (const id of FIELDS) state[id] = $(id).value;
   save(state);
 }

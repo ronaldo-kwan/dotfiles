@@ -573,6 +573,58 @@ pub fn gvariant_list(items: &[String]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
+/// Switches an extension on or off in GNOME's two lists. Both, because its "disabled" list
+/// wins over its "enabled" one: one that's in both stays off. Says whether anything changed.
+fn switch_in_lists(on: &mut Vec<String>, off: &mut Vec<String>, uuid: &str, want: bool) -> bool {
+    let (to, from) = if want { (on, off) } else { (off, on) };
+    let mut changed = false;
+    if from.iter().any(|u| u == uuid) {
+        from.retain(|u| u != uuid);
+        changed = true;
+    }
+    if !to.iter().any(|u| u == uuid) {
+        to.push(uuid.to_owned());
+        changed = true;
+    }
+    changed
+}
+
+/// gnome-desktop.dconf's text with its extension lists as setup/gnome-extensions.txt says:
+/// that list decides. The two differ after a switch on the Add-ons page until Save to GitHub
+/// writes this file again, and loading it as it is would undo the switch.
+fn with_extensions_as_listed(dconf: &str, list: &str) -> String {
+    const ON: &str = "enabled-extensions=";
+    const OFF: &str = "disabled-extensions=";
+    let value = |key: &str| {
+        dconf
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map(gvariant_strings)
+    };
+    let (Some(mut on), Some(mut off)) = (value(ON), value(OFF)) else {
+        return dconf.to_owned();
+    };
+    let mut changed = false;
+    for l in crate::applist::lines(list) {
+        changed |= switch_in_lists(&mut on, &mut off, l.id, !l.off);
+    }
+    if !changed {
+        return dconf.to_owned();
+    }
+    dconf
+        .lines()
+        .map(|l| {
+            if l.starts_with(ON) {
+                format!("{ON}{}\n", gvariant_list(&on))
+            } else if l.starts_with(OFF) {
+                format!("{OFF}{}\n", gvariant_list(&off))
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect()
+}
+
 fn gnome_extensions(ctx: &Ctx) -> Outcome {
     if !ctx.choices.chosen("desktop") {
         return not_chosen();
@@ -633,49 +685,36 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
         } else {
             ctx.did(format!("{uuid}: installed"));
         }
-        // Added to the enabled list (keeping everything already on). Held back during
-        // dot fresh, which switches everything on just before its restart.
+        // Switched on, or off if it's saved as off (every other extension stays as it is).
+        // Held back during dot fresh, which switches everything on just before its restart.
         if defer {
             continue;
         }
-        let now = ctx
-            .output_of(cmd(
-                "gsettings",
-                &["get", "org.gnome.shell", "enabled-extensions"],
-            ))
-            .unwrap_or_default();
-        let mut enabled = gvariant_strings(&now);
-        if off {
-            // Saved as off: switched off here too, if it's on.
-            if enabled.contains(&uuid) {
-                enabled.retain(|u| *u != uuid);
+        let read = |key: &str| {
+            gvariant_strings(
+                &ctx.output_of(cmd("gsettings", &["get", "org.gnome.shell", key]))
+                    .unwrap_or_default(),
+            )
+        };
+        let (was_on, was_off) = (read("enabled-extensions"), read("disabled-extensions"));
+        let (mut now_on, mut now_off) = (was_on.clone(), was_off.clone());
+        if !switch_in_lists(&mut now_on, &mut now_off, &uuid, !off) {
+            continue;
+        }
+        for (key, was, now) in [
+            ("enabled-extensions", &was_on, &now_on),
+            ("disabled-extensions", &was_off, &now_off),
+        ] {
+            if was != now {
                 ctx.run(cmd(
                     "gsettings",
-                    &[
-                        "set",
-                        "org.gnome.shell",
-                        "enabled-extensions",
-                        &gvariant_list(&enabled),
-                    ],
+                    &["set", "org.gnome.shell", key, &gvariant_list(now)],
                 ));
-                ctx.did(format!("{uuid}: switched off, as saved"));
             }
-            continue;
         }
-        if enabled.contains(&uuid) {
-            continue;
-        }
-        enabled.push(uuid.clone());
-        ctx.run(cmd(
-            "gsettings",
-            &[
-                "set",
-                "org.gnome.shell",
-                "enabled-extensions",
-                &gvariant_list(&enabled),
-            ],
-        ));
-        if was_there {
+        if off && was_on.contains(&uuid) {
+            ctx.did(format!("{uuid}: switched off, as saved"));
+        } else if !off && was_there {
             ctx.did(format!("{uuid}: switched on"));
         }
     }
@@ -770,7 +809,12 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
             ctx.line(format!("would load setup/{file} into dconf {path}"));
             continue;
         }
-        let text = step::fill_home(&text, &ctx.paths.home);
+        let mut text = step::fill_home(&text, &ctx.paths.home);
+        if *file == "gnome-desktop.dconf" {
+            let list =
+                std::fs::read_to_string(setup.join("gnome-extensions.txt")).unwrap_or_default();
+            text = with_extensions_as_listed(&text, &list);
+        }
         if !dconf_load(path, &text) {
             ctx.warn(format!("couldn't load setup/{file} into dconf"));
             return Outcome::Failed(format!("dconf load {path} failed"));
@@ -1527,6 +1571,44 @@ mod tests {
         assert_eq!(
             new_flatpaks("", "com.readest.Readest\n", &wanted),
             ["com.readest.Readest"]
+        );
+    }
+
+    #[test]
+    fn an_extension_is_switched_in_both_of_gnomes_lists() {
+        let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // Switched off in GNOME's own Extensions app: in its "disabled" list, which wins.
+        let (mut on, mut off) = (v(&["a@x"]), v(&["dock@x", "b@x"]));
+        assert!(switch_in_lists(&mut on, &mut off, "b@x", true));
+        assert_eq!(
+            (on.clone(), off.clone()),
+            (v(&["a@x", "b@x"]), v(&["dock@x"]))
+        );
+        assert!(
+            !switch_in_lists(&mut on, &mut off, "b@x", true),
+            "already on"
+        );
+        assert!(switch_in_lists(&mut on, &mut off, "a@x", false));
+        assert_eq!((on, off), (v(&["b@x"]), v(&["dock@x", "a@x"])));
+    }
+
+    #[test]
+    fn the_extension_list_decides_over_the_saved_desktop_settings() {
+        let dconf = "[mutter]\ndynamic-workspaces=true\n\n[shell]\nenabled-extensions=['caffeine@p', 'ubuntu@u']\ndisabled-extensions=['dock@u', 'blur@a']\n";
+        // Caffeine was switched off, and Blur on, since the last Save to GitHub; Ubuntu's own
+        // aren't in the list, and stay as they are.
+        assert_eq!(
+            with_extensions_as_listed(dconf, "-caffeine@p  # off\nblur@a\n# dock@u\n"),
+            "[mutter]\ndynamic-workspaces=true\n\n[shell]\nenabled-extensions=['ubuntu@u', 'blur@a']\ndisabled-extensions=['dock@u', 'caffeine@p']\n"
+        );
+        // They agree, or there are no lists to change: the file as it is.
+        assert_eq!(
+            with_extensions_as_listed(dconf, "caffeine@p\n-blur@a\n"),
+            dconf
+        );
+        assert_eq!(
+            with_extensions_as_listed("[shell]\n", "caffeine@p\n"),
+            "[shell]\n"
         );
     }
 

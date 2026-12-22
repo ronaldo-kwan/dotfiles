@@ -45,28 +45,37 @@ pub fn key_text(bytes: &[u8]) -> String {
 }
 
 /// Makes the secret key, readable only by you, unless there is one: an existing key is
-/// never replaced (Storyteller needs the same key to read what it saved). Also makes the
-/// library folder, so Docker doesn't make it as root. Says whether it made the key.
+/// never replaced (Storyteller needs the same key to read what it saved). An empty file isn't
+/// a key: Docker would start Storyteller with it all the same. Also makes the library folder,
+/// so Docker doesn't make it as root. Says whether it made the key.
 pub fn make_key(home: &Path) -> Result<bool, String> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let lib = library(home);
     std::fs::create_dir_all(&lib).map_err(|e| format!("couldn't make {}: {e}", lib.display()))?;
     let key = key_file(home);
-    if key.exists() {
-        return Ok(false);
+    match std::fs::read(&key) {
+        Ok(text) if !text.trim_ascii().is_empty() => return Ok(false),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("couldn't read {}: {e}", key.display()));
+        }
+        _ => {}
     }
     let dir = key.parent().unwrap_or(home);
     std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    let mut f = std::fs::OpenOptions::new()
+    // Written whole under another name first, so stopping halfway never leaves part of a key.
+    let text = new_key()?;
+    let part = key.with_extension("new");
+    let _ = std::fs::remove_file(&part);
+    std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&key)
+        .open(&part)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&part, &key))
         .map_err(|e| format!("couldn't make {}: {e}", key.display()))?;
-    f.write_all(new_key()?.as_bytes())
-        .map_err(|e| format!("couldn't write {}: {e}", key.display()))?;
     Ok(true)
 }
 
@@ -210,9 +219,55 @@ pub fn remove() -> Result<(), String> {
     Ok(())
 }
 
+/// What it needs that this computer neither has nor is going to get, in words; None when
+/// nothing's missing. (Without this, leaving out Docker Compose or the NVIDIA driver on the
+/// website made its step fail every time.)
+pub fn lacks(docker: bool, compose: bool, toolkit: bool) -> Option<&'static str> {
+    if !docker {
+        Some("Docker isn't installed")
+    } else if !compose {
+        Some("Docker Compose isn't installed")
+    } else if !toolkit {
+        Some("Docker isn't set up to use the NVIDIA card")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_key_file_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let key = key_file(t.path());
+        std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+        for empty in ["", "\n"] {
+            std::fs::write(&key, empty).unwrap();
+            assert_eq!(make_key(t.path()), Ok(true));
+            assert_eq!(std::fs::read_to_string(&key).unwrap().trim().len(), 64);
+            let mode = std::fs::metadata(&key).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Nothing left over, and yours is never touched.
+        assert_eq!(std::fs::read_dir(key.parent().unwrap()).unwrap().count(), 1);
+        std::fs::write(&key, "mine").unwrap();
+        assert_eq!(make_key(t.path()), Ok(false));
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), "mine");
+    }
+
+    #[test]
+    fn what_it_lacks_is_said() {
+        assert_eq!(lacks(true, true, true), None);
+        assert_eq!(lacks(false, false, false), Some("Docker isn't installed"));
+        assert_eq!(
+            lacks(true, false, true),
+            Some("Docker Compose isn't installed")
+        );
+        assert!(lacks(true, true, false).unwrap().contains("NVIDIA"));
+    }
 
     const GROUPS: &str = "root:x:0:\nsudo:x:27:me\ndocker:x:984:me,other\n";
 

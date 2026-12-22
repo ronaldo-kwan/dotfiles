@@ -300,6 +300,26 @@ m.ROOT = pathlib.Path(sys.argv[2]); print(m.latest_release())
 PY
 )"
 t "build-site.py finds the latest release" same "$newest" v1.10.0
+# The installer page's own code, without a browser: what it starts with, from what the browser
+# remembered (r = remembered picks). New: an item added to the page after that visit.
+site_js() {
+  node - "$ROOT/site/app.js" "$1" <<'JS'
+const fs = require("fs"), vm = require("vm");
+const any = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => "" : any), apply: () => any, set: () => true });
+const page = vm.createContext({ document: any, location: { hash: "" }, matchMedia: () => any, addEventListener() {}, setupTheme() {}, fetch: () => any, $: () => any });
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), page);
+console.log(vm.runInContext(process.argv[3], page));
+JS
+}
+if command -v node >/dev/null; then
+  starts='["app:old", "app:new"].filter((token) => startsOn({ token }, r)).join(" ")'
+  t "the website: something new is on when you'd picked everything" same \
+    "$(site_js "r = { picked: ['app:old'], known: ['app:old'], base: 'everything' }; $starts")" "app:old app:new"
+  t "... off when you'd picked only a few things, or only the terminal" same \
+    "$(site_js "a = []; for (const base of ['', 'terminal']) { r = { picked: ['app:old'], known: ['app:old'], base }; a.push($starts); } a.join()")" "app:old,app:old"
+  t "... and what you switched off stays off" same \
+    "$(site_js "r = { picked: ['app:old'], known: ['app:old', 'app:new'], base: 'everything' }; $starts")" "app:old"
+fi
 # The docs site (site/docs/): built from the repo's Markdown and dot's own help (build_docs stops on a
 # link to a heading that doesn't exist), and the Markdown comes out as the site shows it.
 site_py() {

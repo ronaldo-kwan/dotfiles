@@ -847,13 +847,21 @@ impl<'a> Apps<'a> {
                 vec!["not needed: its image needs an NVIDIA graphics card".into()],
             );
         }
-        if !self.wants_docker() {
-            return (
-                Status::NotNeeded,
-                vec!["not needed: Docker isn't installed".into()],
-            );
+        if crate::storyteller::is_here() {
+            return (Status::Done, vec![]);
         }
-        (done_if(crate::storyteller::is_here()), vec![])
+        // What's here, or chosen (its steps come first).
+        let compose = ["docker-compose-v2", "docker-compose-plugin"];
+        let lacks = crate::storyteller::lacks(
+            self.wants_docker(),
+            compose.iter().any(|p| installed(p))
+                || self.ubuntu_apps().iter().any(|p| p == compose[0]),
+            installed("nvidia-container-toolkit") || self.ctx.choices.chosen("nvidia"),
+        );
+        match lacks {
+            Some(why) => (Status::NotNeeded, vec![format!("can't run here: {why}")]),
+            None => (Status::Todo, vec![]),
+        }
     }
 
     /// Makes its secret key on this computer (never saved), then starts it in the
