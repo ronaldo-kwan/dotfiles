@@ -191,7 +191,7 @@ enum LinkError {
     Io(std::io::Error),
 }
 
-/// Makes `target` a relative link to `source`: nothing to do if it is one already; a link
+/// Makes `target` a relative link to `source`: nothing to do if it is one already. A link
 /// to the same file written another way is replaced. Relative from where the folders really
 /// are: a link is followed from the folder it's in, so with ~/.config a link to somewhere
 /// else, "../.." from ~/.config/bat would climb from there instead.
@@ -257,7 +257,7 @@ mod tests {
         proptest! {
             #![proptest_config(crate::cases(512))]
             /// Invariant: followed from `from` (without links on the way), the relative path
-            /// gets to `to`; it goes up only as far as it must, and only at its start.
+            /// gets to `to`. It goes up only as far as it must, and only at its start.
             #[test]
             fn relative_gets_there(from in path(), to in path()) {
                 let rel = relative(&from, &to);

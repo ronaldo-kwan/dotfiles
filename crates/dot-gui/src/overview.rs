@@ -528,7 +528,7 @@ impl Overview {
         self.draw();
     }
 
-    /// The big icon, the sentence and the button, from the last statuses in the mode;
+    /// The big icon, the sentence and the button, from the last statuses in the mode, and
     /// nothing before the first ones.
     fn draw(&self) {
         let statuses = self.statuses.borrow();

@@ -136,7 +136,7 @@ fn links_as_stow_did(choices: &str) {
             "not chosen, but linked: {rel}"
         );
     }
-    // What was in the way: yours kept as .orig; with an .orig there already, .orig.<date>.
+    // What was in the way: yours kept as .orig, or with an .orig there already, .orig.<date>.
     if chosen.contains(&"bash") {
         assert_eq!(linked[".bashrc.orig"], "file mine\n");
     } else {
@@ -219,7 +219,7 @@ mod any_home {
         /// ones. Invariant, from any home folder (with ~/.config a folder, or a link to one
         /// elsewhere): every config file becomes a link that leads to its file in the repo,
         /// except one in the way that links somewhere else (left as it is, and the step says
-        /// so); a file of yours is kept, as .orig or beside an older .orig; and a second
+        /// so). A file of yours is kept, as .orig or beside an older .orig, and a second
         /// run changes nothing. Counterexample (before): with ~/.config a link, the links in
         /// it were written relative to where it seems to be, and led nowhere.
         #[test]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dot: one command for everything in ~/code/github/dotfiles. It's the dot app
 # (/usr/bin/dotfiles: Graphviz has /usr/bin/dot), which bootstrap.sh installs and
-# ~/.bashrc's dot() runs directly; this file is for a computer without the app yet (set up
+# ~/.bashrc's dot() runs directly. This file is for a computer without the app yet (set up
 # before it, or a new clone): it offers to install the release pinned in dist/app.pin
 # (scripts/install-app.sh: its .deb, checked against its SHA-256), then runs it.
 #   ~/code/github/dotfiles/dot help

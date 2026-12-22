@@ -1,5 +1,5 @@
 //! dot fresh: the same system check as bootstrap.sh's copy (which runs before the app is
-//! there), on made-up /etc/os-release files and desktops; and with `-- --ignored`, a dry run
+//! there), on made-up /etc/os-release files and desktops, and with `-- --ignored`, a dry run
 //! on this computer, over the network, where no step may fail.
 
 mod common;

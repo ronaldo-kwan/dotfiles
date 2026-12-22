@@ -42,7 +42,7 @@ DOTFILES="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 # common_git <git command...>: the .git a repo shares with its worktrees, as a full path.
 common_git() ( d="$("$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && cd "$d" && pwd -P )
 # Only this repo, pushed from its own folder or a worktree of it (git worktree add), which
-# share one .git; not the vault, which has its own. (In a worktree git sets GIT_DIR for the
+# share one .git, not the vault, which has its own. (In a worktree git sets GIT_DIR for the
 # hook, so the hook's own repo is looked up without it.)
 here="$(common_git git)" ours="$(common_git env -u GIT_DIR -u GIT_WORK_TREE git -C "$DOTFILES")"
 [[ -n "$here" && "$here" == "$ours" ]] || exit 0
@@ -52,7 +52,7 @@ checked=" " rc=0 tmp="" out=""
 trap '[[ -n "$tmp" ]] && rm -rf "$tmp"; [[ -n "$out" ]] && rm -rf "$out"' EXIT
 # Where the commits are unpacked: a folder kept between pushes, with a cargo target folder
 # of its own. Each push changes only the files that differ from the last one pushed (rsync
-# --checksum), and those get today's date; the rest keep theirs. cargo decides what to
+# --checksum), and those get today's date. The rest keep theirs. cargo decides what to
 # rebuild by these dates, so it rebuilds only what changed, and never takes a file for
 # unchanged when it isn't: unpacked as before, every file had its commit's date, and a
 # shared target folder held builds of the working folder (uncommitted edits included) under
@@ -69,7 +69,7 @@ fi
 while read -r _ local_id _ remote_id; do
   [[ "$local_id" == "$zero" || "$checked" == *" $local_id "* ]] && continue   # deleting a branch, or done
   checked+="$local_id "
-  # What changed since GitHub's copy; everything, if GitHub doesn't have the branch yet.
+  # What changed since GitHub's copy, or everything, if GitHub doesn't have the branch yet.
   lint=1 rust=1
   if [[ "$remote_id" != "$zero" ]] && git cat-file -e "$remote_id^{commit}" 2>/dev/null; then
     mapfile -t changed < <(git diff --name-only "$remote_id" "$local_id")
@@ -94,14 +94,14 @@ while read -r _ local_id _ remote_id; do
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX   # (git init below: not this repo)
     cd "$tree" && git init -q && git add -A   # lint.sh lists the website's scripts with git
     echo "Checking what you're pushing (${local_id:0:7}):"
-    # Both at once (lint.sh spreads shellcheck over the cores too); each one's output goes to
+    # Both at once (lint.sh spreads shellcheck over the cores too). Each one's output goes to
     # a file beside the copy, shown only if it fails.
     checks=(scripts/test-scripts.sh)
     if (( lint )); then checks=(scripts/lint.sh "${checks[@]}")
     else echo "  – scripts/lint.sh: nothing it checks has changed"; fi
     (( rust )) && checks+=(scripts/test-rust.sh)
     # failures <output>: what failed. The tests' ✘ lines, each with the two lines before it
-    # (a check's "expected" and "got"); for lint.sh, which says why above its ✘ line, the end.
+    # (a check's "expected" and "got"). For lint.sh, which says why above its ✘ line, the end.
     failures() {
       if grep -q '^  ✘ ' "$1"; then grep -B2 '^  ✘ ' "$1" | grep -v '^--$' | head -40; tail -1 "$1"
       else tail -40 "$1"; fi

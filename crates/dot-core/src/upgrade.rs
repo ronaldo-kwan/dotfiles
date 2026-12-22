@@ -24,12 +24,12 @@ pub struct Options {
     pub dry_run: bool,
     /// Only switch the update sources back on.
     pub sources_only: bool,
-    /// Where the update sources are (SOURCES_DIR; the tests use their own). Not the system's:
+    /// Where the update sources are (SOURCES_DIR, and the tests use their own). Not the system's:
     /// edited here directly, without root.
     pub sources_dir: Option<PathBuf>,
 }
 
-/// A .sources file with "Enabled: no" switched back to yes (the upgrade adds it); None if
+/// A .sources file with "Enabled: no" switched back to yes (the upgrade adds it), or None if
 /// it isn't switched off.
 pub fn enable_sources_file(text: &str) -> Option<String> {
     let off = regex::Regex::new(r"(?mi)^Enabled:[[:space:]]*no").expect("a regex");
@@ -47,7 +47,7 @@ pub fn enable_sources_file(text: &str) -> Option<String> {
 }
 
 /// A .list file with its lines commented out by the upgrade ("# deb … # disabled on upgrade
-/// to …") back on; None if there are none.
+/// to …") back on, or None if there are none.
 pub fn enable_list_file(text: &str) -> Option<String> {
     let off = regex::Regex::new(
         r"^#[[:space:]]*(deb .*[^[:space:]])[[:space:]]*# disabled on upgrade to.*$",
@@ -241,7 +241,7 @@ fn switch_sources_on(ctx: &Ctx, root: &Root, dir: &Path, direct: bool) -> Outcom
             } else {
                 remove_all();
                 ctx.line(format!(
-                    "OBS's PPA doesn't support {codename} yet; OBS stays at Ubuntu's version."
+                    "OBS's PPA doesn't support {codename} yet, so OBS stays at Ubuntu's version."
                 ));
                 ctx.line("Run this again in a few weeks (or dot upgrade --sources-only).");
             }

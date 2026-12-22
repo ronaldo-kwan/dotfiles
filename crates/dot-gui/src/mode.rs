@@ -1,6 +1,6 @@
 //! Plain or Developer: the window shows every page in plain words, or as a developer
-//! reads it. The main menu's two-way switch picks it; the choice is kept in
-//! ~/.config/dotfiles/mode ("developer"; no file is Plain), so it only changes this app,
+//! reads it. The main menu's two-way switch picks it, and the choice is kept in
+//! ~/.config/dotfiles/mode ("developer", and no file is Plain), so it only changes this app,
 //! on this computer.
 
 use std::path::{Path, PathBuf};

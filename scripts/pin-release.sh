@@ -45,7 +45,7 @@ else
     | "\(.repository) \(.path) \(.ref)"' 2>/dev/null)" || no_provenance
   grep -qxF "$want_build" <<< "$builds" || no_provenance
   echo "✔ $repo holds an attestation that its release workflow built this file from $tag"
-  echo "  (checked through GitHub's API, not its signature: this gh can't; gh 2.49 or later checks it fully)"
+  echo "  (checked through GitHub's API, not its signature: this gh can't, but gh 2.49 or later checks it fully)"
 fi
 
 mkdir -p dist

@@ -1,7 +1,7 @@
 //! dot snapshot with a stand-in dconf (and no gsettings, flatpak or code): the desktop
 //! settings written as before (full section names, @HOME@ for the home folder, an empty
-//! folder not stopping it halfway); when dconf or gsettings fails, the saved files they make
-//! left as they were; Obsidian's settings saved from the vault, and kept without one.
+//! folder not stopping it halfway). When dconf or gsettings fails, the saved files they make
+//! left as they were. Obsidian's settings saved from the vault, and kept without one.
 //! (parity_snapshot.rs compared it with scripts/snapshot.sh, byte for byte, before the script
 //! went.)
 
@@ -77,9 +77,9 @@ fn snapshot_with(t: &Path, dconf: &str, gsettings: Option<&str>) -> (bool, PathB
 fn desktop_settings_as_dconf_has_them() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
-    // A setting in every folder, but none in the window shortcuts (an empty folder); Backups
+    // A setting in every folder, but none in the window shortcuts (an empty folder), and Backups
     // names a folder in the home folder. dot asks dconf for all of it at once (`dconf dump
-    // /`); each run is written down, to see that it was once.
+    // /`), and each run is written down, to see that it was once.
     let mut tree = String::new();
     for folder in [
         "com/ubuntu/update-notifier",
@@ -162,7 +162,7 @@ const FROM_GSETTINGS: [&str; 2] = ["gnome-desktop.dconf", "dock-favorites.txt"];
 /// whichever of dconf and gsettings fails (or gives nothing), every snapshot made from it is
 /// left as it was, byte for byte, nothing half-written is left beside it, dot snapshot
 /// fails, and the snapshots that could be read are written. Counterexample (before): only
-/// desktop-settings.dconf was kept; gnome-desktop.dconf, the shortcuts, the extensions'
+/// desktop-settings.dconf was kept, and gnome-desktop.dconf, the shortcuts, the extensions'
 /// settings and the dock were written from nothing.
 #[test]
 fn a_failed_read_of_the_desktop_settings_leaves_them_as_they_were() {
@@ -238,7 +238,7 @@ fn files_in(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 
 /// Bug (51718e3): on a computer without a vault, dot save deleted the saved Obsidian
 /// settings. Invariant: without a vault Obsidian knows (no obsidian.json, a vault that isn't
-/// there, or one without settings), they're left exactly as they were; with one, they're
+/// there, or one without settings), they're left exactly as they were, and with one, they're
 /// its settings, without its open tabs (workspace*.json) or its plugins' files.
 #[test]
 fn obsidians_settings_come_from_the_vault_and_stay_without_one() {
@@ -272,7 +272,7 @@ fn obsidians_settings_come_from_the_vault_and_stay_without_one() {
     assert_eq!(now, ["app.json", "themes/T/theme.css"]);
 }
 
-/// Claude Code's settings: the whole ~/.claude/settings.json saved, home folder as @HOME@;
+/// Claude Code's settings: the whole ~/.claude/settings.json saved, home folder as @HOME@, and
 /// one that isn't JSON leaves the saved copy as it was.
 #[test]
 fn claude_code_settings_saved_whole() {

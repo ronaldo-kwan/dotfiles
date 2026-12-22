@@ -107,7 +107,7 @@ pub fn record(paths: &Paths, units: &[&str]) {
 }
 
 /// The ones whose saved version isn't the one this computer last applied or saved. One never
-/// written down yet (the first time dot looks) counts as applied from here on; one that isn't
+/// written down yet (the first time dot looks) counts as applied from here on. One that isn't
 /// saved any more has nothing to apply.
 pub fn waiting(paths: &Paths) -> Vec<&'static str> {
     let Some(saved) = saved(paths) else {

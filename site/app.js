@@ -133,7 +133,7 @@ function save(state) {
   try { localStorage.setItem(STORE, JSON.stringify(state)); } catch { /* private mode: fine */ }
 }
 
-// Every category is a section of cards; only the picked one shows, but all of them hold their
+// Every category is a section of cards, and only the picked one shows, but all of them hold their
 // switches, so the command always sees every pick.
 function build(saved) {
   const sections = data.categories.map((cat) => {
@@ -206,7 +206,7 @@ function build(saved) {
   }
 }
 
-// Show one category; on a phone, bring its cards into view.
+// Show one category. On a phone, bring its cards into view.
 function show(id, scroll) {
   current = id;
   document.querySelectorAll("#content .cat").forEach((sec) => { sec.hidden = sec.id !== `cat-${id}`; });
@@ -263,7 +263,7 @@ function settings(on, total, off) {
 }
 
 // --yes: the picks on this page are the answers, so setup doesn't ask how to answer.
-// Returned as [text, colour class] pieces; joined, they are the command exactly.
+// Returned as [text, colour class] pieces. Joined, they are the command exactly.
 function command(vars) {
   const parts = [];
   for (const [k, v] of vars) parts.push([k, "t-var"], ["=", ""], [sq(v), "t-val"], [" ", ""]);

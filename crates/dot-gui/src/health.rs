@@ -6,16 +6,16 @@
 //! button that fixes it (the command it names), so nothing that needs you is out of sight.
 //! Only the important ones count on the badge. Under the list, "All Checks": a small tile
 //! for each section, with a bar and how many of its checks are fine and whether any need
-//! you; picking one shows all its checks under the tiles (picking it again hides them). Optional things (signed commits) say so, with a button to set them
+//! you. Picking one shows all its checks under the tiles (picking it again hides them). Optional things (signed commits) say so, with a button to set them
 //! up, and don't count. "Fix in N Steps…" runs the fixes, asking before each, on a page of
 //! their own: it counts the Fix page's steps, not the problems, and says how many of the
 //! problems they fix ("Fixes 16 of 19"). Under the heading, "What Fix does, step by step"
-//! lists those steps, each with how many problems it fixes and how many are important; the
+//! lists those steps, each with how many problems it fixes and how many are important, and the
 //! ones that only open something say you finish them, and a problem no step fixes says you
 //! do it yourself. A picked section's fine checks are a grid of ticks, not rows.
-//! In Plain mode the words are plain (each section and check has a plain name; the technical
+//! In Plain mode the words are plain (each section and check has a plain name, and the technical
 //! text sits under Details) and the developer tools' checks are left out of the lists, with a
-//! quiet row saying how many problems that hides; every count still includes them.
+//! quiet row saying how many problems that hides. Every count still includes them.
 
 use crate::mode::Mode;
 use crate::{Ui, words};
@@ -213,7 +213,7 @@ pub(crate) fn row_text_for(
     }
 }
 
-/// How many problems Plain mode hides (the developer tools'); none in Developer mode.
+/// How many problems Plain mode hides (the developer tools'), or none in Developer mode.
 fn hidden_problems(sections: &[Section], mode: Mode) -> usize {
     if mode == Mode::Developer {
         return 0;
@@ -428,7 +428,7 @@ fn summary(important: usize, wait: usize) -> String {
         (0, w) => format!("Nothing is urgent: {}.", wait_words(w)),
         (i, 0) => format!("{i} {} important.", if i == 1 { "is" } else { "are" }),
         (i, w) => format!(
-            "{i} {} important; {}.",
+            "{i} {} important, {}.",
             if i == 1 { "is" } else { "are" },
             wait_words(w)
         ),
@@ -892,7 +892,7 @@ impl Health {
     }
 
     /// What Fix does, step by step: a row that opens to each step, with what it fixes and,
-    /// when it only opens something, that you finish it; then each problem no step fixes.
+    /// when it only opens something, that you finish it, then each problem no step fixes.
     /// Hidden when Fix has a single step or none.
     fn draw_steps(self: &Rc<Self>, steps: &[StepLine], yourself: &[String]) {
         while let Some(child) = self.steps_list.first_child() {
@@ -970,7 +970,7 @@ impl Health {
                 .label(tick_label(&text.title))
                 .xalign(0.0)
                 .wrap(true)
-                // A short natural width, so three fit on a line; a long title wraps.
+                // A short natural width, so three fit on a line, and a long title wraps.
                 .max_width_chars(16)
                 .hexpand(true)
                 .build();
@@ -1005,7 +1005,7 @@ impl Health {
         }
         let mode = self.ui.mode();
         let sections = self.sections.borrow();
-        // The important ones first, then what can wait, then the extras; each in the
+        // The important ones first, then what can wait, then the extras, each in the
         // check's own order.
         let mut problems: Vec<(&Check, &str)> = sections
             .iter()
@@ -1043,7 +1043,7 @@ impl Health {
         };
         self.list_title
             .set_label(&words::section_title(&s.title, mode));
-        // What needs you and what you may set up, as rows with their buttons; the fine
+        // What needs you and what you may set up, as rows with their buttons, and the fine
         // checks and notes as ticks under them.
         let checks: Vec<&Check> = s.checks.iter().filter(|c| shown(c, mode)).collect();
         let (rows, fine): (Vec<&Check>, Vec<&Check>) = checks
@@ -1106,7 +1106,7 @@ impl Health {
     }
 
     /// A section's tile: its icon and name, how many of its checks are fine, and whether
-    /// any need you. Clicking it shows its checks under the tiles; clicking it again hides them.
+    /// any need you. Clicking it shows its checks under the tiles, and clicking it again hides them.
     fn tile(self: &Rc<Self>, s: &Section, on: bool, mode: Mode) -> gtk::Button {
         let name_in_mode = words::section_title(&s.title, mode);
         let bad = s.count(Mark::Bad);
@@ -1117,7 +1117,7 @@ impl Health {
         if bad > 0 {
             image.add_css_class("bad");
         }
-        // A short natural width, so four tiles fit on a line; a long name wraps.
+        // A short natural width, so four tiles fit on a line, and a long name wraps.
         let name = gtk::Label::builder()
             .label(&name_in_mode)
             .xalign(0.0)
@@ -1192,7 +1192,7 @@ impl Health {
     }
 
     /// A row for one thing the check looked at. A row that needs attention gets the button
-    /// for the command that fixes it (else it says how); an optional one gets a quiet
+    /// for the command that fixes it (else it says how), and an optional one gets a quiet
     /// Set Up… button. `section`: the section it's in, said first (in Needs You). In Plain
     /// mode the technical text sits under Details, so the row opens.
     fn row(self: &Rc<Self>, c: &Check, section: Option<&str>, mode: Mode) -> gtk::Widget {
@@ -1677,8 +1677,8 @@ mod tests {
         assert_eq!(headline(27, 47), "27 of 47 Checks Are Fine");
         assert_eq!(headline(47, 47), "47 of 47 Checks Are Fine");
         assert_eq!(summary(0, 0), "Nothing needs you.");
-        assert_eq!(summary(5, 15), "5 are important; 15 can wait.");
-        assert_eq!(summary(1, 1), "1 is important; 1 can wait.");
+        assert_eq!(summary(5, 15), "5 are important, 15 can wait.");
+        assert_eq!(summary(1, 1), "1 is important, 1 can wait.");
         assert_eq!(summary(2, 0), "2 are important.");
         assert_eq!(summary(0, 3), "Nothing is urgent: 3 can wait.");
         assert_eq!(rank_tag(Rank::Important), ("Important", "error"));
@@ -1738,6 +1738,9 @@ mod tests {
             fix_button("open Backups: connect where to back up (Google Drive), then dot push"),
             Some(("Open Backups", "backups"))
         );
-        assert_eq!(fix_button("restart; with Secure Boot, enrol the key"), None);
+        assert_eq!(
+            fix_button("restart, and with Secure Boot, enrol the key"),
+            None
+        );
     }
 }

@@ -55,7 +55,7 @@ impl Root {
             How::Here
         } else if !std::path::Path::new(HELPER_PATH).is_file() {
             How::Missing(format!(
-                "the dot app's root helper isn't installed ({HELPER_PATH}); install the app's .deb: bash ~/code/github/dotfiles/scripts/install-app.sh"
+                "the dot app's root helper isn't installed ({HELPER_PATH}). Install the app's .deb: bash ~/code/github/dotfiles/scripts/install-app.sh"
             ))
         } else {
             let desktop = ["WAYLAND_DISPLAY", "DISPLAY"]
@@ -108,7 +108,7 @@ impl Root {
         }
     }
 
-    /// Does an op as root, its output going to `ui` as it comes. True if it worked; if it
+    /// Does an op as root, its output going to `ui` as it comes. True if it worked. If it
     /// didn't, a warning says why.
     pub fn run(&self, ui: &dyn Ui, op: Op) -> bool {
         let fail = |why: String| {

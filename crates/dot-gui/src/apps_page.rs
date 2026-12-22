@@ -1,12 +1,12 @@
 //! The Apps and Add-ons pages (one page, two shelves, each a line in the window's sidebar):
-//! every app the dotfiles know of and the ones you installed yourself; and the add-ons,
+//! every app the dotfiles know of and the ones you installed yourself, and the add-ons,
 //! what has no window of its own (codecs, fonts and sounds, and in Developer mode the
 //! command-line tools) with the GNOME extensions. A Filter lays them out by category or by where they come from, one heading
-//! each. Each row has one button, as an icon: download it, or remove it (it asks first);
+//! each. Each row has one button, as an icon: download it, or remove it (it asks first), and
 //! dot_core::applist works out what they change, and only this computer changes. Clicking
 //! an app opens its details in a dialog (crate::details), with the same button. Nothing
 //! here warns: what needs doing shows on the Health page. Downloading an app from apt goes
-//! through dot apps' own page (one app); removing happens here, with a spinner in the row,
+//! through dot apps' own page (one app), and removing happens here, with a spinner in the row,
 //! and the list is read again after each.
 
 use crate::mode::Mode;
@@ -161,7 +161,7 @@ fn capitalised(text: &str) -> String {
 
 /// A list comment cut into a Plain title and what's left of it: "Roboto, the desktop font
 /// (Roboto Mono comes from dot install)" → ("Roboto", "The desktop font"). The title ends
-/// at the first comma or bracket; the rest loses its brackets, and is empty when it isn't
+/// at the first comma or bracket. The rest loses its brackets, and is empty when it isn't
 /// plain.
 fn comment_words(comment: &str) -> (String, String) {
     let end = comment.find([',', '(']).unwrap_or(comment.len());
@@ -184,7 +184,7 @@ fn comment_words(comment: &str) -> (String, String) {
 
 /// An app's name as the mode shows it. Developer: its name. Plain: for an add-on with no
 /// launcher, whose name is its package (`app.name == app.id`), the start of the list's
-/// comment ("Roboto"); else its name.
+/// comment ("Roboto"), else its name.
 pub(crate) fn display_name(app: &App, mode: Mode) -> String {
     if mode == Mode::Developer
         || app.name != app.id
@@ -204,7 +204,7 @@ pub(crate) fn display_name(app: &App, mode: Mode) -> String {
 /// What an app is, under its name in a details dialog (and on an add-on's card in Plain):
 /// the list's comment when it says something else than the name. Plain: the rest of the
 /// comment after its title for a package with no launcher, else the comment when it's
-/// plain; never the package. Empty when there's nothing to say.
+/// plain, never the package. Empty when there's nothing to say.
 pub(crate) fn display_about(app: &App, mode: Mode) -> String {
     let said = !app.about.is_empty() && app.about != app.name;
     match mode {
@@ -574,7 +574,7 @@ impl AppsPage {
     }
 
     /// The shelf's apps (and on Add-ons the extensions) that the search finds, under a
-    /// heading each: by kind, or by where they come from; by name within one. Under the
+    /// heading each: by kind, or by where they come from, and by name within one. Under the
     /// title, how many are installed: every app is optional, so nothing warns.
     pub(crate) fn render(self: &Rc<Self>) {
         while let Some(child) = self.groups.first_child() {
@@ -587,7 +587,7 @@ impl AppsPage {
             Shelf::Apps => "Apps",
             Shelf::AddOns => "Add-ons",
         });
-        // Group by lays out the apps; the add-ons have one layout.
+        // Group by lays out the apps, but the add-ons have one layout.
         self.group_by.set_visible(shelf == Shelf::Apps);
         let query = self.search.text().to_lowercase();
         if shelf == Shelf::AddOns {
@@ -721,9 +721,9 @@ impl AppsPage {
         }
     }
 
-    /// The Add-ons page: how many are installed under its title; then the codecs, fonts and
+    /// The Add-ons page: how many are installed under its title, then the codecs, fonts and
     /// sounds (and in Developer mode the command-line tools) and the GNOME extensions, as
-    /// cards two to a line, by name. An extension has its on/off switch; anything not here
+    /// cards two to a line, by name. An extension has its on/off switch. Anything not here
     /// is faded, with Install.
     fn render_addons(self: &Rc<Self>, read: &Shown, mode: Mode, query: &str) {
         let found = |name: &str, id: &str| {
@@ -789,7 +789,7 @@ impl AppsPage {
     }
 
     /// An extension's card: its tile, name and description, with its on/off switch at the
-    /// end (the switch says whether it's on); Install, and a faded tile, when it isn't here.
+    /// end (the switch says whether it's on), or Install, and a faded tile, when it isn't here.
     /// The card and its ⋯ menu open its details, where its Settings are.
     fn extension_card(self: &Rc<Self>, e: &Extension) -> gtk::Box {
         let mode = self.ui.mode();
@@ -992,7 +992,7 @@ impl AppsPage {
                 .xalign(0.0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
-                // Asks for little, so two cards fit a line; it still fills its card.
+                // Asks for little, so two cards fit a line, but it still fills its card.
                 .max_width_chars(14)
                 .css_classes(["heading"])
                 .build(),
@@ -1268,7 +1268,7 @@ impl AppsPage {
     }
 
     /// A GNOME extension's details: what it is, its version and website, where it stands
-    /// here; **Download** (or **Turn On**) when it isn't installed and on, which runs
+    /// here, and **Download** (or **Turn On**) when it isn't installed and on, which runs
     /// dot install as the card's button does, and **Settings** when it has its own.
     fn show_extension_details(self: &Rc<Self>, e: &Extension) {
         let mode = self.ui.mode();
@@ -1346,7 +1346,7 @@ impl AppsPage {
         self.details_bottom(&dialog, &body, &actions, None, rows, e.url.clone());
     }
 
-    /// The dialog's lower half: its buttons (if any), a note, the details and the website;
+    /// The dialog's lower half: its buttons (if any), a note, the details and the website,
     /// then it opens.
     fn details_bottom(
         &self,
@@ -1418,8 +1418,8 @@ impl AppsPage {
         dialog.present(Some(&self.ui.window));
     }
 
-    /// A button: remove asks first (showing what goes with it); downloading an app from apt
-    /// goes through dot apps' page; a Flatpak installs here.
+    /// A button: remove asks first (showing what goes with it), and downloading an app from apt
+    /// goes through dot apps' page, and a Flatpak installs here.
     fn act(self: &Rc<Self>, app: &App, action: Action, buttons: &gtk::Box, spinner: &adw::Spinner) {
         if self.ui.running.get() {
             return;
@@ -1732,7 +1732,7 @@ fn busy(buttons: &gtk::Box, spinner: &adw::Spinner, on: bool) {
     spinner.set_visible(on);
 }
 
-/// The details dialog's upper half: the icon, the name, what it is and where it's from;
+/// The details dialog's upper half: the icon, the name, what it is and where it's from,
 /// and an empty row for its buttons, which the caller fills.
 fn details_top(
     name: &str,
@@ -1877,7 +1877,7 @@ fn quiet_tag(s: State) -> Option<&'static str> {
     }
 }
 
-/// What an add-on is, under its name: Plain, the list's comment after its name; Developer,
+/// What an add-on is, under its name: Plain, the list's comment after its name. Developer,
 /// the comment, else its package when that isn't its name.
 fn addon_about(app: &App, mode: Mode) -> String {
     match mode {
@@ -1994,15 +1994,15 @@ pub(crate) fn state_about(s: State, mode: Mode) -> &'static str {
     }
 }
 
-/// The note under a From heading: today's text in Developer; in Plain, a sentence that
+/// The note under a From heading: today's text in Developer, and in Plain, a sentence that
 /// keeps the meaning without file names.
 pub(crate) fn heading_note(source: Source, mode: Mode) -> Option<&'static str> {
     if mode == Mode::Developer {
         return Some(source.about());
     }
     Some(match source {
-        Source::Ubuntu => "Packaged and shipped by Ubuntu; new computers get them too",
-        Source::Flathub => "From Flathub; new computers get them too",
+        Source::Ubuntu => "Packaged and shipped by Ubuntu. New computers get them too",
+        Source::Flathub => "From Flathub. New computers get them too",
         Source::Other => "From a source you added yourself: a new computer can't get these",
         Source::Maker | Source::Snap => source.about(),
         Source::Docker => "Started for you, and kept running in the background",
@@ -2132,7 +2132,7 @@ mod tests {
         // Developer is as it has been: the package, and the whole comment.
         assert_eq!(display_name(&a, Mode::Developer), "fonts-roboto");
         assert_eq!(display_about(&a, Mode::Developer), a.about);
-        // No comma: all of it is the name; nothing is left to say.
+        // No comma: all of it is the name, and nothing is left to say.
         let w = package("gnome-backgrounds", "GNOME's own wallpapers");
         assert_eq!(display_name(&w, Mode::Plain), "GNOME's own wallpapers");
         assert_eq!(display_about(&w, Mode::Plain), "");
@@ -2208,7 +2208,7 @@ mod tests {
 
     #[test]
     fn nothing_warns_about_an_app_that_isnt_here() {
-        // Not here yet has no tag (it's faded, with Install); the rest are quiet words.
+        // Not here yet has no tag (it's faded, with Install), and the rest are quiet words.
         assert_eq!(quiet_tag(State::Missing), None);
         assert_eq!(quiet_tag(State::Installed), None);
         assert_eq!(quiet_tag(State::UninstalledHere), Some("Removed here"));

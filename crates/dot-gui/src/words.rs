@@ -12,7 +12,7 @@ const SMALL: &[&str] = &[
 ];
 
 /// Header capitals, for titles and buttons: "Set up and repair" → "Set Up and Repair".
-/// The first word always gets one; words with capitals of their own (GitHub, SSH) are
+/// The first word always gets one. Words with capitals of their own (GitHub, SSH) are
 /// left as they are.
 pub fn title(text: &str) -> String {
     text.split(' ')
@@ -29,7 +29,7 @@ pub fn title(text: &str) -> String {
 }
 
 /// A dot command's name as its page and the search show it: header capitals in
-/// Developer; in Plain the two whose names are developer's words get their own.
+/// Developer, and in Plain the two whose names are developer's words get their own.
 pub fn command_title(label: &str, mode: Mode) -> String {
     if mode == Mode::Plain {
         match label.to_lowercase().as_str() {
@@ -42,7 +42,7 @@ pub fn command_title(label: &str, mode: Mode) -> String {
 }
 
 /// A Health section's name for the mode: Developer is the check's own title (without its
-/// "(dot apps)" tag) in header capitals; Plain has a name of its own for each of the
+/// "(dot apps)" tag) in header capitals. Plain has a name of its own for each of the
 /// eight, kept here because they are fixed in the check (a test fails when it gains a
 /// section with no name).
 pub fn section_title(title: &str, mode: Mode) -> String {
@@ -74,7 +74,7 @@ pub fn section_title(title: &str, mode: Mode) -> String {
 /// or a package before a colon, "bat: …", or a path, "~/code").
 pub fn sentence(text: &str) -> String {
     let first = text.split(' ').next().unwrap_or_default();
-    // A plain word, or one with an apostrophe ("couldn't"); not a name like "extensions.gnome.org".
+    // A plain word, or one with an apostrophe ("couldn't"), not a name like "extensions.gnome.org".
     let word = |c: char| c.is_ascii_lowercase() || c == '\'' || c == '’';
     if first.chars().all(word) && first.starts_with(|c: char| c.is_ascii_lowercase()) {
         capital(text)

@@ -1,6 +1,6 @@
 //! Light and dark: the window follows Ubuntu's own setting, or is always light or always
-//! dark. The main menu's three circles pick it, as in GNOME's own apps; the choice is kept
-//! in ~/.config/dotfiles/appearance ("light" or "dark"; no file follows the system), so
+//! dark. The main menu's three circles pick it, as in GNOME's own apps, and the choice is kept
+//! in ~/.config/dotfiles/appearance ("light" or "dark", and no file follows the system), so
 //! it only changes this app, on this computer.
 
 use adw::prelude::*;

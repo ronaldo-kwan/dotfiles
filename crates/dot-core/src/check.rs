@@ -2,14 +2,14 @@
 //! changes nothing unless you say yes to a fix, and never commits by itself.
 //!
 //! - [`Mode::Full`]: links, tools, apps, firewall, Flatpaks, extensions, typography, signing, backups,
-//!   scheduled jobs, Obsidian, unsaved changes; if anything is wrong, asks whether to fix it,
-//!   then offers each fix in order (asks before each; Enter = yes, except for saving to
+//!   scheduled jobs, Obsidian, unsaved changes. If anything is wrong, asks whether to fix it,
+//!   then offers each fix in order (asks before each, Enter = yes, except for saving to
 //!   GitHub, the last one: Enter = no).
 //! - [`Mode::Fix`]: the same, without the first question.
 //! - [`Mode::Notify`]: only "anything to save? backups off or not running?", as a desktop
 //!   notification (the weekly reminder, dotfiles-reminder.service).
 //!
-//! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app;
+//! The exit code is 1 if anything needs attention. (bin/check.sh did this before the app, and
 //! the lines are worded the same, so what you knew from it still fits.)
 
 use crate::applied;
@@ -56,8 +56,8 @@ pub struct Options {
 }
 
 /// The fixes, in the order they're offered: pull first, so everything after works on the
-/// latest version; the dot app and the tools before what needs them; apps before dot
-/// install (VS Code's extensions, Obsidian); saving to GitHub last, after anything that
+/// latest version, the dot app and the tools before what needs them, apps before dot
+/// install (VS Code's extensions, Obsidian), and saving to GitHub last, after anything that
 /// changed files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fix {
@@ -79,7 +79,7 @@ pub enum Fix {
 }
 
 /// The GitHub CLI's scopes that can add SSH keys to your account: dot ssh needs them
-/// briefly; left in place, a leaked gh token could add someone else's key.
+/// briefly. Left in place, a leaked gh token could add someone else's key.
 pub const GH_KEY_SCOPES: &str = "admin:public_key,admin:ssh_signing_key";
 
 /// Added by Ubuntu itself (language support adds dictionaries for your languages).
@@ -387,7 +387,7 @@ pub enum Backups {
     /// On, but the last backup was more than twice its interval ago.
     Late(i64),
     /// On, but no backup has finished yet: nowhere to back up to (a new computer is like
-    /// this until you connect Google Drive; setup/ doesn't save when this computer last
+    /// this until you connect Google Drive, and setup/ doesn't save when this computer last
     /// backed up).
     Never,
     Off,
@@ -547,7 +547,7 @@ pub fn plain_hint(fix: Fix, nvidia_ready: bool) -> Option<&'static str> {
     match fix {
         Fix::Tools | Fix::GhKeys => Some("Open a terminal and type the command under Details"),
         Fix::Restart => {
-            Some("Restart the computer; with Secure Boot, follow the blue screen that appears")
+            Some("Restart the computer. With Secure Boot, follow the blue screen that appears")
         }
         Fix::NvidiaKernel if nvidia_ready => Some("Install Ubuntu's updates, then restart"),
         Fix::NvidiaKernel => {
@@ -610,7 +610,7 @@ impl Found<'_> {
         });
     }
 
-    /// A ✘ line, with why it matters in a plain sentence; the fix is shown and collected
+    /// A ✘ line, with why it matters in a plain sentence. The fix is shown and collected
     /// for the fixes.
     fn bad<'w>(
         &mut self,
@@ -706,14 +706,14 @@ impl Found<'_> {
             Fix::Backups => "open Backups: connect where to back up (Google Drive), turn on Back Up Automatically, then dot push".into(),
             Fix::Save | Fix::Push => "dot push".into(),
             Fix::Pull => "dot pull".into(),
-            Fix::Restart => "restart; with Secure Boot, enrol the key on the blue MOK screen".into(),
+            Fix::Restart => "restart, and with Secure Boot, enrol the key on the blue MOK screen".into(),
             Fix::NvidiaKernel => {
                 let (old, ready) = &self.nvidia;
                 if *ready {
                     "Ubuntu has it now: sudo apt update && sudo apt full-upgrade, then restart".into()
                 } else {
                     let old = if old.is_empty() { "the previous kernel" } else { old };
-                    format!("Ubuntu hasn't published it yet; meanwhile start {old} (boot menu: Advanced options for Ubuntu), later run sudo apt update && sudo apt full-upgrade")
+                    format!("Ubuntu hasn't published it yet. Meanwhile start {old} (boot menu: Advanced options for Ubuntu), later run sudo apt update && sudo apt full-upgrade")
                 }
             }
             Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
@@ -846,7 +846,7 @@ fn check_links(f: &mut Found, choices: &Choices) {
     if !backups.is_empty() {
         f.info(
             format!(
-                "{} backup(s) of files the dotfiles replaced; look through them and delete what you don't need:",
+                "{} backup(s) of files the dotfiles replaced. Look through them and delete what you don't need:",
                 backups.len()
             ),
             "Old copies of replaced files are still on this computer",
@@ -1023,13 +1023,13 @@ fn check_apps(f: &mut Found, choices: &Choices) {
         }
         let name = plain_app(&e);
         let (status, lines) = a.check(&e);
-        // Each note on its own, its spaces tidied: "a; b".
+        // Each note on its own, its spaces tidied: "a, b".
         let said = lines
             .iter()
             .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
-            .join("; ");
+            .join(", ");
         // Steam on the NVIDIA card is an extra: games run without it, on the built-in one.
         let app_why = if e.name.starts_with("Steam on the NVIDIA card") {
             APP_WHY.nice()
@@ -1560,7 +1560,7 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
             Some(Fix::Install),
         );
     }
-    // The hooks: the secret check and the check on commit messages in both repos; the checks
+    // The hooks: the secret check and the check on commit messages in both repos. The checks
     // before pushing only run in the dotfiles.
     for d in [&paths.dotfiles, &paths.vault] {
         if !d.join(".git").is_dir() || !choices.chosen("safety") {
@@ -1638,7 +1638,7 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
                 "Your saved work is signed by this computer",
             );
         } else {
-            // Optional: saving works without it (the remote is HTTPS); it only gets your
+            // Optional: saving works without it (the remote is HTTPS). It only gets your
             // commits a Verified badge on GitHub.
             f.optional(
                 "commits aren't signed (optional: they'd show as Verified on GitHub)",
@@ -1676,7 +1676,7 @@ fn check_safety(f: &mut Found, choices: &Choices, gh: Option<bool>) {
     match backups_state() {
         Some(Backups::On(days)) => f.ok(
             format!(
-                "automatic backups (every {} days; the last one {})",
+                "automatic backups (every {} days, the last one {})",
                 period(),
                 ago(days)
             ),
@@ -1769,7 +1769,7 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], snapshots: &
                 applied::names(waiting)
             ),
             "Some settings from another computer aren't applied here yet",
-            "Until they are, a save leaves them out; applying them replaces this computer's own.",
+            "Until they are, a save leaves them out. Applying them replaces this computer's own.",
             Some(Fix::Install),
         );
     }
@@ -2076,7 +2076,7 @@ impl Fixes<'_> {
     }
 
     /// One fix as its own step: shows what it would change, then asks (`default`: what
-    /// Enter means); no skips it.
+    /// Enter means). No skips it.
     fn step(
         &mut self,
         title: &str,
@@ -2388,7 +2388,7 @@ const STEPS: [(Fix, &str, &str); 11] = [
 ];
 const PUSH_STEP: &str = "Save to GitHub";
 
-/// The Fix page's step that fixes a problem with this fix; none for a restart or a kernel
+/// The Fix page's step that fixes a problem with this fix, or none for a restart or a kernel
 /// Ubuntu hasn't published, which the fixes only say.
 fn fix_step(fix: Fix) -> Option<FixStep> {
     if fix == Fix::Push {
@@ -2862,8 +2862,8 @@ fn open_detached(program: &str, args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Every fix the window asks has its question in plain words and says what it does;
-    /// the ones it runs say what they're doing, and the ones that only open something say
+    /// Every fix the window asks has its question in plain words and says what it does.
+    /// The ones it runs say what they're doing, and the ones that only open something say
     /// what's left to you.
     #[test]
     fn each_fix_asks_in_plain_words() {
@@ -2951,7 +2951,7 @@ Install: gnome-tweaks:amd64 (46)
     #[test]
     fn extensions_out_of_step_with_the_list() {
         let list = "blur-my-shell@aunetx\n-caffeine@patapon.info  # off on every computer\nclipboard-indicator@tudmotu.com\n# tiling-assistant@ubuntu.com\n";
-        // Caffeine is saved as off but is on here; Clipboard Indicator should be on.
+        // Caffeine is saved as off but is on here. Clipboard Indicator should be on.
         let (should_be_on, should_be_off) = extensions_out_of_step(
             list,
             "blur-my-shell@aunetx\ncaffeine@patapon.info\ntiling-assistant@ubuntu.com\n",
@@ -3048,7 +3048,7 @@ Package files:
         // On, but none has run yet (a new computer): never, not on.
         assert_eq!(with("true", String::new(), "7"), Some(Backups::Never));
         assert_eq!(with("true", date(3), "7"), Some(Backups::On(3)));
-        // More than twice the interval ago is late; a month-long interval isn't, at 20 days.
+        // More than twice the interval ago is late. A month-long interval isn't, at 20 days.
         assert_eq!(with("true", date(20), "7"), Some(Backups::Late(20)));
         assert_eq!(with("true", date(20), "30"), Some(Backups::On(20)));
     }
@@ -3364,7 +3364,7 @@ Package files:
         );
     }
 
-    /// The arguments of a call's parentheses, split at the top level; `from` is just past
+    /// The arguments of a call's parentheses, split at the top level. `from` is just past
     /// the opening one. Strings are skipped over whole.
     fn call_args(code: &str, from: usize) -> Vec<&str> {
         let (mut depth, mut start, mut in_str) = (1, from, false);
@@ -3615,7 +3615,7 @@ Package files:
     fn each_fix_is_a_step_of_the_plan_asked_first() {
         let t = tempfile::tempdir().unwrap();
         let paths = paths_in(t.path(), &t.path().join("dotfiles"));
-        // You say no to dot install; SSH, in the window (the Recorder catches output, as
+        // You say no to dot install, and SSH, in the window (the Recorder catches output, as
         // the window does), isn't even asked.
         let ui = ui::Recorder::answering(vec![Answer::No]);
         let mut why = BTreeMap::new();
@@ -3783,7 +3783,7 @@ Package files:
     }
 
     /// A step carries the plain titles of the problems it fixes and how many developer
-    /// ones it fixes too; its technical lines still list both.
+    /// ones it fixes too. Its technical lines still list both.
     #[test]
     fn fixing_carries_plain_fixes_and_dev_count() {
         let t = tempfile::tempdir().unwrap();

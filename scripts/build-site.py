@@ -25,21 +25,21 @@ SITE_URL = "https://ronaldo-kwan.github.io/dotfiles"
 GROUPS = [
     ("terminal", "Terminal", "bash, ble.sh, Starship prompt, Ghostty, btop, lazygit, fzf, zoxide, eza, bat, fastfetch and coloured man pages, all in Catppuccin Mocha, with the RobotoMono Nerd Font"),
     ("desktop", "Desktop look", "Adwaita dark with a blue accent, Roboto fonts in every app, close-only window buttons, 4 workspaces, GNOME extensions (no Ubuntu Dock), keyboard shortcuts, dock, wallpaper, default apps"),
-    ("updates", "Weekly updates and monthly clean-up", "Ubuntu and Flatpak updates every week with a notification if something fails; unused packages removed monthly"),
-    ("firewall", "Firewall", "Blocks connections from outside (ufw); everything you start yourself still works"),
+    ("updates", "Weekly updates and monthly clean-up", "Ubuntu and Flatpak updates every week with a notification if something fails, and unused packages removed monthly"),
+    ("firewall", "Firewall", "Blocks connections from outside (ufw), but everything you start yourself still works"),
     ("dns", "Cloudflare DNS, encrypted", "Looks up every site through Cloudflare's 1.1.1.1 over an encrypted connection (DNS over TLS), instead of your network's DNS"),
     ("nvidia", "NVIDIA driver", "Only on computers with an NVIDIA card: Ubuntu's driver, plus Steam's 32-bit library and an NVIDIA shortcut for Steam"),
     ("firmware", "Firmware updates", "BIOS, SSD and device firmware with fwupdmgr, only when the charger is plugged in"),
     ("safety", "Safety checks", "A secret check before every git commit, signed commits (dot ssh), and a weekly reminder to save your settings"),
     ("notes", "Obsidian notes", "Clones your private GitHub repo called obsidian-vault (skipped if you don't have one)"),
     ("nosnapfirefox", "Firefox from Flathub instead of Snap", "Removes Ubuntu's Snap Firefox, only when the Flathub Firefox is installed"),
-    ("dev", "Development tools", "Rust and GTK 4's development files, to build and test the dot app itself (setup/dev-packages.txt); for a computer you change the app on"),
-    ("claude-md", "Claude Code instructions", "The repo owner's personal instructions for Claude Code (~/.claude/CLAUDE.md), and its settings (~/.claude/settings.json, saved by dot push), with its credit lines kept out of commits; you probably don't want these"),
+    ("dev", "Development tools", "Rust and GTK 4's development files, to build and test the dot app itself (setup/dev-packages.txt), for a computer you change the app on"),
+    ("claude-md", "Claude Code instructions", "The repo owner's personal instructions for Claude Code (~/.claude/CLAUDE.md), and its settings (~/.claude/settings.json, saved by dot push), with its credit lines kept out of commits, but you probably don't want these"),
 ]
 GROUP_DEFAULT_OFF = {"claude-md", "dev"}
 
 # A description for each single app dot apps sets up (site/apps.json: its entries with an app:
-# choice; the others belong to a group or the Ubuntu apps list).
+# choice. The others belong to a group or the Ubuntu apps list).
 APP_DESCRIPTIONS = {
     "app:chrome": "Google's browser, from Google's own update source",
     "app:brave-origin": "Brave without the AI, crypto wallet, VPN or rewards (free on Linux), with telemetry off",
@@ -51,7 +51,7 @@ APP_DESCRIPTIONS = {
     "app:obs": "Screen recording and streaming",
     "app:onlyoffice": "Office suite (documents, spreadsheets, slides)",
     "app:steam": "Valve's game store",
-    "app:storyteller": "E-books read along with their audiobooks, in your browser; runs in Docker on an NVIDIA card",
+    "app:storyteller": "E-books read along with their audiobooks, in your browser, and runs in Docker on an NVIDIA card",
 }
 
 # A name and a line for each Flatpak whose flatpaks.txt comment doesn't give one ("# Name, what it does").
@@ -75,7 +75,7 @@ PACKAGE_NAMES = {
     "docker-compose-v2": ("Docker Compose", "Runs groups of containers"),
 }
 
-# The picker's categories, in order, like the dot app's Apps page; then each thing's category
+# The picker's categories, in order, like the dot app's Apps page, then each thing's category
 # and icon (a symbol in site/app.js). A new thing in a list stops the build until it's added here.
 CATEGORIES = [
     ("setup", "Setup", "What gets set up on the system"),
@@ -87,7 +87,7 @@ CATEGORIES = [
     ("office", "Office and Notes", "Documents, notes, books and the calendar"),
     ("system", "System", "Backups, settings and apps"),
     ("addons", "Add-ons", "No window of their own: fonts, wallpapers, sounds and helpers"),
-    ("dev", "For developers", "For a computer you build on; the first two are off unless you switch them on"),
+    ("dev", "For developers", "For a computer you build on. The first two are off unless you switch them on"),
 ]
 LOOK = {
     "terminal": ("setup", "terminal"), "desktop": ("setup", "palette"), "updates": ("setup", "refresh"),
@@ -133,7 +133,7 @@ def look(items):
 
 def outside_apps():
     # What dot apps sets up, as the dot app lists it (dot commands --apps-json writes the
-    # file; its tests check it's up to date).
+    # file, and its tests check it's up to date).
     entries = json.loads((ROOT / "site" / "apps.json").read_text())
     apps = []
     for e in entries:
@@ -161,7 +161,7 @@ def ubuntu_apps():
 def flatpaks():
     apps = []
     for line in (SETUP / "flatpaks.txt").read_text().splitlines():
-        # "id  # comment", like apt-packages.txt; "-id" keeps it off new computers.
+        # "id  # comment", like apt-packages.txt, and "-id" keeps it off new computers.
         words = line.split("#", 1)[0].split()
         if not words or words[0].startswith("-"):
             continue
@@ -380,7 +380,7 @@ def list_block(lines, i, page, pages):
                 break
             i += 1
         items.append(body)
-        # A blank line between items makes the list loose (paragraphs); only between them
+        # A blank line between items makes the list loose (paragraphs), so only between them
         if i < len(lines) and not lines[i].strip():
             k = i
             while k < len(lines) and not lines[k].strip():
@@ -433,7 +433,7 @@ def dot_commands():
 def dot_markdown():
     """The dot page, as Markdown: each command's line from the table, then its own help."""
     commands, groups, moved, help_text = dot_commands()
-    md = ["Everything goes through one command. `dot` on its own opens a window ([how it works](docs/maintenance.md#the-dot-window)); "
+    md = ["Everything goes through one command. `dot` on its own opens a window ([how it works](docs/maintenance.md#the-dot-window)). "
           "`dot help` lists the commands below and `dot help <command>` explains one, the same as here. "
           "<kbd>Tab</kbd> completes commands and options.", ""]
     for group, title in groups.items():

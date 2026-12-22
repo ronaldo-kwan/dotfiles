@@ -1,5 +1,5 @@
 //! The window's Apps page: every app the dotfiles know of, and the ones you installed that
-//! they don't, each with where it comes from and where it stands on this computer; and what
+//! they don't, each with where it comes from and where it stands on this computer, and what
 //! its two buttons, Install and Uninstall, change. Each computer's apps change only when you
 //! press one there.
 //!
@@ -8,10 +8,10 @@
 //!   computer. A line "-name" keeps one off new computers on purpose (it stays where it is).
 //! - The apps from their makers are dot apps' own ([`apps::APP_PARTS`]): saved by being there.
 //! - ~/.config/dotfiles/choices, this computer's own: a line "-pkg:vlc" means it was
-//!   uninstalled here (dot install, dot apps and dot check leave it off this computer; it
+//!   uninstalled here (dot install, dot apps and dot check leave it off this computer. It
 //!   stays saved, so new computers still get it).
 //!
-//! [`list`] and [`plan`] only read and write text, so they're tested on made-up computers;
+//! [`list`] and [`plan`] only read and write text, so they're tested on made-up computers.
 //! [`read`] asks this one.
 
 use crate::apps;
@@ -111,7 +111,7 @@ pub fn comment_kind(comment: &str) -> String {
 
 /// Whether Save can add an app that's only on this computer to the saved lists: one from
 /// Ubuntu's repositories (setup/apt-packages.txt) or Flathub (setup/flatpaks.txt). A
-/// maker's app is saved by being dot apps' own; a snap or a package from a source you
+/// maker's app is saved by being dot apps' own. A snap or a package from a source you
 /// added can't be got on a new computer.
 pub fn can_save(app: &App) -> bool {
     app.state == State::OnlyHere
@@ -382,7 +382,7 @@ impl Source {
                 "From a PPA or a downloaded .deb: a new computer can't get these from a list"
             }
             Source::Docker => {
-                "Containers from their makers' images, which dot apps starts; Docker keeps them running"
+                "Containers from their makers' images, which dot apps starts. Docker keeps them running"
             }
         }
     }
@@ -931,7 +931,7 @@ pub fn list(f: &Facts) -> Vec<App> {
         } else {
             Source::Other
         };
-        // Its launcher's name; without one (a font, a command), the package's own.
+        // Its launcher's name. Without one (a font, a command), the package's own.
         let (name, icon) = match f.desktop.get(&id) {
             Some((n, i)) => (n.clone(), i.clone()),
             None => (id.clone(), None),
@@ -1406,7 +1406,7 @@ fn desktop_needs() -> BTreeSet<String> {
 
 /// What `roots` can't do without, from `apt-cache depends --recurse --installed`: the roots,
 /// and through them every dependency with no other installed choice ("a | b" with both
-/// installed needs neither; a virtual package with one provider installed needs that one).
+/// installed needs neither. A virtual package with one provider installed needs that one).
 pub fn needed_by(tree: &str, roots: &[&str]) -> BTreeSet<String> {
     type Deps<'a> = BTreeMap<&'a str, Vec<Vec<&'a str>>>;
     fn bare(name: &str) -> &str {
@@ -1525,10 +1525,10 @@ pub fn containers() -> Vec<Container> {
 }
 
 /// What a removal would stop that you use (`goes` as [`removal_preview`] gives it, or
-/// "snap:<name>" for a snap): the containers running in Docker, when Docker goes; the ones on the NVIDIA GPU, when the NVIDIA Container Toolkit goes.
+/// "snap:<name>" for a snap): the containers running in Docker, when Docker goes, or the ones on the NVIDIA GPU, when the NVIDIA Container Toolkit goes.
 pub fn removal_warnings(goes: &[String], containers: &[Container]) -> Vec<String> {
     let going = |names: &[&str]| {
-        // By name, with or without an architecture (docker.io:amd64); a snap as "snap:<name>".
+        // By name, with or without an architecture (docker.io:amd64), and a snap as "snap:<name>".
         goes.iter().any(|g| {
             names.contains(&g.as_str()) || names.contains(&g.split(':').next().unwrap_or(g))
         })
@@ -1680,7 +1680,7 @@ pub fn desktop_kind(text: &str) -> Option<String> {
 }
 
 /// "Streaming/Recording Software" → "Streaming/recording software": only the first word
-/// keeps its capital; a word with capitals inside it ("BitTorrent") or all capitals ("AI")
+/// keeps its capital. A word with capitals inside it ("BitTorrent") or all capitals ("AI")
 /// keeps them.
 fn sentence_case(text: &str) -> String {
     let mut first = true;
@@ -1704,7 +1704,7 @@ fn sentence_case(text: &str) -> String {
         .join(" ")
 }
 
-/// A .desktop file's name and icon, from its [Desktop Entry]; None for one that isn't
+/// A .desktop file's name and icon, from its [Desktop Entry], or None for one that isn't
 /// shown (NoDisplay, Hidden) or isn't an app.
 pub fn desktop_entry(text: &str) -> Option<(String, Option<String>)> {
     let mut in_entry = false;

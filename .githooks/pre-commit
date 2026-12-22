@@ -11,7 +11,7 @@
 # out again (it's still in the history). The GitHub checks run it like that.
 
 set -uo pipefail
-# The patterns below are ASCII; with LC_ALL=C a line that isn't valid UTF-8 (a theme or
+# The patterns below are ASCII. With LC_ALL=C a line that isn't valid UTF-8 (a theme or
 # font file, say) is still checked, byte by byte, instead of quietly not matching.
 export LC_ALL=C
 shopt -s nocasematch   # for the quick [[ =~ ]] look below, like grep -i

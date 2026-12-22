@@ -34,7 +34,7 @@ impl Ctx<'_> {
         self.ui.event(Event::Warn(text.into()));
     }
 
-    /// Runs a command, its output shown; in a dry run only says it would. True if it worked.
+    /// Runs a command, its output shown. In a dry run only says it would. True if it worked.
     pub fn run(&self, command: Command) -> bool {
         if self.dry_run {
             self.line(format!("would run: {}", shown(&command)));
@@ -129,7 +129,7 @@ pub fn flatpak_apps() -> Vec<String> {
 /// `code --list-extensions`: VS Code's extensions, None if it couldn't say. It starts VS
 /// Code's Electron (a fifth of a second), so the answer is kept until VS Code's list of
 /// extensions changes (~/.vscode/extensions/extensions.json: VS Code rewrites it as it
-/// installs or removes one); dot check and its fresh snapshots ask at the same time.
+/// installs or removes one), and dot check and its fresh snapshots ask at the same time.
 pub fn vscode_extensions() -> Option<String> {
     use std::sync::Mutex;
     type Stamp = Option<(std::time::SystemTime, u64)>;
@@ -231,7 +231,7 @@ impl Ctx<'_> {
     /// Puts a saved file in place, @HOME@ filled in. Nothing if it's the same already. The
     /// first time, a file of yours there is kept as <name>.orig (your file from before the
     /// dotfiles, never replaced later: apps rewrite their settings, so they differ again
-    /// each run); after that, the one replaced is kept as <name>.prev. `say`: a line
+    /// each run). After that, the one replaced is kept as <name>.prev. `say`: a line
     /// naming it, when it changed. True when it changed (or in a dry run, would).
     pub fn put_file(&self, src: &Path, dst: &Path, say: bool) -> Result<bool, String> {
         // As bytes, not text: some are binary (qBittorrent's theme is a zip file).
@@ -268,8 +268,8 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    /// Runs a long, noisy command (flatpak install) with only a line saying what it does;
-    /// its output goes to ~/.cache/dotfiles/dot-install.log, and if it fails, its last
+    /// Runs a long, noisy command (flatpak install) with only a line saying what it does.
+    /// Its output goes to ~/.cache/dotfiles/dot-install.log, and if it fails, its last
     /// lines are shown. The window shows the output under Details instead. True if it worked.
     pub fn quiet(&self, label: &str, mut command: Command) -> bool {
         if self.dry_run || self.ui.captures_output() {
@@ -322,7 +322,7 @@ impl Ctx<'_> {
             .is_ok_and(|s| s.success())
     }
 
-    /// A command's output, quietly (its errors hidden); None if it failed.
+    /// A command's output, quietly (its errors hidden), or None if it failed.
     pub fn output_of(&self, mut command: Command) -> Option<String> {
         let out = command
             .stdin(Stdio::null())
@@ -462,7 +462,7 @@ mod tests {
             /// on another computer with that computer's home folder in the same places. Not
             /// a folder that only starts like it: /home/me2 isn't in /home/me. (The one
             /// thing that can't come back: the text @HOME@ itself, which has no way to be
-            /// written down; such text isn't generated here.)
+            /// written down, so such text isn't generated here.)
             #[test]
             fn home_folders_come_back_and_others_stay(
                 user in "[a-z]{1,6}",
@@ -478,7 +478,7 @@ mod tests {
                 let text: String = parts.iter().map(|p| piece(p, &here)).collect();
                 let saved = unfill_home(&text, Path::new(&here));
                 prop_assert_eq!(fill_home(&saved, Path::new(&here)), text.clone());
-                // Elsewhere, each whole home folder is that computer's; a longer name that
+                // Elsewhere, each whole home folder is that computer's, and a longer name that
                 // starts like it (/home/me2) stays as it was.
                 let expected: String = parts
                     .iter()

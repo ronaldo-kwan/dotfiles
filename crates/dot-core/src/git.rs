@@ -172,7 +172,7 @@ fn parse_status(z: &str) -> Vec<(String, bool, bool)> {
     out
 }
 
-/// `git diff --numstat -z`: path → (added, removed); a binary file's are 0. A rename is
+/// `git diff --numstat -z`: path → (added, removed). A binary file's are 0. A rename is
 /// under its new name.
 fn numstat_counts(z: &str) -> BTreeMap<String, (usize, usize)> {
     let mut out = BTreeMap::new();
@@ -229,7 +229,7 @@ fn diff_by_file(diff: &str) -> BTreeMap<String, Vec<String>> {
 }
 
 /// What a changed file is, as people say it: "Default apps" for setup/apps/mimeapps.list,
-/// "Desktop settings", "Dock"; a note by its title ("Ideas" for Projects/Ideas.md); else
+/// "Desktop settings", "Dock". A note by its title ("Ideas" for Projects/Ideas.md), else
 /// its file name ("check.rs").
 pub fn change_name(path: &str, note: bool) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
@@ -309,7 +309,7 @@ fn area(path: &str) -> String {
 }
 
 /// A diff (`git diff -U0`) as the lines that changed, under each file's name, at most
-/// `max` lines; then how to see the rest (`all`, a command). As lib.sh's did
+/// `max` lines, then how to see the rest (`all`, a command). As lib.sh's did
 /// diff_lines: each line cut to 110 characters.
 pub fn diff_lines(diff: &str, max: usize, all: &str, s: &Style) -> Vec<String> {
     let (red, green) = if s.n.is_empty() {

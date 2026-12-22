@@ -8,7 +8,7 @@ use std::process::{Command, ExitStatus, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A step begins: the window lists it with a spinner; the terminal shows nothing.
+    /// A step begins: the window lists it with a spinner, and the terminal shows nothing.
     /// `plain` is its name in plain words, when `label` isn't ([`StepName`]).
     Begin {
         id: String,
@@ -35,7 +35,7 @@ pub enum Event {
     /// never for what was already right.
     Changed(String),
     /// A line from a command it ran (git's own messages, a hook's checks). Only when the
-    /// Ui [captures](Ui::captures_output) them; otherwise they went straight to the terminal.
+    /// Ui [captures](Ui::captures_output) them, and otherwise they went straight to the terminal.
     Output(String),
     /// What a save would commit, before it's asked about.
     Preview(Vec<Preview>),
@@ -53,10 +53,10 @@ pub enum Event {
     /// The check has looked at everything on this computer and now waits for GitHub: the
     /// window can show what it found so far, with this sentence. The terminal says nothing.
     Waiting(String),
-    /// One line of a check: what was looked at and how it is; for a problem, why it matters
+    /// One line of a check: what was looked at and how it is, for a problem, why it matters
     /// in a plain sentence and what fixes it ("dot install"). `text` is the technical title
-    /// (paths and lists); `plain` says the same in plain words, and `plain_fix` says what to
-    /// do for a fix with no button; `dev` is a row only a developer needs.
+    /// (paths and lists). `plain` says the same in plain words, and `plain_fix` says what to
+    /// do for a fix with no button. `dev` is a row only a developer needs.
     Check {
         mark: Mark,
         text: String,
@@ -75,7 +75,7 @@ pub enum Event {
 }
 
 /// A step's name: `label` is the technical one (the terminal prints it, the summary keeps
-/// it); `plain` says the same in plain words, for the window's Plain mode, when `label`
+/// it). `plain` says the same in plain words, for the window's Plain mode, when `label`
 /// has paths, commands or file names in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepName {
@@ -128,7 +128,7 @@ pub struct FixStep {
 }
 
 /// How much a problem matters. Health lists the important ones first and counts only them
-/// on its badge; the others wait, and the nice-to-have ones are extras.
+/// on its badge, and the others wait, and the nice-to-have ones are extras.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
     /// You could lose work, or can't save, until it's fixed.
@@ -256,9 +256,9 @@ pub struct CheckItem {
 pub enum Question {
     /// Save to GitHub, with this message (which you can change)?
     Save { message: String },
-    /// Yes or no; Enter (or no one to ask) gives `default`. `yes` and `no` are what the
+    /// Yes or no. Enter (or no one to ask) gives `default`. `yes` and `no` are what the
     /// window's buttons say: what each does, in header capitals ("Fix One by One",
-    /// "Not Now"); the terminal asks y/n.
+    /// "Not Now"), and the terminal asks y/n.
     YesNo {
         text: String,
         yes: &'static str,
@@ -267,7 +267,7 @@ pub enum Question {
     },
     /// Your name and email for git commits (asked once on a computer), with suggestions.
     Identity { name: String, email: String },
-    /// Which of these to do: (id, label), all ticked to start with; `done` names what's
+    /// Which of these to do: (id, label), all ticked to start with. `done` names what's
     /// done already.
     Checklist {
         title: String,
@@ -299,7 +299,7 @@ pub trait Ui {
     fn captures_output(&self) -> bool;
 }
 
-/// Runs a command for `ui`: in a terminal, as you'd run it; for the window, with its
+/// Runs a command for `ui`: in a terminal, as you'd run it, and for the window, with its
 /// output caught line by line, no input, and no password prompts (git would wait forever
 /// for an answer no one can type).
 pub fn run(ui: &dyn Ui, mut command: Command) -> io::Result<ExitStatus> {
@@ -355,7 +355,7 @@ fn reader(
 
 /// One command run inside another's step (dot apps inside dot upgrade or dot fresh): its
 /// steps become a line each under that step ("✔ Install: Steam", "↷ …: why"), without a
-/// box, plan or table of its own, and its other lines are left out; warnings, errors, output
+/// box, plan or table of its own, and its other lines are left out, but warnings, errors, output
 /// and its questions (the apps' checklist) go through as they are.
 pub struct Nested<'a> {
     ui: &'a dyn Ui,

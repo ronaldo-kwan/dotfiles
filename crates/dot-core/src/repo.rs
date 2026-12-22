@@ -1,5 +1,5 @@
 //! Where the dotfiles and the notes stand against GitHub: saved, unsaved, or behind. From
-//! what this computer last heard from GitHub; [`fetch`] asks GitHub first.
+//! what this computer last heard from GitHub. [`fetch`] asks GitHub first.
 //! (repo_line, next_step and repo_state in the bash dot and bin/lib.sh before the app.)
 
 use crate::git;
@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
-    /// Everything is on GitHub; when it was last pushed ("3 hours ago"), if known.
+    /// Everything is on GitHub, and when it was last pushed ("3 hours ago"), if known.
     Saved { last_push: Option<String> },
     /// GitHub has this many commits this computer doesn't.
     Behind(u32),
@@ -69,7 +69,7 @@ impl Status {
         }
     }
 
-    /// The command that brings it level with GitHub: "pull", "push"; none when it's saved.
+    /// The command that brings it level with GitHub: "pull", "push", or none when it's saved.
     pub fn next_step(&self) -> Option<&'static str> {
         match self.state {
             State::Saved { .. } => None,
@@ -185,7 +185,7 @@ pub fn ahead(dir: &Path) -> u32 {
     count(dir, "@{u}..HEAD")
 }
 
-/// How many commits in a range; 0 if it can't tell (no upstream, say).
+/// How many commits in a range, or 0 if it can't tell (no upstream, say).
 fn count(dir: &Path, range: &str) -> u32 {
     git::output(dir, &["rev-list", "--count", range])
         .and_then(|s| s.trim().parse().ok())

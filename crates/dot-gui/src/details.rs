@@ -1,7 +1,7 @@
 //! An app's details, for the dialog the Apps page opens when you click an app: where it
 //! stands here and on new computers, where it comes from, its package, version and size,
 //! how it's updated, and its website. Read when the dialog opens (dpkg, flatpak or snap
-//! answer at once); the words are worked out here, so the tests can check them.
+//! answer at once), and the words are worked out here, so the tests can check them.
 
 use crate::mode::Mode;
 use dot_core::applist::{App, Source, State};
@@ -333,7 +333,7 @@ pub fn extension_info(text: &str) -> ExtensionInfo {
     }
 }
 
-/// A GNOME extension's details, in order; Plain leaves out its ID.
+/// A GNOME extension's details, in order. Plain leaves out its ID.
 pub fn extension_rows(
     installed: bool,
     enabled: bool,

@@ -110,7 +110,7 @@ impl Terminal {
         if failed > 0 {
             let steps = if failed == 1 { "step" } else { "steps" };
             say!(
-                "\n{}{}✘ {failed} {steps} failed.{} Fix the cause (see its messages above) and run it again;\n  finished parts are skipped. Took {took}.",
+                "\n{}{}✘ {failed} {steps} failed.{} Fix the cause (see its messages above) and run it again.\n  Finished parts are skipped. Took {took}.",
                 s.err,
                 s.b,
                 s.n
@@ -317,7 +317,7 @@ impl Ui for Terminal {
                 }
                 let s = &self.s;
                 say!(
-                    "\n  {}Your name and email for git commits{} {}(asked once on this computer; Enter keeps it){}",
+                    "\n  {}Your name and email for git commits{} {}(asked once on this computer, and Enter keeps it){}",
                     s.b,
                     s.n,
                     s.dim,

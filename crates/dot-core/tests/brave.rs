@@ -1,7 +1,7 @@
 //! Brave Origin's own settings (dot_core::brave), on made-up profiles: what's saved and
 //! what isn't, putting them back into new and existing profiles, the search engine and
 //! start choice as policies, extensions, Shields, and content filtering in Local State.
-//! (scripts/test-helpers.sh checked brave-settings.py the same way; parity_brave.rs
+//! (scripts/test-helpers.sh checked brave-settings.py the same way, and parity_brave.rs
 //! compared the two, byte for byte, before the script went.)
 
 use dot_core::brave;
@@ -486,7 +486,7 @@ fn the_saved_file_in_the_repo_saves_back_the_same() {
 }
 
 /// Saving from a computer that doesn't have a saved extension yet keeps it on the list (once,
-/// it left it for every computer); removing one here takes it off.
+/// it left it for every computer). Removing one here takes it off.
 #[test]
 fn an_extension_leaves_the_list_only_when_its_removed_here() {
     let t = tempfile::tempdir().unwrap();

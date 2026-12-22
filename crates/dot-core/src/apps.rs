@@ -3,10 +3,10 @@
 //! apps in setup/apt-packages.txt, the NVIDIA driver, weekly updates and a monthly clean-up,
 //! the login screen's look, the firewall, and no Snap Firefox. Everything that needs root goes
 //! through the root helper ([`Root`]). The website lists the entries from site/apps.json
-//! (dot commands --apps-json; tests/generated.rs keeps it up to date).
+//! (dot commands --apps-json, and tests/generated.rs keeps it up to date).
 //!
 //! Each app's step checks its maker's update source (the key's fingerprint, and that the
-//! source's package list is signed with it) and adds it, then queues its packages; after the
+//! source's package list is signed with it) and adds it, then queues its packages. After the
 //! last app, one apt run installs them all.
 
 use crate::choices::list_of;
@@ -43,7 +43,7 @@ Domains=~.
 /// Anthropic signs Claude Desktop's and Claude Code's update sources with this key.
 const ANTHROPIC_KEY: &str = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE";
 /// NVIDIA signs its Container Toolkit's source with this key (the one in the key file it
-/// publishes; its signing subkey is 2041629BF5352FAC178A9B1F6ED91CA3AC1160CD).
+/// publishes, and its signing subkey is 2041629BF5352FAC178A9B1F6ED91CA3AC1160CD).
 const NVIDIA_CONTAINER_KEY: &str = "C95B321B61E88C1809C4F759DDCAE044F796ECB0";
 /// Docker's settings, where the NVIDIA runtime is added.
 const DOCKER_SETTINGS: &str = "/etc/docker/daemon.json";
@@ -271,7 +271,7 @@ pub fn entries() -> Vec<Entry> {
             Check::By(|a| a.check_job("cron.weekly/system-update")),
             |a: &Apps| a.install_job(
                 "cron.weekly/system-update",
-                "    runs once a week; log: /var/log/system-update.log"
+                "    runs once a week, log: /var/log/system-update.log"
             ),
             "Set up"
         ),
@@ -281,7 +281,7 @@ pub fn entries() -> Vec<Entry> {
             Check::By(|a| a.check_job("cron.monthly/system-cleanup")),
             |a: &Apps| a.install_job(
                 "cron.monthly/system-cleanup",
-                "    runs once a month; log: /var/log/system-cleanup.log"
+                "    runs once a month, log: /var/log/system-cleanup.log"
             ),
             "Set up"
         ),
@@ -909,7 +909,7 @@ impl<'a> Apps<'a> {
         }
         st::start(&self.setup(), home)?;
         self.line(format!(
-            "downloading and starting in the background (the image is several GB); it opens at {} when it's ready",
+            "downloading and starting in the background (the image is several GB). It opens at {} when it's ready",
             st::ADDRESS
         ));
         self.ctx.note(format!(
@@ -963,7 +963,7 @@ impl<'a> Apps<'a> {
     fn setup_dns(&self) -> Result<(), String> {
         self.put(DNS_SETTINGS, 0o644, DNS_CONF.as_bytes())?;
         self.root(Op::RestartResolved {})?;
-        self.ctx.note("on; see it: resolvectl status");
+        self.ctx.note("on, see it: resolvectl status");
         Ok(())
     }
 
@@ -1037,7 +1037,7 @@ impl<'a> Apps<'a> {
         let found = self.fingerprints(&t("key"));
         if found.is_empty() || found != want {
             return Err(format!(
-                "the signing key file holds {} key(s) ({}); expected only {fingerprints}. Not installing.",
+                "the signing key file holds {} key(s) ({}), expected only {fingerprints}. Not installing.",
                 found.len(),
                 found.join(", ")
             ));
@@ -1383,7 +1383,7 @@ impl<'a> Apps<'a> {
             && !version_at_least(&have, &need)
         {
             return Err(format!(
-                "Ubuntu's Rust is {have}, older than the {need} the dot app needs; it builds again once Ubuntu's updates bring a newer one"
+                "Ubuntu's Rust is {have}, older than the {need} the dot app needs. It builds again once Ubuntu's updates bring a newer one"
             ));
         }
         Ok(())
@@ -1395,7 +1395,7 @@ impl<'a> Apps<'a> {
             && !profile.starts_with("# Written by ~/dotfiles")
         {
             return Err(format!(
-                "{GDM_PROFILE} exists and isn't from the dotfiles; leaving the login screen alone"
+                "{GDM_PROFILE} exists and isn't from the dotfiles, leaving the login screen alone"
             ));
         }
         let bg = std::fs::read(self.setup().join("wallpaper/login-blurred.jpg"))
@@ -1439,7 +1439,7 @@ impl<'a> Apps<'a> {
             ));
             return Ok(());
         }
-        // The copy there is kept (with any change of yours); without one, Ubuntu's.
+        // The copy there is kept (with any change of yours). Without one, Ubuntu's.
         let base = if has_desktop_entry(&text) {
             text
         } else {
@@ -1517,7 +1517,7 @@ impl<'a> Apps<'a> {
         self.root(Op::Ufw {
             rule: UfwRule::Enable,
         })?;
-        self.ctx.note("on; see the rules: sudo ufw status verbose");
+        self.ctx.note("on, see the rules: sudo ufw status verbose");
         Ok(())
     }
 
@@ -1537,7 +1537,7 @@ impl<'a> Apps<'a> {
         if self.snap_firefox() {
             self.root(Op::RemoveSnapFirefox {})?;
         }
-        // Ubuntu's "firefox" package only exists to install the Snap; an update to it would
+        // Ubuntu's "firefox" package only exists to install the Snap. An update to it would
         // bring the Snap back, so it goes too. Nothing else depends on it.
         if installed("firefox") {
             self.apt(AptAction::Remove, &["firefox"])?;
@@ -1844,7 +1844,7 @@ fn steam_shortcut_ok(text: &str) -> bool {
 }
 
 /// Is this apt package installed? A pattern with * ("nvidia-driver-*") means any package it
-/// matches; name:arch (libnvidia-gl-595:i386) works too.
+/// matches, and name:arch (libnvidia-gl-595:i386) works too.
 pub fn installed(pattern: &str) -> bool {
     installed_in(&packages(), pattern)
 }
@@ -2056,7 +2056,7 @@ fn second_word(version: &str) -> Option<String> {
     version.split_whitespace().nth(1).map(str::to_owned)
 }
 
-/// 1.93.1 is at least 1.93; 1.92.9 isn't (a missing part counts as 0; "-beta" and the
+/// 1.93.1 is at least 1.93, and 1.92.9 isn't (a missing part counts as 0, and "-beta" and the
 /// like are left off).
 fn version_at_least(have: &str, need: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> {
@@ -2198,7 +2198,7 @@ mod tests {
     }
 
     /// The DNS settings: Cloudflare's four addresses, each checked against its certificate
-    /// name, encrypted with no fallback to plain DNS, for every name; and the helper may
+    /// name, encrypted with no fallback to plain DNS, for every name, and the helper may
     /// write them.
     #[test]
     fn cloudflare_dns_encrypted_for_every_name() {
@@ -2238,7 +2238,7 @@ mod tests {
             #![proptest_config(crate::cases(48))]
             /// Bug (d228531): reading qBittorrent's port from its settings failed the whole
             /// firewall step when qBittorrent had none yet. With any settings, or none, the
-            /// firewall is set up; its port is opened only when the settings name one.
+            /// firewall is set up. Its port is opened only when the settings name one.
             #[test]
             fn the_firewall_is_set_up_with_any_qbittorrent_settings(
                 conf in proptest::option::of(prop_oneof![
@@ -2413,7 +2413,7 @@ mod tests {
             }
 
             /// Invariant: an NVIDIA card is a display device (VGA, 3D or display controller)
-            /// made by NVIDIA; the slot doesn't count. Counterexample (before): an NVIDIA audio
+            /// made by NVIDIA. The slot doesn't count. Counterexample (before): an NVIDIA audio
             /// part on bus 3d ("3d:00.1 Audio device: NVIDIA") counted as a 3D controller.
             #[test]
             fn an_nvidia_card_is_an_nvidia_display_device(
@@ -2449,8 +2449,8 @@ mod tests {
             /// Bug (6b2ea3c): with the checklist answered, a step that became needed during the
             /// run (Steam on the NVIDIA card, once Steam was installed) was skipped as not
             /// chosen, though it was never offered. Invariants: a step not offered (not to do
-            /// at the start) is never "not chosen"; an unticked one never runs; one not needed,
-            /// or done (outside a dry run), never runs; anything else does.
+            /// at the start) is never "not chosen". An unticked one never runs. One not needed,
+            /// or done (outside a dry run), never runs. Anything else does.
             #[test]
             fn what_runs(at_start in status(), now in status(), ticked in proptest::option::of(any::<bool>()), dry_run in any::<bool>()) {
                 let how = without_running(at_start, now, ticked, dry_run);
@@ -2776,7 +2776,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         lines: vec![
             "Apps from their makers' official sources, kept updated by apt:".into(),
             "Chrome, Brave Origin, VS Code, Claude Desktop, Claude Code, ChatGPT,".into(),
-            "Proton VPN, OBS, ONLYOFFICE, Steam and Ubuntu apps; the NVIDIA driver,".into(),
+            "Proton VPN, OBS, ONLYOFFICE, Steam and Ubuntu apps, the NVIDIA driver,".into(),
             "weekly updates, monthly clean-up, the login screen's look, the".into(),
             "firewall and no Snap Firefox.".into(),
             "Needs your password once. Yes to everything also accepts the Microsoft fonts licence."
@@ -2794,7 +2794,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         return 1;
     };
     let apps = Apps::new(&ctx, root, tmp.path().into());
-    // Just the one asked for, when it's one; else all of them, unchosen ones skipped.
+    // Just the one asked for, when it's one, else all of them, unchosen ones skipped.
     let entries: Vec<Entry> = entries()
         .into_iter()
         .filter(|e| o.only.is_none() || entry_chosen(&choices, e.choice))
@@ -2853,7 +2853,7 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
         }
     }
 
-    // The apps (app:, pkg:) come first; their packages install together right before the
+    // The apps (app:, pkg:) come first. Their packages install together right before the
     // first entry that isn't one (the NVIDIA driver), which may need them installed.
     // (None when there are no apps: only setup jobs were asked for.)
     let is_app = |e: &Entry| is_app(e);
@@ -2934,9 +2934,9 @@ pub fn run(paths: &crate::paths::Paths, ui: &dyn crate::ui::Ui, root: &Root, o: 
     u8::from(failed)
 }
 
-/// The real time, from GitHub's answer (its Date), in seconds since 1970; None offline.
+/// The real time, from GitHub's answer (its Date), in seconds since 1970, or None offline.
 fn server_time() -> Option<i64> {
-    // curl; or wget, which a new computer has before its tools are installed (it prints the
+    // curl, or wget, which a new computer has before its tools are installed (it prints the
     // headers on stderr).
     let head = if have("curl") {
         let out = Command::new("curl")
@@ -3015,7 +3015,7 @@ pub fn clock_ok(ctx: &Ctx, root: &Root) -> bool {
                 return true;
             }
         }
-        ctx.line("the time service didn't correct it; setting the clock from the internet time");
+        ctx.line("the time service didn't correct it, so setting the clock from the internet time");
         let latest = server_time().unwrap_or(server);
         if root.run(ctx.ui, Op::ClockSet { unix: latest }) && clock_off(latest).is_none() {
             ctx.line("clock fixed");

@@ -80,7 +80,7 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W, uid: u32) -> io:
     }
 }
 
-/// Does one request, sending each event to `emit`; the last one is always final. Anything
+/// Does one request, sending each event to `emit`, and the last one is always final. Anything
 /// but a ping is refused unless the helper runs as root, and checked before it's done.
 fn run(op: &Op, uid: u32, emit: &mut dyn FnMut(Event) -> io::Result<()>) -> io::Result<()> {
     if let Op::Ping {} = op {
@@ -139,7 +139,7 @@ pub struct Client {
 
 impl Client {
     /// Starts the helper with `command` (for example `pkexec HELPER_PATH --serve`). Its
-    /// stdin and stdout are for the requests; its stderr goes where the app's goes.
+    /// stdin and stdout are for the requests, and its stderr goes where the app's goes.
     pub fn spawn(mut command: Command) -> io::Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())

@@ -17,7 +17,7 @@ pub struct Options {
     pub snapshot: bool,
     /// Don't ask.
     pub yes: bool,
-    /// The dotfiles' commit message; empty: one that says what changed.
+    /// The dotfiles' commit message. Empty: one that says what changed.
     pub message: String,
 }
 
@@ -157,7 +157,7 @@ fn snapshot(paths: &Paths, ui: &dyn Ui) {
             outcome: Outcome::Done,
         });
     } else {
-        let why = "a snapshot couldn't be refreshed; it was left as it was";
+        let why = "a snapshot couldn't be refreshed, so it was left as it was";
         ui.event(Event::End {
             id: "snapshot".into(),
             outcome: Outcome::Failed(why.into()),

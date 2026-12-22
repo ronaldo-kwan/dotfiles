@@ -1,10 +1,10 @@
 //! The dot app's window: a sidebar (a search over everything, then Overview, Apps, Add-ons
 //! and Health, Overview and Health with a count of what needs you, and the app's version at
 //! the foot) beside the page it picks. The Overview says in one sentence where the dotfiles
-//! and the notes stand against GitHub, with the one button that fits; Apps and Add-ons list
-//! the apps and what has no window of its own, by category or by where they come from;
+//! and the notes stand against GitHub, with the one button that fits. Apps and Add-ons list
+//! the apps and what has no window of its own, by category or by where they come from.
 //! Health is the health check, a tile for each of its parts and the picked part's
-//! checks under them. Commands open pages of their own over the page (push, pull, install, apps and the fixes are Rust; ssh
+//! checks under them. Commands open pages of their own over the page (push, pull, install, apps and the fixes are Rust, and ssh
 //! and vm run in a terminal inside the window). When the window is narrow, the sidebar
 //! folds away and the page takes the whole window.
 
@@ -585,7 +585,7 @@ impl Ui {
     }
 
     /// The window's actions, and their keys: search (Ctrl+F), refresh (Ctrl+R), the
-    /// keyboard shortcuts (Ctrl+?), about, close (Ctrl+W) and quit (Ctrl+Q; both ask first
+    /// keyboard shortcuts (Ctrl+?), about, close (Ctrl+W) and quit (Ctrl+Q, both ask first
     /// while a command runs).
     fn add_actions(self: &Rc<Self>, app: &adw::Application) {
         let actions: [WindowAction; 5] = [
@@ -723,7 +723,7 @@ impl Ui {
             .present(Some(&self.window));
     }
 
-    /// Reads where the repos stand again, first asking GitHub what's new if `fetch`; the
+    /// Reads where the repos stand again, first asking GitHub what's new if `fetch`. The
     /// Overview shows it.
     fn refresh(self: &Rc<Self>, fetch: bool) {
         if fetch {
@@ -872,7 +872,7 @@ impl Ui {
         );
     }
 
-    /// Runs `argv` in a terminal page titled `title`; `after`: a button for its banner once
+    /// Runs `argv` in a terminal page titled `title`. `after`: a button for its banner once
     /// the command worked.
     fn terminal_page(self: &Rc<Self>, title: &str, argv: Vec<String>, after: Option<AfterButton>) {
         if self.running.get() {
@@ -996,7 +996,7 @@ impl Ui {
 /// arguments (its window is gone by now, so the new one opens its own).
 fn restart() {
     use std::os::unix::process::CommandExt;
-    // The .deb's app; a build of your own restarts itself.
+    // The .deb's app. A build of your own restarts itself.
     let installed = std::path::Path::new("/usr/bin/dotfiles");
     let program = if installed.exists() {
         installed.to_path_buf()
@@ -1160,7 +1160,7 @@ fn search_entries(
             ));
         }
     }
-    // A fine check is green; a problem is coloured by how much it matters.
+    // A fine check is green, and a problem is coloured by how much it matters.
     for c in health {
         let (kind, look) = match (c.mark, c.rank) {
             (Mark::Ok, _) => ("Health · Fine", ("object-select-symbolic", "green")),

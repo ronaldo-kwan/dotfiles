@@ -1,6 +1,6 @@
 //! Storyteller: e-books read along with their audiobooks, run in Docker from
 //! setup/apps/storyteller/compose.yaml. Its secret key is made on each computer and never
-//! saved in the repo; its library stays in ~/Documents/Storyteller.
+//! saved in the repo, and its library stays in ~/Documents/Storyteller.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -137,7 +137,7 @@ pub fn docker_for(args: &[&str], status: &str, group_file: &str, user: &str) -> 
     c
 }
 
-/// A docker command's output; None if it failed (or Docker isn't there).
+/// A docker command's output, or None if it failed (or Docker isn't there).
 fn output(args: &[&str]) -> Option<String> {
     let out = docker(args)
         .stdin(Stdio::null())
@@ -219,7 +219,7 @@ pub fn remove() -> Result<(), String> {
     Ok(())
 }
 
-/// What it needs that this computer neither has nor is going to get, in words; None when
+/// What it needs that this computer neither has nor is going to get, in words, or None when
 /// nothing's missing. (Without this, leaving out Docker Compose or the NVIDIA driver on the
 /// website made its step fail every time.)
 pub fn lacks(docker: bool, compose: bool, toolkit: bool) -> Option<&'static str> {

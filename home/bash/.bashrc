@@ -45,14 +45,14 @@ case "$TERM" in
     xterm-color|*-256color) color_prompt=yes;;
 esac
 
-# uncomment for a colored prompt, if the terminal has the capability; turned
+# uncomment for a colored prompt, if the terminal has the capability, turned
 # off by default to not distract the user: the focus in a terminal window
 # should be on the output of commands, not on the prompt
 #force_color_prompt=yes
 
 if [ -n "$force_color_prompt" ]; then
     if [ -x /usr/bin/tput ] && tput setaf 1 >&/dev/null; then
-	# We have color support; assume it's compliant with Ecma-48
+	# We have color support, so assume it's compliant with Ecma-48
 	# (ISO/IEC-6429). (Lack of such support is extremely rare, and such
 	# a case would tend to support setf rather than setaf.)
 	color_prompt=yes
@@ -98,7 +98,7 @@ alias la='ls -A'
 alias l='ls -CF'
 
 # Add an "alert" alias for long running commands.  Use like so:
-#   sleep 10; alert
+#   `sleep 10; alert`
 alias alert='notify-send --urgency=low -i "$([ $? = 0 ] && echo terminal || echo error)" "$(history|tail -n1|sed -e '\''s/^\s*[0-9]\+\s*//;s/[;&|]\s*alert$//'\'')"'
 
 # Alias definitions.
@@ -137,7 +137,7 @@ __dotfiles_dir="$(readlink -f "${BASH_SOURCE[0]}")"   # <dotfiles>/home/bash/.ba
 __dotfiles_dir="${__dotfiles_dir%/home/bash/.bashrc}"
 [ -x "$__dotfiles_dir/dot" ] || __dotfiles_dir="$HOME/code/github/dotfiles"   # where bootstrap.sh puts them
 # The rest goes to the dot app (/usr/bin/dotfiles, from the dotfiles .deb: a window, and the
-# same commands here; not /usr/bin/dot, which is Graphviz's). Without it, the dotfiles' own
+# same commands here, not /usr/bin/dot, which is Graphviz's). Without it, the dotfiles' own
 # dot offers to install it.
 dot() {
   if [ "${1:-}" = cd ]; then cd "${DOTFILES:-$__dotfiles_dir}" || return

@@ -21,7 +21,7 @@ set -euo pipefail
 
 # Is this a system these dotfiles are made for? Ubuntu 26.04 with GNOME carries on without
 # a word. Another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or another desktop
-# says why and asks first (Enter = no; DOTFILES_ANY_SYSTEM=1 carries on, --yes doesn't, since
+# says why and asks first (Enter = no, DOTFILES_ANY_SYSTEM=1 carries on, --yes doesn't, since
 # the website's commands have it). Anything else stops before
 # changing anything. OS_RELEASE_FILE is for tests. (dot fresh checks the same way:
 # crates/dot/tests/fresh.rs compares them.)
@@ -31,11 +31,11 @@ check_system() {
   IFS='|' read -r id like ver name < <(. "${OS_RELEASE_FILE:-/etc/os-release}" 2>/dev/null
     echo "${ID:-}|${ID_LIKE:-}|${VERSION_ID:-}|${PRETTY_NAME:-this system}")
   if [[ "$id" != ubuntu && " $like " != *" ubuntu "* ]]; then
-    printf '\n✘ These dotfiles are for Ubuntu 26.04 with GNOME; this is %s.\n  Nothing was changed.\n' "$name"
+    printf '\n✘ These dotfiles are for Ubuntu 26.04 with GNOME. This is %s.\n  Nothing was changed.\n' "$name"
     exit 1
   fi
   [[ "$id" != ubuntu ]] && problems+=("$name is based on Ubuntu, but these dotfiles are made for Ubuntu 26.04 itself.")
-  [[ "$id" == ubuntu && "$ver" != 26.04 ]] && problems+=("This is Ubuntu $ver; these dotfiles are made and tested for 26.04. App sources and GNOME extensions may not work.")
+  [[ "$id" == ubuntu && "$ver" != 26.04 ]] && problems+=("This is Ubuntu $ver. These dotfiles are made and tested for 26.04. App sources and GNOME extensions may not work.")
   if [[ -n "${XDG_CURRENT_DESKTOP:-}" && "${XDG_CURRENT_DESKTOP^^}" != *GNOME* ]]; then
     problems+=("The desktop is $XDG_CURRENT_DESKTOP, not GNOME: the desktop look, extensions and dock won't apply.")
   elif [[ -z "${XDG_CURRENT_DESKTOP:-}" ]] && ! command -v gnome-shell >/dev/null 2>&1; then
@@ -58,7 +58,7 @@ printf '\n\e[1mSetting up this computer from %s\e[0m\n' "$REPO"
 echo "First: git and gh (GitHub, used later). Asks for your password."
 # A failed refresh (for example a wrong clock) isn't fatal: the installer's package
 # lists still work for these, and dot fresh fixes the clock and updates fully.
-sudo apt-get update -qq || echo "  (couldn't refresh the package lists; carrying on)"
+sudo apt-get update -qq || echo "  (couldn't refresh the package lists, carrying on)"
 # (A new Ubuntu is often updating itself: wait for that, up to 15 minutes, don't stop.)
 sudo apt-get -o DPkg::Lock::Timeout=900 install -y -qq git gh
 
@@ -92,7 +92,7 @@ else
 fi
 if [[ -n "$REF" ]]; then
   if [[ -n "$(git -C "$DIR" log --oneline '@{u}..' 2>/dev/null)" ]]; then
-    echo "$DIR has commits that aren't on GitHub yet; save them first (dot push), then run this again."
+    echo "$DIR has commits that aren't on GitHub yet. Save them first (dot push), then run this again."
     exit 1
   fi
   git -C "$DIR" checkout --quiet -B main "$REF^{commit}" --

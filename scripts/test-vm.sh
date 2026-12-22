@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Tests the dotfiles like a new computer, in a GNOME Boxes virtual machine: a fresh Ubuntu
 # 26.04, the website's command (what's on GitHub: push first), the restart it ends with,
-# then dot check. Nothing to click; watch it in Boxes if you like.
+# then dot check. Nothing to click. Watch it in Boxes if you like.
 #
 #   dot vm            test (makes the fresh Ubuntu first, if there isn't one)
 #   dot vm --no-cache test, downloading everything again (see "The download cache" below)
 #   dot vm create     make the fresh Ubuntu again (about 15 minutes)
 #   dot vm open       show the machine in Boxes
 #   dot vm delete     remove the machine, its disk and the download cache
-# (dot vm runs this script; bash scripts/test-vm.sh works the same.)
+# (dot vm runs this script, and bash scripts/test-vm.sh works the same.)
 #
 # The website's choices go in front, like on the website:
 #   DOTFILES_CHOICES='terminal desktop' dot vm
@@ -22,7 +22,7 @@
 # 2.5 GB of packages every time (the connection is the slow part). A second disk that isn't
 # part of the snapshot, dotfiles-test-cache.qcow2, keeps apt's downloads between tests. apt
 # still gets the signed package lists and checks every file against them, so the setup is
-# the same; only new versions download. --no-cache leaves it out (the makers' servers
+# the same, and only new versions download. --no-cache leaves it out (the makers' servers
 # themselves are checked by GitHub's weekly check either way).
 #
 # How: the Ubuntu installer answers itself (autoinstall), with the answers served from this
@@ -30,7 +30,7 @@
 # and each test starts from it. Commands get into the machine through qemu-guest-agent, so
 # no network setup or SSH is needed. In the machine: user tester, password dotfiles (it
 # only exists there), signed in automatically, sudo without a password.
-# Needs: GNOME Boxes (Flatpak; dot install adds it), python3, openssl. Uses the Boxes
+# Needs: GNOME Boxes (Flatpak, dot install adds it), python3, openssl. Uses the Boxes
 # Flatpak's own virsh, qemu-img and isoinfo.
 
 set -uo pipefail
@@ -53,7 +53,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 fmt_time() { local t="$1"; if (( t < 60 )); then printf '%ss' "$t"; else printf '%dm %02ds' $((t / 60)) $((t % 60)); fi; }
 note() { printf '    %s•%s %s\n' "$C_INFO" "$C_N" "$*"; }
 warn() { printf '    %s!%s %s\n' "$C_WARN" "$C_N" "$*"; }
-# ask "question": Enter = yes; with no terminal to ask in, no (it downloads 6 GB, or
+# ask "question": Enter = yes. With no terminal to ask in, no (it downloads 6 GB, or
 # replaces or deletes the test machine).
 ask() {
   [[ -t 0 ]] || return 1
@@ -105,7 +105,7 @@ state() { vsh domstate "$VM" 2>/dev/null | head -1; }
 has_clean() { vsh snapshot-info "$VM" clean >/dev/null 2>&1; }
 
 # --- Talking to the machine (qemu-guest-agent) -------------------------------------------
-# guest exec <command> [seconds]: run it in the machine as root; prints its output and
+# guest exec <command> [seconds]: run it in the machine as root. Prints its output and
 #   returns its exit code (255: the agent didn't answer, 124: it took too long).
 # guest ping: is the agent there?
 # guest follow <file in the machine> <file here> <seconds>: print the file as it grows (and
@@ -199,15 +199,15 @@ shut_off() { [[ "$(state)" == "shut off" ]]; }
 saved() { vsh dominfo "$VM" 2>/dev/null | grep -q '^Managed save: *yes'; }
 resume_if_saved() {
   shut_off && saved || return 1
-  printf '\n'; warn "Boxes saved the machine when its window closed; starting it again from there"
+  printf '\n'; warn "Boxes saved the machine when its window closed, so starting it again from there"
   vsh start "$VM" >/dev/null
 }
 answers_ping() { resume_if_saved; guest ping; }   # the agent answers (resuming a saved machine first)
 # boot: start the machine and wait until you're signed in to the desktop.
 boot() {
   shut_off && ! saved && { vsh start "$VM" >/dev/null || die "the machine didn't start"; }
-  wait_until "$BOOT_TIMEOUT" "starting" answers_ping || die "no answer from the machine after $(fmt_time "$BOOT_TIMEOUT"); look at it in Boxes"
-  wait_until "$BOOT_TIMEOUT" "signing in to the desktop" session_ready || die "the desktop didn't start; look at it in Boxes"
+  wait_until "$BOOT_TIMEOUT" "starting" answers_ping || die "no answer from the machine after $(fmt_time "$BOOT_TIMEOUT"). Look at it in Boxes"
+  wait_until "$BOOT_TIMEOUT" "signing in to the desktop" session_ready || die "the desktop didn't start. Look at it in Boxes"
 }
 fit_machine() {   # this script's cores and memory, from the machine's next start
   vsh setvcpus "$VM" "$CPUS" --config --maximum >/dev/null && vsh setvcpus "$VM" "$CPUS" --config >/dev/null &&
@@ -221,7 +221,7 @@ power_off() {
 
 # --- The machine --------------------------------------------------------------------------
 # domain_xml install|normal [uuid]: the machine's description for libvirt. install boots the
-# installer's kernel straight from the ISO, with the autoinstall answers' address; normal
+# installer's kernel straight from the ISO, with the autoinstall answers' address, and normal
 # boots the disk. (Not UEFI: libvirt can't snapshot a machine with UEFI's variable store.)
 domain_xml() {
   local phase="$1" uuid="${2:-}" os cdrom
@@ -279,7 +279,7 @@ define() { # define <xml file>
 }
 
 # find_iso: the newest Ubuntu 26.04 desktop ISO in Boxes' folder, checked against Ubuntu's
-# checksums; offers to download it (about 6 GB) if there's none.
+# checksums, and offers to download it (about 6 GB) if there's none.
 find_iso() {
   local name sums="$BOXES/isos/SHA256SUMS"
   local isos=("$BOXES"/isos/ubuntu-26.04*-desktop-amd64.iso)
@@ -315,7 +315,7 @@ answers() {
   tz="$(timedatectl show -p Timezone --value 2>/dev/null)"
   mkdir -p "$1"
   printf 'instance-id: %s-%s\n' "$VM" "$(date +%s)" > "$1/meta-data"
-  : > "$1/vendor-data"   # none; without the file, cloud-init asks again for 10 seconds
+  : > "$1/vendor-data"   # none. Without the file, cloud-init asks again for 10 seconds
   cat > "$1/user-data" <<EOF
 #cloud-config
 autoinstall:
@@ -381,9 +381,9 @@ create() {
   }
   wait_until "$INSTALL_TIMEOUT" "installing" installed_and_off || {
     answered || die "the installer never read its answers, so it's waiting for you in Boxes. Close it there, then run this again"
-    die "the install didn't finish in $(fmt_time "$INSTALL_TIMEOUT"); look at it in Boxes"
+    die "the install didn't finish in $(fmt_time "$INSTALL_TIMEOUT"). Look at it in Boxes"
   }
-  answered || die "the machine stopped without reading its answers; look at it in Boxes"
+  answered || die "the machine stopped without reading its answers. Look at it in Boxes"
   kill "$pid" 2>/dev/null; trap - EXIT
   # From now on, boot the disk.
   uuid="$(vsh domuuid "$VM" | head -1)"
@@ -408,7 +408,7 @@ cache_attach() {
 }
 # cache_mount_script / cache_prune_script: what runs in the machine, as root (text, so the
 # tests can read it). Mount: the disk (formatted the first time) and apt's download folder
-# on it, until the setup's restart; prints how many bytes it holds. Prune (after the test):
+# on it, until the setup's restart, and prints how many bytes it holds. Prune (after the test):
 # apt autoclean drops what can't be downloaded any more (old versions), so it doesn't grow.
 cache_mount_script() {
   cat <<'EOF'
@@ -431,7 +431,7 @@ du -sb /mnt/dotfiles-cache/apt | cut -f1
 umount /mnt/dotfiles-cache
 EOF
 }
-# in_machine <script text> [seconds]: run it in the machine as root; prints its last line.
+# in_machine <script text> [seconds]: run it in the machine as root, and prints its last line.
 in_machine() {
   local out
   out="$(guest exec "echo $(base64 -w0 <<< "$1") | base64 -d | bash" "${2:-120}")" || return 1
@@ -482,17 +482,17 @@ test_run() {
   vsh snapshot-revert "$VM" clean >/dev/null || die "couldn't go back to the snapshot"
   # The snapshot brings back the cores and memory it was made with: these settings win, so
   # changing them above needs no new machine.
-  fit_machine || warn "couldn't set the machine to $CPUS cores and $MEMORY_MIB MiB; testing with the snapshot's"
+  fit_machine || warn "couldn't set the machine to $CPUS cores and $MEMORY_MIB MiB, so testing with the snapshot's"
   local cache=0 bytes
   if (( NO_CACHE )); then note "No download cache (--no-cache): everything downloads"
   elif cache_attach; then cache=1
-  else warn "couldn't attach the download cache; everything downloads"; fi
+  else warn "couldn't attach the download cache, so everything downloads"; fi
   boot
   if (( cache )); then
     if bytes="$(in_machine "$(cache_mount_script)")" && [[ "$bytes" =~ ^[0-9]+$ ]]; then
       note "Download cache: $(mb "$bytes") from earlier tests (dot vm --no-cache downloads everything)"
     else
-      warn "couldn't use the download cache; everything downloads"; cache=0
+      warn "couldn't use the download cache, so everything downloads"; cache=0
     fi
   fi
 
@@ -512,18 +512,18 @@ bash -c $(printf '%q' "script -qefc $(printf '%q' "$inner") ~/dotfiles-test.log;
   while :; do
     guest follow "/home/$GUEST_USER/dotfiles-test.log" "$run/setup.log" "$SETUP_TIMEOUT"; rc=$?
     if (( rc != 100 )) || ! resume_if_saved; then break; fi
-    wait_until "$BOOT_TIMEOUT" "carrying on" guest ping || die "no answer after starting it again; look at it in Boxes"
+    wait_until "$BOOT_TIMEOUT" "carrying on" guest ping || die "no answer after starting it again. Look at it in Boxes"
   done
   echo
-  (( rc == 124 )) && die "the setup didn't finish in $(fmt_time "$SETUP_TIMEOUT"); look at it in Boxes"
-  (( rc == 100 )) && shut_off && die "the machine stopped instead of restarting; look at it in Boxes"
+  (( rc == 124 )) && die "the setup didn't finish in $(fmt_time "$SETUP_TIMEOUT"). Look at it in Boxes"
+  (( rc == 100 )) && shut_off && die "the machine stopped instead of restarting. Look at it in Boxes"
   plain_log
   # It ends with sudo reboot, which returns at once: its last lines can come before the
   # restart has even begun, so wait for a new boot, not just for the machine to answer.
   if (( rc == 100 )) || grep -q 'Restarting in' "$run/setup.txt"; then
     note "The machine is restarting (the setup ends with a restart)"
     restarted() { local b; resume_if_saved; b="$(boot_id)" && [[ -n "$b" && "$b" != "$boot0" ]]; }
-    wait_until "$BOOT_TIMEOUT" "starting again" restarted || die "no answer after the restart; look at it in Boxes"
+    wait_until "$BOOT_TIMEOUT" "starting again" restarted || die "no answer after the restart. Look at it in Boxes"
     wait_until "$BOOT_TIMEOUT" "signing in to the desktop" session_ready || die "the desktop didn't start after the restart"
     # The whole log, with what was written in the last seconds before the restart.
     guest exec "cat /home/$GUEST_USER/dotfiles-test.log" > "$run/setup.log"; plain_log
@@ -578,5 +578,5 @@ case "${1:-test}" in
           ask "Delete the test machine $VM, its disk ($(du -h "$DISK" 2>/dev/null | cut -f1)) and the download cache ($(du -h "$CACHE_DISK" 2>/dev/null | cut -f1))?" || exit 0
           delete_vm; rm -f "$CACHE_DISK"; ok "Deleted $VM and its download cache" ;;
   -h|--help|help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
-  *) echo "Unknown: $1 (test, create, open or delete; and --no-cache)"; exit 2 ;;
+  *) echo "Unknown: $1 (test, create, open or delete, and --no-cache)"; exit 2 ;;
 esac

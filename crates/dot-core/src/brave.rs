@@ -1,5 +1,5 @@
 //! Saves and puts back Brave Origin's own settings: an allowlist of them, never the rest.
-//! (scripts/brave-settings.py did this before the dot app; tests/brave.rs checks it.)
+//! (scripts/brave-settings.py did this before the dot app, and tests/brave.rs checks it.)
 //!
 //! Brave keeps settings in its profile's Preferences file (JSON), together with things that
 //! mustn't go in a public repo: your account and sync details, open tabs, and the per-site
@@ -10,9 +10,9 @@
 //! - [`save`]: the kept settings, as JSON (setup/apps/brave-settings.json). The saved file
 //!   so far keeps its search engine and startup choice when this profile hasn't picked them.
 //! - [`restore`]: puts them into the profile, and the content filtering ones into the Local
-//!   State file above it (creating either if Brave hasn't run yet); Brave must be closed. A
+//!   State file above it (creating either if Brave hasn't run yet). Brave must be closed. A
 //!   new tab page background of your own is copied from the images folder (the dotfiles'
-//!   setup/wallpaper/); if it isn't there, the background stays Brave's own.
+//!   setup/wallpaper/). If it isn't there, the background stays Brave's own.
 //! - [`missing`]: the saved extensions this profile doesn't have (dot check offers to open
 //!   their Chrome Web Store pages).
 //! - [`policy`]: the saved search engine and startup choice as Brave policies (recommended:
@@ -32,7 +32,7 @@
 //! neither when only a policy chose it, so a profile without its own choice keeps the saved
 //! one. Private windows' engine isn't guarded, so it's an ordinary setting.
 //!
-//! Shields' levels for every site (trackers and ads: standard or aggressive; fingerprinting)
+//! Shields' levels for every site (trackers and ads: standard or aggressive, and fingerprinting)
 //! are kept with the per-site ones, as entries for the pattern "*,*" (every site), so
 //! they're saved apart, as "shields": only those entries, never a site's own. Brave clears
 //! the ads one on a profile without its migration marker, so that's kept too.
@@ -75,7 +75,7 @@ pub const KEEP: &[&str] = &[
     "brave.new_tab_page.show_clock",
     "brave.new_tab_page.show_stats",
     "brave.new_tab_page.background", // Brave's images, a colour, or one of yours
-    "brave.new_tab_page.custom_background_image_list", // (file names; the files: restore)
+    "brave.new_tab_page.custom_background_image_list", // (file names, the files: restore)
     "brave.enable_window_closing_confirm",
     "brave.enable_closing_last_tab",
     "brave.mru_cycling_enabled",
@@ -224,7 +224,7 @@ fn list_names(root: &Path) -> Map<String, Value> {
 }
 
 /// The content filtering settings from Local State (see LOCAL_KEEP): each list only as on
-/// or off. With names (saving), each list's name too, for you to read; Brave doesn't keep
+/// or off. With names (saving), each list's name too, for you to read. Brave doesn't keep
 /// one, so restore leaves it out.
 fn filters(local: &Value, names: Option<&Map<String, Value>>) -> Map<String, Value> {
     let mut out = Map::new();
@@ -289,7 +289,7 @@ fn child<'a>(d: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Va
     slot.as_object_mut().expect("an object")
 }
 
-/// Sets a dotted path in d; an object merges into the one there (merge) unless told not to.
+/// Sets a dotted path in d. An object merges into the one there (merge) unless told not to.
 fn put(d: &mut Map<String, Value>, path: &str, v: &Value, merge_objects: bool) {
     let mut parts: Vec<&str> = path.split('.').collect();
     let last = parts.pop().expect("a path");
@@ -517,8 +517,8 @@ pub fn save(prefs_file: &Path, previous: Option<&Path>, home: &Path) -> Result<S
 }
 
 /// [`save`] for the saved file, as dot push does it: a saved extension this Brave never had
-/// stays on the list (they're added by hand, so a new computer doesn't have them for a while);
-/// one that was here and is gone, you removed: it leaves the list. `had` is the file that
+/// stays on the list (they're added by hand, so a new computer doesn't have them for a while).
+/// One that was here and is gone, you removed: it leaves the list. `had` is the file that
 /// remembers which were here: their IDs, a line each.
 pub fn save_here(
     prefs_file: &Path,
@@ -639,7 +639,7 @@ fn own_background(
             .map(|d| d.display().to_string())
             .unwrap_or_default();
         return Ok(Some(format!(
-            "{} isn't in {shown}; the new tab page keeps Brave's background",
+            "{} isn't in {shown}, so the new tab page keeps Brave's background",
             selected.unwrap_or_default()
         )));
     }

@@ -3,7 +3,7 @@
 # bootstrap.sh and scripts/install-app.sh (and the app's pinned release), the git hooks (the
 # secret check, the checks before pushing), the website's build, the test in a virtual
 # machine, see-window.sh (without a screen) and a few files the app reads. Changes nothing
-# outside a temporary folder; needs no network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
+# outside a temporary folder, and needs no network or sudo. (The dot app's own tests are in crates/: scripts/test-rust.sh.)
 # Run by GitHub's checks (.github/workflows/check.yml) and before each push, or by hand:
 #   bash scripts/test-scripts.sh
 # shellcheck disable=SC2016  # many tests pass a literal $NAME on purpose, for the code under test to expand
@@ -19,7 +19,7 @@ unset DOTFILES DOTFILES_CHOICES DOTFILES_SKIP DRY_RUN YES_ALL DOT_STANDIN
 mkdir -p "$HOME"
 
 fails=0 n=0
-# t "what" command...: one check; passes when the command succeeds
+# t "what" command...: one check, which passes when the command succeeds
 t() {
   local what="$1"; shift
   n=$((n + 1))
@@ -29,7 +29,7 @@ same() { [[ "$1" == "$2" ]] || { printf '      expected: %q\n      got:      %q\
 not() { ! "$@"; }
 # load_fn <script> <function>: just that function, from a script that runs as soon as it
 # starts if sourced.
-# shellcheck source=/dev/null  # (a function cut from the script; shellcheck checks the script itself)
+# shellcheck source=/dev/null  # (a function cut from the script, and shellcheck checks the script itself)
 load_fn() { source <(sed -n "/^$2() {/,/^}/p" "$ROOT/$1"); }
 
 # The sections run in four groups at once: each group in the background, in a folder and
@@ -201,7 +201,7 @@ for h in "$ROOT"/.githooks/*; do
 done
 
 echo "Checks before pushing (.githooks/pre-push)"
-# lint.sh only when the push changes something it checks; the tests every time.
+# lint.sh only when the push changes something it checks, but the tests every time.
 lints() { bash -c 'source "$1/.githooks/pre-push"; needs_lint "${@:2}"' _ "$ROOT" "$@"; }
 t "pre-push: a changed script needs lint.sh" lints setup/flatpaks.txt scripts/test-vm.sh
 each_lints() { local f; for f in "$@"; do lints "$f" || { echo "      $f"; return 1; }; done; }
@@ -268,6 +268,17 @@ handed_back="$(PATH="$T/withapp" DOT_STANDIN=1 "$ROOT/dot" check </dev/null 2>&1
 t "an older app that hands a command back: says so, no going round" bash -c \
   '[[ "$1" == *"older than these dotfiles"* && "$1" == *rc=1 ]]' _ "$handed_back"
 
+# --- no-semicolons.py: finds them in writing, not in code ---
+semi="$T/semi"; mkdir -p "$semi" && git -C "$semi" init -q
+semis() { python3 "$ROOT/scripts/no-semicolons.py" "$semi" | cut -d: -f1,2; }
+# (\073 is a semicolon, so this file has none in its own writing)
+printf 'let a = 1\073 // one thing\073 another\nctx.line("It is open\073 close it")\073\n' > "$semi/a.rs"
+printf 'It works\073 mostly.\n`a\073 b` &amp\073 c\n' > "$semi/b.md"
+t "no-semicolons: found in a comment, a message and a doc" same "$(semis)" $'a.rs:1\na.rs:2\nb.md:1'
+printf '%s\n' 'let css = ".a { color: red; margin: 0; }"; // fine' 'c.args(["-c", "echo one; exit 3"]);' > "$semi/a.rs"
+printf '%s\n' '`a; b` &amp; c' '```bash' "sed 's/#.*//; /x/d' f  # fine" '```' > "$semi/b.md"
+t "no-semicolons: code keeps its own" python3 "$ROOT/scripts/no-semicolons.py" "$semi"
+
 echo "Setting up from a release"
 # A stand-in GitHub repo with a release tag, and bootstrap.sh's part that downloads it.
 git init -q -b main "$T/origin" && git -C "$T/origin" -c user.name=t -c user.email=t@e commit -q --allow-empty -m one
@@ -297,7 +308,7 @@ printf 'the deb\n' > "$T/app.deb"
 good_sum="$(sha256sum "$T/app.deb" | cut -d' ' -f1)"
 printf '#!/bin/sh\necho "dotfiles $* in $DOTFILES" > "%s/app.ran"\n' "$T" > "$T/appbin/dotfiles"
 chmod +x "$T/appbin/dotfiles"
-app() {   # app <url> <sha256>: run that part with this pin; what ran is in $T/app.sudo, $T/app.ran
+app() {   # app <url> <sha256>: run that part with this pin. What ran is in $T/app.sudo, $T/app.ran
   printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/appdir/dist/app.pin"
   rm -f "$T/app.sudo" "$T/app.ran"
   ( wget() { cp "$T/app.deb" "$2"; }   # wget -qO <file> <url>
@@ -344,7 +355,7 @@ print(textwrap.dedent(re.search(r"        run: \|\n((?:          .*\n|\n)+)", st
 rel="$T/release"; mkdir -p "$rel/bin" "$rel/has" "$rel/repo/scripts"
 cat > "$rel/bin/gh" <<'EOF'
 #!/bin/bash
-# The release's files are in $REL/has; upload and download copy them.
+# The release's files are in $REL/has. Upload and download copy them.
 case "$1 $2" in
   "release view") if [[ "$*" == *assets* ]]; then ls "$REL/has"; fi ;;
   "release upload") for f in "$@"; do if [[ -f "$f" ]]; then cp "$f" "$REL/has/"; fi; done ;;
@@ -391,7 +402,7 @@ in_files_md() {   # every script, workflow and hook has its line in docs/files.m
 }
 t "docs/files.md has every script, workflow and git hook" in_files_md
 # scripts/install-app.sh: the same, for a computer set up before the app.
-inst() {   # inst <url> <sha256>: install-app.sh with this pin; what sudo ran is in $T/app.sudo
+inst() {   # inst <url> <sha256>: install-app.sh with this pin. What sudo ran is in $T/app.sudo
   printf 'tag=v9.9.9\nurl=%s\nsha256=%s\n' "$1" "$2" > "$T/inst.pin"
   rm -f "$T/app.sudo"
   ( wget() { cp "$T/app.deb" "$2"; }   # wget -qO <file> <url>
@@ -504,7 +515,7 @@ t "test-vm: the cache disk is formatted only when it's blank" grep -qx 'blkid /d
 t "test-vm: apt's download folder goes on the cache disk (owned as apt needs)" bash -c \
   'grep -q "mount --bind /mnt/dotfiles-cache/apt /var/cache/apt/archives" <<< "$1" && grep -q "install -d -o _apt -g root -m 700" <<< "$1"' _ "$mount_script"
 t "test-vm: --no-cache is an option, not an unknown command" same \
-  "$(bash "$ROOT/scripts/test-vm.sh" --no-cache frobnicate 2>&1; echo "rc=$?")" $'Unknown: frobnicate (test, create, open or delete; and --no-cache)\nrc=2'
+  "$(bash "$ROOT/scripts/test-vm.sh" --no-cache frobnicate 2>&1; echo "rc=$?")" $'Unknown: frobnicate (test, create, open or delete, and --no-cache)\nrc=2'
 
 echo "The window in a browser (scripts/see-window.sh)"
 # Only what needs no screen: what it would run, and what it says without gtk4-broadwayd.

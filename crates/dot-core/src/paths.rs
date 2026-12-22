@@ -12,8 +12,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Finds them the way .bashrc does: $DOTFILES if it's set; else the folder ~/.bashrc
-    /// links into (it may not be the usual one, see DOTFILES_DIR in bootstrap.sh); else
+    /// Finds them the way .bashrc does: $DOTFILES if it's set, else the folder ~/.bashrc
+    /// links into (it may not be the usual one, see DOTFILES_DIR in bootstrap.sh), else
     /// ~/code/github/dotfiles. An error if that has no dot in it.
     pub fn discover() -> Result<Paths, String> {
         let home = std::env::var_os("HOME")

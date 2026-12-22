@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- The window's own icons (from the redesign's prototype). build.rs compiles them into the
-     app; GTK finds them under the app's resource path, like any theme icon. -->
+     app, and GTK finds them under the app's resource path, like any theme icon. -->
 <gresources>
   <gresource prefix="/io/github/ronaldo_kwan/Dotfiles/icons/scalable/actions">
     <file>dot-overview-symbolic.svg</file>

@@ -119,7 +119,7 @@ fn facts() -> impl Strategy<Value = Facts> {
         proptest::collection::vec(maker(), MAKERS.len()),
         choices(),
         proptest::collection::vec(any::<bool>(), SNAP_IDS.len()),
-        // An NVIDIA card; Storyteller's container; the NVIDIA Container Toolkit.
+        // An NVIDIA card, Storyteller's container, the NVIDIA Container Toolkit.
         (any::<bool>(), any::<bool>(), any::<bool>()),
     )
         .prop_map(
@@ -408,7 +408,7 @@ proptest! {
 proptest! {
     #![proptest_config(crate::cases(256))]
 
-    /// The choices file: uninstalled here, it isn't chosen; installed here, it is; nothing
+    /// The choices file: uninstalled here, it isn't chosen. Installed here, it is, and nothing
     /// else changes either way.
     #[test]
     fn choices_edits_change_only_their_word(
@@ -436,7 +436,7 @@ proptest! {
     #![proptest_config(crate::cases(256))]
 
     /// dot push's flatpaks.txt: the apps installed here and every saved one, installed or
-    /// not, the "-id" lines kept, and never an app kept off new computers as a saved one;
+    /// not, the "-id" lines kept, and never an app kept off new computers as a saved one, and
     /// written again from itself, the same.
     #[test]
     fn dot_push_keeps_saved_flatpaks_and_kept_off_ones(
@@ -521,7 +521,7 @@ fn desktop_entries() {
     );
 }
 
-/// The kind of app under its name: the launcher's GenericName, in sentence case; nothing
+/// The kind of app under its name: the launcher's GenericName, in sentence case, and nothing
 /// for a sentence, the app's own name again, or another section's.
 #[test]
 fn what_kind_of_app() {
@@ -559,7 +559,7 @@ fn what_kind_of_app() {
     );
 }
 
-/// A maker's app takes the kind its package's launcher says; an app without one has none.
+/// A maker's app takes the kind its package's launcher says. An app without one has none.
 #[test]
 fn apps_say_their_kind() {
     let mut f = Facts::default();
@@ -791,7 +791,7 @@ fn uninstalling_a_saved_app_here_keeps_it_saved() {
 }
 
 /// apt-cache's tree: a package needs what it depends on with no other installed choice,
-/// all the way down; "a | b" needs neither, and a virtual package with one provider needs it.
+/// all the way down. "a | b" needs neither, and a virtual package with one provider needs it.
 #[test]
 fn what_ubuntus_desktop_needs() {
     let tree = "\
@@ -966,7 +966,7 @@ fn docker_containers() {
     assert!(containers_from("").is_empty());
 }
 
-/// Removing Docker names what's running; removing the toolkit, what's on the GPU; anything
+/// Removing Docker names what's running. Removing the toolkit, what's on the GPU, and anything
 /// else, nothing.
 #[test]
 fn what_a_removal_would_stop() {
@@ -1112,7 +1112,7 @@ fn remembered_sections_and_commands() {
 
 /// The Add-ons page's switch saves it for every computer: off is a "-uuid" line in
 /// setup/gnome-extensions.txt (dot install downloads it but leaves it off), on takes the "-"
-/// away; the rest of the file, its comment column included, stays as it was.
+/// away. The rest of the file, its comment column included, stays as it was.
 #[test]
 fn switching_an_extension_off_and_on_again() {
     let uuid = "caffeine@patapon.info";
@@ -1127,7 +1127,7 @@ fn switching_an_extension_off_and_on_again() {
     );
     assert!(lines(&off).any(|l| l.id == uuid && l.off));
     assert!(lines(&off).any(|l| l.id == "blur-my-shell@aunetx" && !l.off));
-    // Off twice is still one "-"; on again is as it was.
+    // Off twice is still one "-". On again is as it was.
     assert_eq!(extensions_after_switch(&off, uuid, false), off);
     assert_eq!(extensions_after_switch(&off, uuid, true), list);
     assert_eq!(extensions_after_switch(list, uuid, true), list);

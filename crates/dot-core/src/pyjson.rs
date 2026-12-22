@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-/// `json.dumps(v, indent=indent, sort_keys=True)`; no indent: compact, as with
+/// `json.dumps(v, indent=indent, sort_keys=True)`. No indent: compact, as with
 /// `separators=(",", ":")`.
 pub fn dumps(v: &Value, indent: Option<usize>) -> String {
     let mut out = String::new();
@@ -181,7 +181,7 @@ mod tests {
             })
         }
 
-        /// What Python's json.dumps writes for it (sort_keys, with this indent; none: the
+        /// What Python's json.dumps writes for it (sort_keys, with this indent, or none: the
         /// compact separators). None without python3.
         fn python(v: &Value, indent: Option<usize>) -> Option<String> {
             let args = match indent {
@@ -211,7 +211,7 @@ mod tests {
         proptest! {
             #![proptest_config(crate::cases(96))]
             /// Invariant: byte for byte what Python's json.dumps writes, so a file the bash and
-            /// Python scripts wrote doesn't change when the app writes it again; and it reads
+            /// Python scripts wrote doesn't change when the app writes it again, and it reads
             /// back as the same value.
             #[test]
             fn byte_for_byte_as_python(v in value(), indent in prop_oneof![Just(None), Just(Some(1)), Just(Some(2))]) {

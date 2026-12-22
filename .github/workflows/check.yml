@@ -18,7 +18,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: "23 4 * * 1"   # Mondays, 04:23 UTC; GitHub emails you if it fails
+    - cron: "23 4 * * 1"   # Mondays, 04:23 UTC. GitHub emails you if it fails
 
 permissions:
   contents: read
@@ -59,7 +59,7 @@ jobs:
     timeout-minutes: 10
     env:
       # actionlint: one fixed version, used only if its checksum matches (from the release's
-      # checksums.txt). Dependabot can't update it; the "Pinned versions" step says when to.
+      # checksums.txt). Dependabot can't update it. The "Pinned versions" step says when to.
       ACTIONLINT_VERSION: 1.7.12
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
@@ -123,7 +123,7 @@ jobs:
             echo "$? $(grep -q continues $d/out && echo continues || echo stops)"
           }
           test "$(run ok GNOME)" = "0 continues"
-          test "$(run old GNOME)" = "0 stops"            # asks; no answer = no
+          test "$(run old GNOME)" = "0 stops"            # asks, no answer = no
           test "$(run old GNOME --yes)" = "0 stops"       # the website's --yes doesn't skip it
           test "$(run old GNOME any)" = "0 continues"     # DOTFILES_ANY_SYSTEM=1 does
           test "$(run mint X-Cinnamon)" = "0 stops"
@@ -253,7 +253,7 @@ jobs:
           ./dot help > help.txt && cat help.txt   # (not piped into grep -q: dot would get SIGPIPE)
           grep -q 'push \[message\]' help.txt
           ./dot                                   # no terminal: the status lines and the list
-          ./dot install --help                    # explains it; doesn't start the app
+          ./dot install --help                    # explains it, and doesn't start the app
           ./dot install --yes                     # the bash dot hands it to the app
           if ./dot frobnicate; then exit 1; else test $? = 2; fi
       - name: dot apps dry run (checks every download source, installs nothing)

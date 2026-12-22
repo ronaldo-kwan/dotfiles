@@ -35,7 +35,7 @@ fn with(base: &[&str], more: &[&str]) -> Vec<String> {
     base.iter().chain(more).map(|s| (*s).to_owned()).collect()
 }
 
-/// DOTFILES_CHOICES, DOTFILES_SKIP, the choices file; then what's chosen, and linked.
+/// DOTFILES_CHOICES, DOTFILES_SKIP, the choices file, then what's chosen, and linked.
 type Case<'a> = (&'a str, &'a str, Option<&'a str>, Vec<&'a str>, Vec<String>);
 
 #[test]
@@ -79,7 +79,7 @@ fn chosen_and_linked_as_lib_sh_said() {
             vec!["terminal", "app:code"],
             with(TERMINAL, &["vscode"]),
         ),
-        // The file: the first word of each line; -name skips it.
+        // The file: the first word of each line, and -name skips it.
         (
             "",
             "",
@@ -95,7 +95,7 @@ fn chosen_and_linked_as_lib_sh_said() {
             vec!["desktop"],
             with(&["git", "fontconfig"], &[]),
         ),
-        // A name that only starts like a chosen one isn't it; git is always linked.
+        // A name that only starts like a chosen one isn't it, and git is always linked.
         ("app:code-insiders", "", None, vec![], with(&["git"], &[])),
     ];
     for (only, skip, file, chosen, packages) in cases {

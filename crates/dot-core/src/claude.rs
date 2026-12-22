@@ -51,7 +51,7 @@ fn read(file: &Path) -> Result<Map<String, Value>, String> {
     match serde_json::from_str(&text) {
         Ok(Value::Object(m)) => Ok(m),
         _ => Err(format!(
-            "{} isn't a JSON object; left as it is",
+            "{} isn't a JSON object, left as it is",
             file.display()
         )),
     }

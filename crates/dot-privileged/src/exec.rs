@@ -221,7 +221,7 @@ fn wait_for_apt(emit: &mut dyn FnMut(String)) {
         std::thread::sleep(Duration::from_secs(5));
         waited += 5;
         if waited >= 900 {
-            emit("still busy after 15 minutes; trying anyway".into());
+            emit("still busy after 15 minutes, trying anyway".into());
             break;
         }
     }

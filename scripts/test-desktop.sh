@@ -60,7 +60,7 @@ echo "  checked $n saved settings"
 cmp -s "$SETUP/wallpaper/${WALLPAPER##*/}" "$WALLPAPER" || bad "wallpaper file not copied"
 [[ -L "$HOME/.config/fontconfig/fonts.conf" ]] || bad "fontconfig settings not linked"
 # Ptyxis's colours: here, as on a new computer, Ptyxis has never been opened, so it has
-# no profile yet; dot install makes one with the saved palette.
+# no profile yet, so dot install makes one with the saved palette.
 ptyxis_profile() { dconf read /org/gnome/Ptyxis/default-profile-uuid | tr -d "'"; }
 saved_palette="$(sed -n 's/^# ptyxis-palette=//p' "$SETUP/desktop-settings.dconf")"
 profile="$(ptyxis_profile)"

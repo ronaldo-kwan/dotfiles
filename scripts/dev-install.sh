@@ -2,7 +2,7 @@
 # Builds the Rust app's .deb from this folder and installs it, the way a release installs:
 # /usr/bin/dotfiles (which .bashrc's dot runs), the root helper in /usr/libexec/dotfiles,
 # its polkit policy, the app launcher, the icon and tab completion. Needed after changing
-# the helper or the policy (pkexec only starts the installed helper); for the rest,
+# the helper or the policy (pkexec only starts the installed helper). For the rest,
 # cargo run -p dot is enough.
 #   bash scripts/dev-install.sh           build and install (asks for your password)
 #   bash scripts/dev-install.sh --no-install   only build: target/debian/dotfiles_*.deb

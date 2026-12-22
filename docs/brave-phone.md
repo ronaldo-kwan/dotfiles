@@ -2,10 +2,10 @@
 
 # Brave on your phone
 
-How to set Brave on Android the same way as Brave Origin on the laptop. The laptop gets its settings from the dotfiles by itself ([Apps](apps.md#brave-origins-settings)); a phone can't, and Brave Sync doesn't carry settings (only bookmarks, passwords, history, open tabs). So it's this checklist, once per phone: about five minutes.
+How to set Brave on Android the same way as Brave Origin on the laptop. The laptop gets its settings from the dotfiles by itself ([Apps](apps.md#brave-origins-settings)), but a phone can't, and Brave Sync doesn't carry settings (only bookmarks, passwords, history, open tabs). So it's this checklist, once per phone: about five minutes.
 
 > [!NOTE]
-> Menu names change a little between Brave versions. The paths below are from Brave for Android in 2026; if one isn't where it says, use the search box at the top of Brave's **Settings**. Where a laptop setting has no phone equivalent, the table says so.
+> Menu names change a little between Brave versions. The paths below are from Brave for Android in 2026. If one isn't where it says, use the search box at the top of Brave's **Settings**. Where a laptop setting has no phone equivalent, the table says so.
 
 Open Brave's settings on the phone: the **⋮** menu (bottom right, or top right) → **Settings**.
 
@@ -22,7 +22,7 @@ Open Brave's settings on the phone: the **⋮** menu (bottom right, or top right
 | **Auto-redirect AMP pages** | On | Locked on |
 | **Auto-redirect tracking URLs** | On | Locked on |
 | **Prevent fingerprinting via language settings** | On | Locked on |
-| **WebRTC IP handling policy** | **Default public interface only** | Locked to the same. It hides your local network addresses but keeps video calls working; "Disable non-proxied UDP" is stricter but breaks calls in the browser |
+| **WebRTC IP handling policy** | **Default public interface only** | Locked to the same. It hides your local network addresses but keeps video calls working. "Disable non-proxied UDP" is stricter but breaks calls in the browser |
 | **Allow privacy-preserving product analytics (P3A)** | Off | Locked off |
 | **Automatically send daily usage ping to Brave** | Off | Locked off |
 | **Automatically send diagnostic reports** | Off | Locked off |
@@ -49,9 +49,9 @@ Brave for Android comes with features Brave Origin on the laptop doesn't have: R
 
 These have no single switch in every version, so look for them by name in Settings' search box:
 
-- **Leo:** in **Settings → Leo** (or **Brave Leo**), turn off what shows it in the address bar and menu. Not opening it is enough; it sends nothing until you use it.
+- **Leo:** in **Settings → Leo** (or **Brave Leo**), turn off what shows it in the address bar and menu. Not opening it is enough, since it sends nothing until you use it.
 - **Brave News:** on a new tab, the **News** switch at the bottom, or **Settings → New Tab Page → Show Brave News**: off.
-- **Brave VPN:** nothing to turn off; it only runs if you subscribe. Hide its button where **Settings → Appearance** offers it.
+- **Brave VPN:** nothing to turn off, since it only runs if you subscribe. Hide its button where **Settings → Appearance** offers it.
 - **Playlist:** **Settings → Media → Playlist** (if listed): off.
 
 On the laptop these are switched off and locked by the dotfiles' policies (see [Apps](apps.md#brave-origins-settings)).
@@ -88,7 +88,7 @@ Suggestions as you type go to Google, as on the laptop. To keep them on the phon
 | **Show top sites** / shortcuts | On | On |
 | Your shortcuts | Add the same ones by hand: on a new tab, long-press a tile, or **Add shortcut** | Saved by `dot push` (`custom_links` in `setup/apps/brave-settings.json`) |
 
-The laptop's background is the dotfiles' Catppuccin island wallpaper. The phone shows Brave's own images; to use the same one, copy `setup/wallpaper/catppuccin-tropic-island-night-16x9.jpg` to the phone, and pick it on a new tab's customise button if your version offers your own photo.
+The laptop's background is the dotfiles' Catppuccin island wallpaper. The phone shows Brave's own images. To use the same one, copy `setup/wallpaper/catppuccin-tropic-island-night-16x9.jpg` to the phone, and pick it on a new tab's customise button if your version offers your own photo.
 
 ## Payment cards and addresses
 

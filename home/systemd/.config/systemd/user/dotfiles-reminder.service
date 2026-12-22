@@ -7,6 +7,6 @@ Type=oneshot
 ExecStartPre=/usr/bin/sleep 90
 # The dot app's check (its .deb puts it in /usr/bin), on ~/code/github/dotfiles: dot install
 # adds a drop-in setting DOTFILES when they're elsewhere. Exits 1 when it has something to
-# remind about; that's not a failure.
+# remind about. That's not a failure.
 ExecStart=/usr/bin/dotfiles check --notify
 SuccessExitStatus=1

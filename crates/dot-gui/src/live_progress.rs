@@ -2,8 +2,8 @@
 //! progress. While it runs, the step it's on is big: "Step 3 of 12", its name and what it's
 //! doing, a bar, a row of dots (done, didn't finish, still to come) and the last step that
 //! finished under them, so a long run never looks stuck. When it ends, a big circle and a
-//! heading say what happened ("2 Changes Came In") with one sentence under it; after Get
-//! Changes, what came in by name; then every step with what it did. What to do next is the
+//! heading say what happened ("2 Changes Came In") with one sentence under it, then after Get
+//! Changes, what came in by name, then every step with what it did. What to do next is the
 //! buttons in a bar at the bottom (after Get Changes: Apply the Changes, right here). A
 //! question (the apps' checklist, "Continue?") fills the page with its buttons in that bar.
 
@@ -168,7 +168,7 @@ pub(crate) fn ending(f: &Facts) -> Ending {
         return e;
     }
     let apps = matches!(f.cmd, Cmd::Apps | Cmd::AppsOne);
-    // What it set up: the apps that ran, not the ones already done or not chosen; for Your
+    // What it set up: the apps that ran, not the ones already done or not chosen. For Your
     // Settings and Desktop, the parts that changed something.
     let set_up: Vec<&Step> = f
         .steps
@@ -501,7 +501,7 @@ fn step_line(line: &str, mode: Mode) -> Option<String> {
     (mode == Mode::Developer || dot_core::plain::is_plain(&shown)).then_some(shown)
 }
 
-/// What a part changed, in a line: in Developer mode as it said it; in Plain mode the same
+/// What a part changed, in a line: in Developer mode as it said it, and in Plain mode the same
 /// when it's in plain words (an app's name), else how many ("2 changes").
 fn changes_shown(changed: &[String], mode: Mode) -> String {
     let shown: Vec<String> = changed.iter().map(|c| said(c, mode)).collect();
@@ -1143,7 +1143,7 @@ impl LiveProgress {
         if let Some(note) = &e.note {
             self.end.append(&note_box(note));
         }
-        // What came in, by name; the other commands' steps say what they did.
+        // What came in, by name, and the other commands' steps say what they did.
         if self.cmd == Cmd::Pull && !e.rows.is_empty() {
             let group = adw::PreferencesGroup::builder().title(e.rows_title).build();
             for r in &e.rows {
@@ -1556,7 +1556,7 @@ mod tests {
             .iter()
             .map(|r| (r.title.as_str(), r.sub.as_str()))
             .collect();
-        // In Plain mode, an extension's ID is counted; an app's name is shown.
+        // In Plain mode, an extension's ID is counted, and an app's name is shown.
         assert_eq!(
             rows,
             [
@@ -1680,7 +1680,7 @@ mod tests {
         let skipped = step("VLC", Some(Outcome::Skipped("not chosen".into())));
         assert_eq!(what(&skipped, Mode::Plain), "Not chosen");
         assert_eq!(what(&step("Fonts", None), Mode::Plain), "Not started");
-        // Plain doesn't show a line with a path in it; Developer does.
+        // Plain doesn't show a line with a path in it. Developer does.
         assert_eq!(step_line("linked: ~/.config/bat", Mode::Plain), None);
         assert!(step_line("linked: ~/.config/bat", Mode::Developer).is_some());
     }

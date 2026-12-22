@@ -55,9 +55,9 @@ pub(crate) fn words(mode: Mode) -> SaveWords {
             message_label: "Commit message",
             message_tip: "The commit message for your dotfiles",
             not_sent_title: "Commits not on GitHub yet",
-            not_sent_row: "Committed on this computer; not sent to GitHub",
+            not_sent_row: "Committed on this computer, but not sent to GitHub",
             sending: "Committing and sending to GitHub…",
-            sent_before: "Saved on this computer before; they're sent now",
+            sent_before: "Saved on this computer before, and they're sent now",
             repo_settings: "Your Dotfiles",
             send_title: "Send Your Commits to GitHub?",
             to_send: "Commits to send",
@@ -75,9 +75,9 @@ pub(crate) fn words(mode: Mode) -> SaveWords {
             message_label: "Describe This Save",
             message_tip: "Say what you changed, in a few words",
             not_sent_title: "Changes Saved Here, Not Sent Yet",
-            not_sent_row: "Saved on this computer; not sent to GitHub yet",
+            not_sent_row: "Saved on this computer, but not sent to GitHub yet",
             sending: "Saving and sending to GitHub…",
-            sent_before: "Saved here before; they're sent now",
+            sent_before: "Saved here before, and they're sent now",
             repo_settings: "Your Settings",
             send_title: "Send Your Saved Changes to GitHub?",
             to_send: "Saved changes to send",
@@ -251,7 +251,7 @@ impl Saving {
         })
     }
 
-    /// A step starts. Asking GitHub and the snapshots show as the line when they end; saving
+    /// A step starts. Asking GitHub and the snapshots show as the line when they end. Saving
     /// a repo is a row with a spinner. True: shown here.
     pub(crate) fn begin(&self, id: &str) -> bool {
         let Some(name) = id.strip_prefix("save ") else {
@@ -621,7 +621,7 @@ impl Saving {
             #[weak(rename_to = ui)]
             self.ui,
             move |_| {
-                // Back to the Overview; Review Again and Try Again save once more from there.
+                // Back to the Overview. Review Again and Try Again save once more from there.
                 ui.nav.pop();
                 if again {
                     ui.start_native(Kind::Push);
@@ -680,7 +680,7 @@ fn line_label(l: &str) -> gtk::Label {
     detail_label(l, &["monospace", "caption", class])
 }
 
-/// A change: its name, its path, and its counts; in Developer a row that opens to show its
+/// A change: its name, its path, and its counts, and in Developer a row that opens to show its
 /// lines when it has them. In Plain only its name and counts: no path, nothing to open
 /// (the lines and the file's name are in the Details under the list).
 fn change_row(c: &Change, note: bool, mode: Mode) -> gtk::Widget {
@@ -793,10 +793,10 @@ mod tests {
         assert_eq!(w.not_sent_title, "Changes Saved Here, Not Sent Yet");
         assert_eq!(
             w.not_sent_row,
-            "Saved on this computer; not sent to GitHub yet"
+            "Saved on this computer, but not sent to GitHub yet"
         );
         assert_eq!(w.sending, "Saving and sending to GitHub…");
-        assert_eq!(w.sent_before, "Saved here before; they're sent now");
+        assert_eq!(w.sent_before, "Saved here before, and they're sent now");
         assert_eq!(w.repo_settings, "Your Settings");
         for t in texts(&w) {
             assert!(is_plain(t), "{t:?} isn't plain");
@@ -826,7 +826,7 @@ mod tests {
         assert_eq!(w.not_sent_title, "Commits not on GitHub yet");
         assert_eq!(
             w.not_sent_row,
-            "Committed on this computer; not sent to GitHub"
+            "Committed on this computer, but not sent to GitHub"
         );
         assert_eq!(w.sending, "Committing and sending to GitHub…");
         assert_eq!(w.repo_settings, "Your Dotfiles");

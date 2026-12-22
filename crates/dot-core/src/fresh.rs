@@ -3,7 +3,7 @@
 //! 1. update the system (apt full-upgrade)
 //! 2. firmware (optional, only on charger power)
 //! 3. the terminal tools and Flathub, with the Flatpak apps installing in the background
-//! 4. dot install (configs, fonts, extensions, settings; the look held back)
+//! 4. dot install (configs, fonts, extensions, settings, with the look held back)
 //! 5. dot apps (Chrome, VS Code, Steam, the NVIDIA driver, weekly updates, …)
 //! 6. dot install again (VS Code's extensions, the Flatpak apps and Obsidian, now that the
 //!    apps are there)
@@ -59,7 +59,7 @@ pub struct Options {
 
 /// Is this a system the dotfiles are made for? Ubuntu 26.04 with GNOME carries on without a
 /// word. Another Ubuntu version, an Ubuntu-based system or another desktop says why and asks
-/// first (DOTFILES_ANY_SYSTEM=1 carries on); anything else stops before changing anything.
+/// first (DOTFILES_ANY_SYSTEM=1 carries on). Anything else stops before changing anything.
 /// `yes` (dot fresh --yes) isn't a yes to that: with it, it stops there instead of asking.
 /// Err(exit code) to stop. The same as check_system in bootstrap.sh (tests/fresh.rs checks).
 pub fn check_system(ui: &dyn Ui, os_release: &Path, yes: bool) -> Result<(), u8> {
@@ -80,7 +80,7 @@ pub fn check_system(ui: &dyn Ui, os_release: &Path, yes: bool) -> Result<(), u8>
     let ubuntu_like = format!(" {like} ").contains(" ubuntu ");
     if id != "ubuntu" && !ubuntu_like {
         ui.event(Event::Text(format!(
-            "\n✘ These dotfiles are for Ubuntu 26.04 with GNOME; this is {name}.\n  Nothing was changed."
+            "\n✘ These dotfiles are for Ubuntu 26.04 with GNOME. This is {name}.\n  Nothing was changed."
         )));
         return Err(1);
     }
@@ -92,7 +92,7 @@ pub fn check_system(ui: &dyn Ui, os_release: &Path, yes: bool) -> Result<(), u8>
     }
     if id == "ubuntu" && ver != "26.04" {
         problems.push(format!(
-            "This is Ubuntu {ver}; these dotfiles are made and tested for 26.04. App sources and GNOME extensions may not work."
+            "This is Ubuntu {ver}. These dotfiles are made and tested for 26.04. App sources and GNOME extensions may not work."
         ));
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
@@ -256,7 +256,7 @@ impl Fresh<'_> {
     }
 
     /// Starts the Flatpak apps installing in the background, alongside the next steps (apt
-    /// and Flatpak don't share a lock). dot install's first run leaves them be; its second
+    /// and Flatpak don't share a lock). dot install's first run leaves them be, and its second
     /// waits for them, then installs whatever didn't make it, with its errors shown.
     fn flatpaks_in_background(&self, apps: &[String]) -> Outcome {
         if self.ctx.dry_run {
@@ -419,7 +419,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
     });
     if o.dry_run {
         ctx.note(
-            "Dry run: shows what every step would do; downloads are checked, nothing changes.",
+            "Dry run: shows what every step would do. Downloads are checked, nothing changes.",
         );
     }
     let os_release = std::env::var_os("OS_RELEASE_FILE")

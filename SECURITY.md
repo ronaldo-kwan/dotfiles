@@ -25,4 +25,4 @@ Please keep the details of a vulnerability private until a fix is out, or for 90
 
 ## Problems in the apps themselves
 
-A problem in Chrome, VS Code, Steam or another app this setup installs belongs with that app's maker; these dotfiles only install it from the maker's own source.
+A problem in Chrome, VS Code, Steam or another app this setup installs belongs with that app's maker. These dotfiles only install it from the maker's own source.

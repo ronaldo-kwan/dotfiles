@@ -69,7 +69,7 @@ footer code { font: 12px var(--mono); }
 }
 @media (max-width: 600px) { .doc-side { top: 66px; } }
 
-/* The page: a comfortable reading width for text; tables and code may use the card */
+/* The page: a comfortable reading width for text, but tables and code may use the card */
 .doc-body { border-radius: 24px; padding: 12px 48px 36px; min-width: 0; font-size: 16px; line-height: 1.7; overflow-wrap: break-word; }
 @media (max-width: 1199px) { .doc-body { padding: 8px 40px 32px; } }
 @media (max-width: 600px) { .doc-body { padding: 4px 18px 22px; border-radius: 18px; font-size: 15.5px; } }

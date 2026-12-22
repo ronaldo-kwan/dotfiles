@@ -31,14 +31,14 @@ They also run by themselves every Monday, but a maker can change something any d
 
 ## Before installing Ubuntu
 
-These steps are for my Lenovo Legion 5 with an RTX 5060; most apply to any laptop with an NVIDIA card.
+These steps are for my Lenovo Legion 5 with an RTX 5060, but most apply to any laptop with an NVIDIA card.
 
 1. **Set the GPU mode to Hybrid.** In Windows, open Lenovo Legion Space (or Vantage) and set the GPU mode to **Hybrid**. Without Windows, restart, press <kbd>F2</kbd> for the BIOS, and set **GPU Working Mode** to Hybrid. "Hybrid-iGPU only" hides the RTX 5060 from Ubuntu.
 2. **Leave Secure Boot on.** Ubuntu's NVIDIA driver works with it.
 3. **Boot the Ubuntu 26.04 USB stick** (<kbd>F12</kbd> at startup). In the installer, tick **Install third-party software for graphics and Wi-Fi hardware**.
 4. **Encrypt the disk.** Recommended if the laptop leaves home, and only possible during the install: **Erase disk and install Ubuntu → Advanced features → Use LVM and encryption** (the wording may vary). Choose a passphrase, not TPM, which has problems with NVIDIA.
    - It protects your files, notes, browser sessions and sign-in tokens if the laptop is lost or stolen. The login password alone doesn't.
-   - The passphrase is asked once per start-up, before Ubuntu loads; not at login, unlock or wake. To type only one password at start-up, see [One password at start-up](#one-password-at-start-up).
+   - The passphrase is asked once per start-up, before Ubuntu loads, not at login, unlock or wake. To type only one password at start-up, see [One password at start-up](#one-password-at-start-up).
 
 > [!IMPORTANT]
 > Save the disk passphrase and the installer's recovery key in your password manager. Without them the disk can't be read, and only Backups can bring your files back.
@@ -52,7 +52,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/ronaldo-kwan/dotfiles/main/bo
 ```
 
 1. `bootstrap.sh` first checks the system, then installs git and gh, downloads the dotfiles to `~/code/github/dotfiles`, installs the dot app (the release pinned in `dist/app.pin`, used only if its SHA-256 matches) and starts `dot fresh`. The repo is public, so no GitHub sign-in is needed.
-   - On another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or a desktop other than GNOME, it says why and asks before changing anything (<kbd>Enter</kbd> = no); `--yes` doesn't answer that question, so `dot fresh --yes` stops there without changing anything. To try it there without the question, put `DOTFILES_ANY_SYSTEM=1` in front of the command. On anything else it stops.
+   - On another Ubuntu version, an Ubuntu-based system (Mint, Pop!_OS) or a desktop other than GNOME, it says why and asks before changing anything (<kbd>Enter</kbd> = no). `--yes` doesn't answer that question, so `dot fresh --yes` stops there without changing anything. To try it there without the question, put `DOTFILES_ANY_SYSTEM=1` in front of the command. On anything else it stops.
 2. The first time, it asks your **name and email for git commits**. <kbd>Enter</kbd> keeps the suggestion from `setup/git-identity`. They're saved in `~/.config/git/user.gitconfig`, on this computer only.
 3. It asks **how questions should be answered**. Press <kbd>Enter</kbd> on **Yes to everything**, type your password once, and walk away.
 
@@ -68,7 +68,7 @@ bash ~/code/github/dotfiles/scripts/install-app.sh
 dotfiles fresh
 ```
 
-`install-app.sh` installs the pinned dot app, as `bootstrap.sh` does (it asks for your password). In a terminal opened before it, the command is `dotfiles`; new terminals have `dot`.
+`install-app.sh` installs the pinned dot app, as `bootstrap.sh` does (it asks for your password). In a terminal opened before it, the command is `dotfiles`, and new terminals have `dot`.
 
 </details>
 
@@ -86,10 +86,10 @@ dotfiles fresh
 |---|---|
 | 1. Update the system | `apt full-upgrade` |
 | 2. Update firmware | BIOS, SSD and devices with `fwupdmgr`, only if the charger is plugged in |
-| 3. Terminal tools | Starship, eza, bat, fzf, zoxide, ble.sh, Ghostty, btop, lazygit and more, plus what checks the dotfiles' own scripts before a push (shellcheck, pyflakes, Node.js); adds Flathub and starts the Flatpak apps installing in the background, so they download while the next steps run |
+| 3. Terminal tools | Starship, eza, bat, fzf, zoxide, ble.sh, Ghostty, btop, lazygit and more, plus what checks the dotfiles' own scripts before a push (shellcheck, pyflakes, Node.js). Adds Flathub and starts the Flatpak apps installing in the background, so they download while the next steps run |
 | 4. `dot install` | Configs, fonts, GNOME extensions (including the frosted glass), desktop and app settings (on the same laptop, its display scale too), the lock screen, the secret check, the weekly reminder |
-| 5. `dot apps` | Chrome, Brave Origin, VS Code, Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam, Ubuntu apps, the NVIDIA driver, weekly updates, monthly clean-up, the login screen's look, the firewall, and no Snap Firefox ([details](apps.md)). Each app's update source is added and checked first; then all their packages install in one go, which is minutes faster than one app at a time |
-| 6. `dot install` again | VS Code's extensions and Obsidian, now that those apps exist; waits for the Flatpak apps and installs any that didn't make it |
+| 5. `dot apps` | Chrome, Brave Origin, VS Code, Claude Desktop, Claude Code, ChatGPT, Proton VPN, OBS, ONLYOFFICE, Steam, Ubuntu apps, the NVIDIA driver, weekly updates, monthly clean-up, the login screen's look, the firewall, and no Snap Firefox ([details](apps.md)). Each app's update source is added and checked first, then all their packages install in one go, which is minutes faster than one app at a time |
+| 6. `dot install` again | VS Code's extensions and Obsidian, now that those apps exist, then waits for the Flatpak apps and installs any that didn't make it |
 
 ### What you see
 
@@ -99,7 +99,7 @@ dotfiles fresh
 - **Your desktop look changes once, at the end.** The theme, fonts, extensions, dock and wallpaper stay Ubuntu's while it works, and switch to yours right before the restart. If you press <kbd>Ctrl</kbd> + <kbd>C</kbd> to skip the restart, log out and back in instead. `dot install` on its own applies the look straight away.
 
 > [!TIP]
-> If a step fails, the rest still run. Fix the cause and run it again; finished parts are skipped.
+> If a step fails, the rest still run. Fix the cause and run it again. Finished parts are skipped.
 
 ## After the restart
 
@@ -110,10 +110,10 @@ Then:
 
 - [ ] Sign in to GitHub with `gh auth login` (for your private notes, `dot push` and signed commits), then run `dot install` again to fetch your notes.
 - [ ] Sign in to your apps: Steam, browsers, Discord.
-- [ ] Open **Backups**, connect Google Drive, and turn on **Back Up Automatically**. Keep the backup encryption password somewhere safe; without it the backups can't be restored.
+- [ ] Open **Backups**, connect Google Drive, and turn on **Back Up Automatically**. Keep the backup encryption password somewhere safe. Without it the backups can't be restored.
 - [ ] Run `dot ssh` for signed commits (one approval in the browser).
 - [ ] Run `dot check` to see that everything is in place. It offers to fix anything that isn't.
-- [ ] Check the display scaling (**Settings → Displays → Scale**). On a computer with the same screen as when you last ran `dot push`, it's already set (from `setup/apps/monitors.xml`); on another screen, set it yourself if text looks too small or large. Whole-number scales (100%, 200%) avoid a thin seam under the top bar that fractional ones can leave.
+- [ ] Check the display scaling (**Settings → Displays → Scale**). On a computer with the same screen as when you last ran `dot push`, it's already set (from `setup/apps/monitors.xml`). On another screen, set it yourself if text looks too small or large. Whole-number scales (100%, 200%) avoid a thin seam under the top bar that fractional ones can leave.
 
 ## One password at start-up
 
@@ -146,8 +146,8 @@ Each part can also run on its own, for example on a computer that's already set 
 
 | Command | Needs your password | What it does |
 |---|---|---|
-| `dot install` | No | Links the config files (keeping existing ones as `.orig`; later, saved app settings it replaces go to `.prev`, so the `.orig` from before the dotfiles is never overwritten), installs the Roboto Mono fonts, VS Code extensions, Flatpak apps and GNOME extensions for this GNOME version, and restores the desktop look, shortcuts, settings, dock, wallpaper, app settings and the Obsidian vault. Switches on the secret check and the weekly reminder. Extensions start after you log out and back in. `dot install --yes --dry-run` only shows what it would change |
-| `dot apps` | Yes, once (GNOME asks; in a terminal without a desktop, sudo) | Apps and system parts; see [Apps](apps.md) |
+| `dot install` | No | Links the config files (keeping existing ones as `.orig`, and later, saved app settings it replaces go to `.prev`, so the `.orig` from before the dotfiles is never overwritten), installs the Roboto Mono fonts, VS Code extensions, Flatpak apps and GNOME extensions for this GNOME version, and restores the desktop look, shortcuts, settings, dock, wallpaper, app settings and the Obsidian vault. Switches on the secret check and the weekly reminder. Extensions start after you log out and back in. `dot install --yes --dry-run` only shows what it would change |
+| `dot apps` | Yes, once (GNOME asks, or in a terminal without a desktop, sudo) | Apps and system parts. See [Apps](apps.md) |
 | `dot fresh` | Yes, once | All of the above, plus the system and firmware update. `dot fresh --yes --dry-run` only shows what it would do |
 | `dot check` | No | Shows what's missing, and offers to fix it, asking before each fix |
 

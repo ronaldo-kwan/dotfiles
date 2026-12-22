@@ -98,7 +98,7 @@ fn replace(file: &Path, text: &[u8]) -> std::io::Result<()> {
 /// How [`write`] went.
 #[derive(Debug)]
 pub struct Written {
-    /// Err if a snapshot couldn't be written (it's left as it was), saying which; the others
+    /// Err if a snapshot couldn't be written (it's left as it was), saying which. The others
     /// are written anyway.
     pub result: Result<(), String>,
     /// Left as saved, because another computer's version isn't applied here yet
@@ -186,7 +186,7 @@ fn write_the_rest(paths: &Paths, choices: &Choices, dir: &Path) -> Result<(), St
         Ok(())
     } else {
         Err(format!(
-            "couldn't read the desktop settings; left as they were: {}",
+            "couldn't read the desktop settings, so left as they were: {}",
             left.iter()
                 .map(|f| format!("setup/{f}"))
                 .collect::<Vec<_>>()
@@ -241,9 +241,9 @@ fn vscode_lines(installed: &str, saved: &str) -> String {
     saved.lines().chain(new).map(|l| format!("{l}\n")).collect()
 }
 
-/// flatpaks.txt's lines, before sorting: the apps installed here; every saved one that isn't
+/// flatpaks.txt's lines, before sorting: the apps installed here, every saved one that isn't
 /// (not chosen or left off here, or saved on another computer and not installed here yet: a
-/// save adds apps to the list, only you take one off); and the "-id" lines (kept off new
+/// save adds apps to the list, only you take one off), and the "-id" lines (kept off new
 /// computers). Never an app kept off new computers, even if it's installed here. Each keeps its comment ("# Readest, e-book reader"), which
 /// the Apps page and the website read for its name and what it does.
 pub(crate) fn flatpak_lines(installed: &str, saved: &str) -> String {
@@ -444,8 +444,8 @@ fn desktop_settings(d: &Dconf, home: &Path) -> String {
     s += &dump(d, "/org/gtk/gtk4/settings/file-chooser/", Some(DIALOG));
     // Search order in Activities
     s += &dump(d, "/org/gnome/desktop/search-providers/", None);
-    // Backups (Déjà Dup): where and how often. Your Google sign-in is never stored here;
-    // connect it once in the Backups app. Folders left out of backups are saved as
+    // Backups (Déjà Dup): where and how often. Your Google sign-in is never stored here.
+    // Connect it once in the Backups app. Folders left out of backups are saved as
     // @HOME@/..., so they fit any username.
     s += &unfill_home(
         &dump(
@@ -495,7 +495,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// setup/apps/: app settings worth keeping. Paths inside your home folder are stored as
-/// @HOME@, so they work for any username; dot install puts them back.
+/// @HOME@, so they work for any username, and dot install puts them back.
 fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
     let home = &paths.home;
     let cfg = home.join(".config");
@@ -554,7 +554,7 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
     }
 
     // 2b. Display settings (scale, resolution, refresh rate): GNOME's monitors.xml. It
-    //     names each screen by maker, model and serial number; the serial is left out (this
+    //     names each screen by maker, model and serial number. The serial is left out (this
     //     repo is public), and dot install fills it in again from a connected screen of the
     //     same maker and model, so they're only ever used with this screen.
     if choices.chosen("desktop")
@@ -569,7 +569,7 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
         );
     }
 
-    // 3. qBittorrent: settings without cookies, window sizes or layout; plus custom themes
+    // 3. qBittorrent: settings without cookies, window sizes or layout, plus custom themes
     if choices.chosen("pkg:qbittorrent") {
         let _ = std::fs::remove_dir_all(out.join("qBittorrent"));
         let conf = cfg.join("qBittorrent/qBittorrent.conf");
@@ -616,7 +616,7 @@ fn app_settings(paths: &Paths, choices: &Choices, dir: &Path) {
 }
 
 /// Your notes' vault, if Obsidian knows it (whichever is open: another one's settings mustn't
-/// replace its saved ones); else the one it has open, or the first it knows.
+/// replace its saved ones), else the one it has open, or the first it knows.
 fn open_vault(obsidian_json: &Path, notes: &Path) -> Option<PathBuf> {
     let v: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(obsidian_json).ok()?).ok()?;
@@ -655,7 +655,7 @@ fn copy_obsidian(root: &Path, dir: &Path, to: &Path) {
 }
 
 /// qBittorrent's settings without its network and window sections, its window sizes and
-/// layout, or anything that looks like a password, cookie or token; the home folder as
+/// layout, or anything that looks like a password, cookie or token, and the home folder as
 /// @HOME@.
 fn qbittorrent(conf: &str, home: &str) -> String {
     const DROP_SECTIONS: &[&str] = &[
@@ -973,8 +973,8 @@ mod tests {
     }
 
     /// On a computer with dconf: one `dconf dump /`, sliced, gives what `dconf dump <folder>`
-    /// and `dconf read <key>` give, for the first few folders and keys it has. (Read only;
-    /// with no settings, as in GitHub's checks, there's nothing to compare.)
+    /// and `dconf read <key>` give, for the first few folders and keys it has. (Read only.
+    /// With no settings, as in GitHub's checks, there's nothing to compare.)
     #[test]
     fn one_dump_answers_as_dconf_itself_does() {
         let Some(d) = Dconf::load() else { return };
@@ -1003,7 +1003,7 @@ mod tests {
             vscode_lines("a.theme\nc.off\nd.new\n", saved),
             "a.Theme\n# mine\nb.not-here-yet  # soon\n-c.off\nd.new\n"
         );
-        // None here (a new computer): the list as it was; none saved: what's here.
+        // None here (a new computer): the list as it was. None saved: what's here.
         assert_eq!(vscode_lines("", saved), saved);
         assert_eq!(vscode_lines("a.b\nc.d\n", ""), "a.b\nc.d\n");
     }

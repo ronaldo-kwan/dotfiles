@@ -26,7 +26,7 @@ cursor-color = #f5e0dc
 
 # Cursor trail: the cursor glides to where it moves, with a short fading streak
 # (shaders/cursor-trail.glsl). It redraws while the window is focused, which costs a
-# little battery; delete this line to switch it off.
+# little battery. Delete this line to switch it off.
 custom-shader = shaders/cursor-trail.glsl
 
 # Breathing room around the text, in the background colour right to the edges

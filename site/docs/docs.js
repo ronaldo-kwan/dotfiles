@@ -26,7 +26,7 @@ function renderDocs(json) {
     }
     const page = el("div", { className: "doc-page", id: p.id, hidden: true },
       el("p", { className: "doc-crumb", textContent: `Docs · ${n + 1} of ${docs.pages.length}` }), el("h1", { textContent: p.title }), src, content, pager);
-    // Headings get a link to themselves; headings inside a closed <details> stay out of the contents.
+    // Headings get a link to themselves, but headings inside a closed <details> stay out of the contents.
     page.querySelectorAll("h2[id], h3[id]").forEach((h) => {
       const a = el("a", { className: "anchor", href: "#" + h.id, textContent: "#" });
       a.setAttribute("aria-label", `Link to this section: ${h.textContent}`);

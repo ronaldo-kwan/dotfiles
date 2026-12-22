@@ -1,7 +1,7 @@
 /* The installer page, in GNOME's look like the dot app's own Apps page: a header bar, a sidebar,
    cards with switches and a bar at the bottom. Dark by default, light when the system or the
    switch asks for it (theme.js, style.css). style.css still gives the fields, kbd and the
-   footer; their colours are mapped to GNOME's here. */
+   footer. Their colours are mapped to GNOME's here. */
 :root {
   --bg: #242424; --fg: #ffffff; --dim: rgb(255 255 255 / .62); --card: #383838; --card-hover: #414141;
   --side: #2e2e32; --hb: #303030; --line: rgb(255 255 255 / .1); --hover: rgb(255 255 255 / .07);

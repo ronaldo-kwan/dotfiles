@@ -1,9 +1,9 @@
 //! dot install: sets up this computer from the dotfiles, without sudo. Safe to run more than
-//! once; if one step fails the others still run, and failures are listed at the end. Step
+//! once. If one step fails the others still run, and failures are listed at the end. Step
 //! for step (as bin/install.sh did before it): config links, fonts, VS Code extensions, Flatpak apps, Roboto in them, GNOME
 //! extensions, the desktop's settings, wallpaper, app settings, Obsidian, and the safety checks.
 //!
-//! Settings from the environment: DRY_RUN=1 (only say what it would change; downloads are
+//! Settings from the environment: DRY_RUN=1 (only say what it would change, though downloads are
 //! still made and checked), DEFER_DESKTOP=1 (leave the look to the end, as dot fresh does
 //! through [`DEFER_DESKTOP`]), FLATPAKS_WAIT=1, REINSTALL_EXTENSIONS=1, EXTENSIONS_SITE, FLATPAKS_BG,
 //! DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL (from the website).
@@ -121,7 +121,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
         ],
     });
     if o.dry_run {
-        ctx.note("Dry run: shows what it would change; downloads are made and checked, nothing is installed.");
+        ctx.note("Dry run: shows what it would change. Downloads are made and checked, nothing is installed.");
     }
     if !o.yes
         && ui.ask(Question::YesNo {
@@ -206,7 +206,7 @@ fn setup_list(ctx: &Ctx, name: &str) -> Vec<String> {
 
 // --- Your name and email for git commits ----------------------------------------------------
 
-/// Asks once per computer (kept in ~/.config/git/user.gitconfig, not in the repo); the
+/// Asks once per computer (kept in ~/.config/git/user.gitconfig, not in the repo). The
 /// website's DOTFILES_GIT_NAME and DOTFILES_GIT_EMAIL answer it without asking.
 fn git_identity(ctx: &Ctx) {
     let file = ctx.paths.home.join(".config/git/user.gitconfig");
@@ -375,7 +375,7 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
     // (FLATPAKS_WAIT=1) waits for them, then checks below that they're all there.
     if flatpaks_installing() {
         if !set(&FLATPAKS_WAIT, "FLATPAKS_WAIT") {
-            ctx.line("installing in the background (since the terminal tools); checked when dot install runs again");
+            ctx.line("installing in the background (since the terminal tools), checked when dot install runs again");
             return Outcome::Done;
         }
         ctx.line("Waiting for the Flatpak apps (installing since the terminal tools)…");
@@ -400,7 +400,7 @@ fn flatpaks(ctx: &Ctx) -> Outcome {
 
 /// Installs `apps`: all at once, and if that fails, the ones still missing one at a time.
 /// (Flatpak installs none of them when Flathub doesn't have one, like an app taken off it.)
-/// `installed` lists what's here (as [`new_flatpaks`] reads it); `install` installs some IDs.
+/// `installed` lists what's here (as [`new_flatpaks`] reads it). `install` installs some IDs.
 fn install_flatpaks(
     ctx: &Ctx,
     apps: &[String],
@@ -521,7 +521,7 @@ fn extension_problem(code: Option<&str>, site: &str, gnome: &str) -> Option<Stri
             "{site} has no version of it for GNOME {gnome} (yet)"
         )),
         Some(code) => Some(format!(
-            "{site} answered with an error (HTTP {code}); try again later"
+            "{site} answered with an error (HTTP {code}), try again later"
         )),
     }
 }
@@ -708,7 +708,7 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
     let there = ctx
         .output_of(cmd("gnome-extensions", &["list"]))
         .unwrap_or_default();
-    // Each saved one, downloaded; a "-uuid" line (switched off on the Add-ons page, for every
+    // Each saved one, downloaded. A "-uuid" line (switched off on the Add-ons page, for every
     // computer) is downloaded too, but left off.
     let saved =
         std::fs::read_to_string(ctx.paths.setup().join("gnome-extensions.txt")).unwrap_or_default();
@@ -723,7 +723,7 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
             ctx.line(format!("{uuid}: already installed"));
         } else if let Err(why) = download_extension(&uuid, &gnome, &zip) {
             // Not available for this GNOME (common just after an Ubuntu upgrade) or not
-            // downloaded: left out, saying why; the others still go ahead.
+            // downloaded: left out, saying why. The others still go ahead.
             ctx.warn(format!("{uuid}: {why}"));
             failed.push(uuid);
             continue;
@@ -774,13 +774,13 @@ fn gnome_extensions(ctx: &Ctx) -> Outcome {
     }
     let missing = |ctx: &Ctx, failed: &[String]| {
         ctx.warn(format!(
-            "missing: {}; try again later with dot install",
+            "missing: {}. Try again later with dot install",
             failed.join(" ")
         ));
         Outcome::Failed(format!("{} missing", failed.len()))
     };
     if defer {
-        ctx.note("downloaded; switched on at the end, just before the restart");
+        ctx.note("downloaded, switched on at the end, just before the restart");
         return if failed.is_empty() {
             Outcome::Done
         } else {
@@ -835,7 +835,7 @@ pub const DCONF_FILES: &[(&str, &str)] = &[
 ];
 
 /// dot fresh sets DEFER_DESKTOP, so the desktop doesn't change look halfway
-/// through; it runs dot install --desktop-only right before restarting instead.
+/// through. It runs dot install --desktop-only right before restarting instead.
 fn held_back(ctx: &Ctx) -> Outcome {
     ctx.note("held back: applied at the end, just before the restart");
     Outcome::Done
@@ -882,7 +882,7 @@ fn gnome_settings(ctx: &Ctx) -> Outcome {
         ));
     }
     // Ptyxis keeps its colours in a profile with a different ID on each computer, made the
-    // first time it opens; on a new computer there's none yet: make one here (32 hex digits,
+    // first time it opens. On a new computer there's none yet: make one here (32 hex digits,
     // as Ptyxis does), and Ptyxis uses it from its first start.
     let palette = std::fs::read_to_string(setup.join("desktop-settings.dconf"))
         .unwrap_or_default()
@@ -975,7 +975,7 @@ pub fn wallpaper(ctx: &Ctx) -> PathBuf {
 
 /// The wallpaper step's plan, from the saved wallpaper's bytes and those of the one in place:
 /// None, to skip (neither is there: the desktop's background is never set to a file that
-/// isn't there); else whether to copy the saved one in first (only when there is one, and
+/// isn't there), else whether to copy the saved one in first (only when there is one, and
 /// it differs). Without a saved one, the one in place stays and is set.
 fn wallpaper_copy(saved: Option<&[u8]>, there: Option<&[u8]>) -> Option<bool> {
     match (saved, there) {
@@ -1140,7 +1140,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
                 Ok(f) => put(f.path(), home.join(".config/monitors.xml")),
                 Err(e) => problems.borrow_mut().push(e.to_string()),
             },
-            None => ctx.note("saved display settings are for another screen (or no desktop is running); left alone"),
+            None => ctx.note("saved display settings are for another screen (or no desktop is running), so left alone"),
         }
     }
     if desktop {
@@ -1151,7 +1151,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
     if qbit.join("qBittorrent.conf").is_file() && ctx.choices.chosen("pkg:qbittorrent") {
         if running(&["-x", "qbittorrent"]) {
             skipped = Some(
-                "qBittorrent is open; close it and run dot install again (it saves its settings on exit)",
+                "qBittorrent is open. Close it and run dot install again (it saves its settings on exit)",
             );
         } else {
             put(
@@ -1180,7 +1180,7 @@ fn app_settings(ctx: &Ctx) -> Outcome {
     if saved.join("brave-settings.json").is_file() && ctx.choices.chosen("app:brave-origin") {
         if running(&["-f", "^/opt/brave.com/brave-origin/brave"]) {
             skipped = Some(
-                "Brave Origin is open; close it and run dot install again to put back its settings",
+                "Brave Origin is open. Close it and run dot install again to put back its settings",
             );
         } else if ctx.dry_run {
             ctx.line(format!(
@@ -1314,7 +1314,7 @@ pub fn fill_serials(saved: &str, live: &str) -> Option<String> {
 
 // --- 9. Obsidian --------------------------------------------------------------------------
 
-/// Notes come from your private GitHub repo "obsidian-vault" (not this repo); the vault's
+/// Notes come from your private GitHub repo "obsidian-vault" (not this repo). The vault's
 /// settings (theme, which plugins are on) from setup/apps/obsidian/ if the vault has none.
 fn obsidian(ctx: &Ctx) -> Outcome {
     if !ctx.choices.chosen("notes") {
@@ -1372,7 +1372,7 @@ fn obsidian(ctx: &Ctx) -> Outcome {
                     ctx.did(format!("notes fetched into {shown}"));
                     if !kept.is_empty() {
                         ctx.warn(format!(
-                            "these notes were on GitHub too, and different; yours are kept as: {}",
+                            "these notes were on GitHub too, and different. Yours are kept as: {}",
                             kept.join(", ")
                         ));
                     }
@@ -1380,7 +1380,7 @@ fn obsidian(ctx: &Ctx) -> Outcome {
                 Err(why) => return Outcome::Failed(why),
             }
         } else {
-            ctx.line("vault already there; the notes repo is still empty");
+            ctx.line("vault already there, but the notes repo is still empty");
         }
     } else {
         ctx.line(format!("vault already there: {shown}"));
@@ -1469,7 +1469,7 @@ fn first_notes(vault: &Path) -> Result<Vec<String>, String> {
     let checkout = ["checkout", "-q", "-B", "main", "--track", "origin/main"];
     if !crate::git::ok(vault, &checkout) {
         back(&moved);
-        return Err("git couldn't bring in the notes; yours are as they were".into());
+        return Err("git couldn't bring in the notes. Yours are as they were".into());
     }
     let mut kept = Vec::new();
     for (at, to, _) in moved.iter().filter(|(.., keep)| *keep) {
@@ -1487,7 +1487,7 @@ fn first_notes(vault: &Path) -> Result<Vec<String>, String> {
         if let Err(e) = std::fs::rename(to, at.with_file_name(&name)) {
             // Don't let the folder they're in be deleted.
             let left = aside.keep();
-            return Err(format!("{}; your notes are in {}", fail(e), left.display()));
+            return Err(format!("{}. Your notes are in {}", fail(e), left.display()));
         }
         kept.push(name);
     }
@@ -1514,7 +1514,7 @@ fn register_obsidian_vault(ctx: &Ctx) {
         } else if have("obsidian") {
             home.join(".config/obsidian/obsidian.json")
         } else {
-            ctx.line("Obsidian isn't installed yet; run dot install again after installing it");
+            ctx.line("Obsidian isn't installed yet. Run dot install again after installing it");
             return;
         };
     if running(&["-x", "obsidian"]) {
@@ -1530,7 +1530,7 @@ fn register_obsidian_vault(ctx: &Ctx) {
     }
     match add_vault(&list, &vault.to_string_lossy()) {
         Ok(true) => ctx.line("Obsidian will open your vault (already in its list)"),
-        Ok(false) => ctx.line("vault added to Obsidian; it opens straight into it"),
+        Ok(false) => ctx.line("vault added to Obsidian. It opens straight into it"),
         Err(e) => ctx.warn(format!("couldn't update Obsidian's list of vaults: {e}")),
     }
 }
@@ -1595,7 +1595,7 @@ fn claude_settings(ctx: &Ctx) -> Outcome {
     if saved.is_file() {
         if !crate::claude::readable(&saved) {
             ctx.warn(format!(
-                "{} isn't a JSON object; not put back",
+                "{} isn't a JSON object, not put back",
                 ctx.tilde(&saved)
             ));
         } else if let Err(e) = ctx.put_file(&saved, &file, true) {
@@ -1658,7 +1658,7 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
         ctx.run(c);
         ctx.did(format!("secret check before commits: {}", ctx.tilde(d)));
     }
-    // Signed commits, if this computer has an SSH key (dot ssh makes one; this never does).
+    // Signed commits, if this computer has an SSH key (dot ssh makes one, but this never does).
     if let Outcome::Skipped(why) = crate::ssh::signing_config(ctx) {
         ctx.line(format!("signed commits: {why}"));
     }
@@ -1702,7 +1702,7 @@ fn safety_checks(ctx: &Ctx) -> Outcome {
     Outcome::Done
 }
 
-/// The reminder's unit runs dot check --notify on ~/code/github/dotfiles; dotfiles kept
+/// The reminder's unit runs dot check --notify on ~/code/github/dotfiles. Dotfiles kept
 /// somewhere else get a drop-in next to it that points it at the real folder (DOTFILES).
 fn reminder_folder(ctx: &Ctx) {
     let dropin = ctx
@@ -1788,7 +1788,7 @@ mod tests {
             &["init", "-q", "--bare", "-b", "main", "notes.git"],
         );
         let url = repo.to_str().unwrap();
-        // Cloned while the repo was still empty; and a folder made before any clone.
+        // Cloned while the repo was still empty, and a folder made before any clone.
         let early = t.path().join("early");
         run(t.path(), &["clone", "-q", url, "early"]);
         let made = t.path().join("made");
@@ -1865,7 +1865,7 @@ mod tests {
         );
     }
 
-    /// Settings put back count as applied (a save here can then change them); a dry run's don't.
+    /// Settings put back count as applied (a save here can then change them), but a dry run's don't.
     #[test]
     fn settings_put_back_count_as_applied() {
         let t = tempfile::tempdir().unwrap();
@@ -2023,7 +2023,7 @@ mod tests {
     #[test]
     fn the_extension_list_decides_over_the_saved_desktop_settings() {
         let dconf = "[mutter]\ndynamic-workspaces=true\n\n[shell]\nenabled-extensions=['caffeine@p', 'ubuntu@u']\ndisabled-extensions=['dock@u', 'blur@a']\n";
-        // Caffeine was switched off, and Blur on, since the last Save to GitHub; Ubuntu's own
+        // Caffeine was switched off, and Blur on, since the last Save to GitHub. Ubuntu's own
         // aren't in the list, and stay as they are.
         assert_eq!(
             with_extensions_as_listed(dconf, "-caffeine@p  # off\nblur@a\n# dock@u\n"),
@@ -2158,8 +2158,8 @@ mod tests {
         proptest! {
             #![proptest_config(crate::cases(256))]
             /// Bug (80e98cb): dot install set the wallpaper from a file that wasn't saved.
-            /// Invariants: with neither a saved wallpaper nor one in place, nothing is set;
-            /// only a saved one is ever copied, and only over a different one; with only the
+            /// Invariants: with neither a saved wallpaper nor one in place, nothing is set,
+            /// only a saved one is ever copied, and only over a different one. With only the
             /// one in place, it stays. Counterexample (before): with a wallpaper in place but
             /// none saved, it tried to copy the missing saved one, and the step failed.
             #[test]
@@ -2280,7 +2280,7 @@ mod tests {
         );
         assert_eq!(
             why(Some("503")).unwrap(),
-            "extensions.gnome.org answered with an error (HTTP 503); try again later"
+            "extensions.gnome.org answered with an error (HTTP 503), try again later"
         );
     }
 

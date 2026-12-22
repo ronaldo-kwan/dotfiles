@@ -3,7 +3,7 @@
 //! a list of steps with spinners and ticks, what a save would commit with its message to
 //! change, the questions in the page (each with buttons that say what they do), what
 //! happened, and the commands' own output under Details. The command runs on a thread of
-//! its own and sends its events here; a question waits there until a button answers it.
+//! its own and sends its events here, and a question waits there until a button answers it.
 
 use crate::health::{Check, RowText, quiet_title, row_text_for};
 use crate::live_progress::{Cmd, LiveProgress};
@@ -27,7 +27,7 @@ pub enum Kind {
     Push,
     Pull,
     Install,
-    /// dot apps: everything still to do, as a checklist; or, from the Apps page, just this
+    /// dot apps: everything still to do, as a checklist, or, from the Apps page, just this
     /// ("app:steam", "pkg:vlc", "nvidia"), without asking.
     Apps(Option<String>),
     Upgrade,
@@ -159,7 +159,7 @@ impl Ui {
                         ..install::Options::default()
                     },
                 )),
-                // Asks with a checklist first; root work goes through pkexec (one password).
+                // Asks with a checklist first, and root work goes through pkexec (one password).
                 Kind::Apps(only) => Finished::Apps(apps::run(
                     &paths,
                     &ui,
@@ -274,7 +274,7 @@ impl Page {
         let saving = matches!(kind, Kind::Push).then(|| saving::Saving::new(ui, mode));
         let first = Cmd::of(kind).map(|cmd| LiveProgress::new(ui, kind, cmd, mode));
         if let Some(first) = &first {
-            // While it runs, the step it's on, big; at the end, how it ended and every step
+            // While it runs, the step it's on, big, and at the end, how it ended and every step
             // with what it did (the page's own list of steps isn't shown).
             body.append(&first.top);
             // Only a question that isn't the page's own (your name and email) goes here.
@@ -282,13 +282,13 @@ impl Page {
             body.append(&slot);
             body.append(&messages);
         } else if let Some(saving) = &saving {
-            // The summary, the progress and how it ended are the save's own; asking
+            // The summary, the progress and how it ended are the save's own. Asking
             // GitHub and the snapshots are a line in it, not steps.
             body.append(&saving.top);
             body.append(&slot);
             body.append(&messages);
         } else if let Some(fix) = &fix {
-            // One step to a screen, then what's left and every step; the check's findings
+            // One step to a screen, then what's left and every step. The check's findings
             // are on Health already, so they're folded away here.
             steps.set_title("Every Step");
             fix.end.append(&steps);
@@ -469,7 +469,7 @@ impl Page {
                         }
                         Outcome::Failed(why) => ("dialog-error-symbolic", "error", Some(why)),
                     };
-                    // The spinner goes; the tick (or cross) takes its place.
+                    // The spinner goes, and the tick (or cross) takes its place.
                     row.remove(spinner);
                     let image = gtk::Image::from_icon_name(icon);
                     image.add_css_class(class);
@@ -531,7 +531,7 @@ impl Page {
                 }
             }
             // The check: a group for each section, a row for each thing it looked at (the
-            // ones that need attention say what fixes them; a long list goes under its title).
+            // ones that need attention say what fixes them, and a long list goes under its title).
             Event::Section(title) => {
                 self.end_section();
                 *self.section_title.borrow_mut() = words::section_title(&title, self.mode);
@@ -717,7 +717,7 @@ impl Page {
                 let _ = r.send(a);
             }
         };
-        // Fixing: the step's own question is Skip or its button, under what it's about;
+        // Fixing: the step's own question is Skip or its button, under what it's about, and
         // what the command asks after goes under its spinner.
         let slot = match &self.fix {
             Some(fix) => {
@@ -794,7 +794,7 @@ impl Page {
 }
 
 /// A yes-or-no question in the page, under what it's about (a dialog would hide that),
-/// with buttons that say what each does; the default one has the focus, so Enter
+/// with buttons that say what each does, and the default one has the focus, so Enter
 /// answers it. Once answered it goes: the step it was about says what you chose.
 pub(crate) fn ask_yes_no(
     slot: &gtk::Box,
@@ -919,7 +919,7 @@ pub(crate) fn ask_save(slot: &gtk::Box, message: &str, send: impl Fn(Answer) + '
     save.grab_focus();
 }
 
-/// What to set up: a row with a tick box for each, all ticked; Start sends the ticked ones.
+/// What to set up: a row with a tick box for each, all ticked. Start sends the ticked ones.
 /// Into `slot`.
 pub(crate) fn ask_checklist(
     slot: &gtk::Box,
@@ -1013,7 +1013,7 @@ pub(crate) fn identity_words(mode: Mode) -> (&'static str, &'static str) {
         ),
         Mode::Developer => (
             "Your Name and Email for Git Commits",
-            "Asked once on this computer; kept in ~/.config/git/user.gitconfig.",
+            "Asked once on this computer, then kept in ~/.config/git/user.gitconfig.",
         ),
     }
 }
@@ -1310,7 +1310,7 @@ pub(crate) fn plain_or_short(kind: Say, text: &str, mode: Mode) -> (String, bool
 }
 
 /// What a message shows as: the row's text (always one), and whether the full text also
-/// goes to the Details log. Developer shows it as it is. Plain does too when it is plain;
+/// goes to the Details log. Developer shows it as it is. Plain does too when it is plain, and
 /// otherwise a short line by kind says there is more, and the log keeps the text.
 pub(crate) fn shown_message(kind: Say, text: &str, plain: bool) -> (Option<String>, bool) {
     if !plain || dot_core::plain::is_plain(text) {

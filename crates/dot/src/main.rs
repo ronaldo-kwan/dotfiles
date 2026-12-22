@@ -4,7 +4,7 @@
 //!   dot <command>       runs one (dot help lists them)
 //!   dot help <command>  what one does, with examples (or: dot <command> --help)
 //!   dot --gui           the window (what the app launcher runs)
-//! Every command is Rust (dot-core); `dot cd` is the dot() function in .bashrc.
+//! Every command is Rust (dot-core). `dot cd` is the dot() function in .bashrc.
 //!
 //! Exit codes: 0 done, 1 something failed, 2 the command line was wrong.
 //!
@@ -283,7 +283,7 @@ fn pull(rest: &[String], s: &Style) -> ExitCode {
     if pulled.code != 0 || pulled.changed.is_empty() {
         return ExitCode::from(pulled.code);
     }
-    // Config files are links, so they're live already; settings, extensions and new links
+    // Config files are links, so they're live already, but settings, extensions and new links
     // need dot install. New apps need dot apps.
     say!();
     let asked = |text: &str, yes| {
@@ -536,7 +536,7 @@ fn hint(s: &Style, msg: &str) {
     say_err!("  {}{msg}{}", s.dim, s.n);
 }
 
-/// A wrong command line: says so, and where to look; exit code 2.
+/// A wrong command line: says so, and where to look. Exit code 2.
 fn usage_error(s: &Style, msg: &str, command: Option<&str>) -> ExitCode {
     err(s, msg);
     let more = command.map(|c| format!(" {c}")).unwrap_or_default();

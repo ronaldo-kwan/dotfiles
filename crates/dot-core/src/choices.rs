@@ -5,7 +5,7 @@
 //! keeps its answers).
 //!
 //! The words: terminal desktop notes safety updates firewall dns nvidia firmware claude-md
-//! nosnapfirefox dev, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>; and only as
+//! nosnapfirefox dev, app:<name>, pkg:<Ubuntu package> and flatpak:<Flatpak ID>, and only as
 //! "-ext:<uuid>", a GNOME extension switched off on this computer.
 
 use std::path::Path;
@@ -38,7 +38,7 @@ const PACKAGES: &[&str] = &[
 ];
 
 impl Choices {
-    /// From DOTFILES_CHOICES and DOTFILES_SKIP; if neither is set, from the choices file.
+    /// From DOTFILES_CHOICES and DOTFILES_SKIP. If neither is set, from the choices file.
     pub fn load(file: &Path) -> Choices {
         let env = |k: &str| std::env::var(k).unwrap_or_default();
         Choices::from(
@@ -70,7 +70,7 @@ impl Choices {
         }
     }
 
-    /// Was it chosen? (Not if skipped; yes if nothing in particular was chosen.)
+    /// Was it chosen? (Not if skipped, yes if nothing in particular was chosen.)
     pub fn chosen(&self, what: &str) -> bool {
         !self.skip.iter().any(|s| s == what)
             && (self.only.is_empty() || self.only.iter().any(|c| c == what))

@@ -3,7 +3,7 @@
 # builds the app (cargo build -p dot), starts GTK's Broadway backend (gtk4-broadwayd), and runs
 # the window there with a scratch HOME and a scratch clone of this repo as DOTFILES, on a D-Bus
 # and runtime folder of its own, with settings kept in memory. The bus starts no services (no
-# portals, gvfs or keyring: on a runtime folder of its own they mount there and outlive it). Open the address it prints; Ctrl+C (or closing the window) stops it
+# portals, gvfs or keyring: on a runtime folder of its own they mount there and outlive it). Open the address it prints. Ctrl+C (or closing the window) stops it
 # all and removes the scratch folder.
 #   bash scripts/see-window.sh             build, start, and wait
 #   bash scripts/see-window.sh --dry-run   only print what it would run
@@ -73,7 +73,7 @@ else
   done
 fi
 
-echo "The dot window: $URL (reload the page before each click; Ctrl+C here stops it)"
+echo "The dot window: $URL (reload the page before each click, and Ctrl+C here stops it)"
 # Only the scratch HOME and DOTFILES, and nothing of this desktop's display, bus or folders.
 run env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u SSH_AUTH_SOCK \
   -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME \

@@ -3,7 +3,7 @@
 //! and the code editor. Each app's own setting is compared with what the dotfiles set for
 //! it, read from the dotfiles' own files (setup/*.dconf, home/…, setup/apps/…), so changing
 //! a font there changes what the check expects. The health check's Typography section uses
-//! these; reading the live values (gsettings, fc-match, the apps' files) is its job.
+//! these. Reading the live values (gsettings, fc-match, the apps' files) is its job.
 
 use serde_json::Value;
 
@@ -17,7 +17,7 @@ pub struct Off {
 }
 
 /// Compares settings: (what, has now, what the dotfiles set). A setting the dotfiles don't
-/// set (want None) isn't compared; one that's missing now counts as "not set".
+/// set (want None) isn't compared. One that's missing now counts as "not set".
 pub fn compare(settings: &[(&str, Option<String>, Option<String>)]) -> Vec<Off> {
     settings
         .iter()
@@ -40,7 +40,7 @@ pub fn describe(app: &str, offs: &[Off]) -> String {
         .iter()
         .map(|o| format!("{} is {}, not {}", o.what, o.has, o.want))
         .collect();
-    format!("Fonts in {app}: {}", parts.join("; "))
+    format!("Fonts in {app}: {}", parts.join(", and "))
 }
 
 /// A ✔ line: the fonts an app uses, each once, in order: "GNOME: Roboto 11, Roboto Mono 11,
@@ -338,7 +338,7 @@ mod tests {
         ]);
         assert_eq!(
             describe("GNOME", &offs),
-            "Fonts in GNOME: monospace is Ubuntu Mono 13, not Roboto Mono 11; title bars is not set, not Roboto Bold 11"
+            "Fonts in GNOME: monospace is Ubuntu Mono 13, not Roboto Mono 11, and title bars is not set, not Roboto Bold 11"
         );
         assert_eq!(
             fine("Brave", &[s("Roboto"), s("Roboto"), s("Roboto Mono"), None]),

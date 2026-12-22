@@ -8,11 +8,11 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub struct Command {
     pub name: &'static str,
-    /// What it takes, as the help shows it: `[message]`, `[--apps]`; empty for nothing.
+    /// What it takes, as the help shows it: `[message]`, `[--apps]`, or empty for nothing.
     pub args: &'static str,
     /// Which group it's listed in: an id from [`GROUPS`].
     pub group: &'static str,
-    /// Its name in the window (and the bash menu); empty: not there.
+    /// Its name in the window (and the bash menu). Empty: not there.
     pub label: &'static str,
     /// What it does, in one line.
     pub what: &'static str,
@@ -47,7 +47,7 @@ secret check runs before each commit. If GitHub has commits this computer doesn'
 stops and asks you to dot pull first.
 
   dot push                 the message says what changed (\"Update desktop settings\")
-  dot push \"Add Steam\"     your own message (for ~/code/github/dotfiles; notes get \"Update notes\")
+  dot push \"Add Steam\"     your own message (for ~/code/github/dotfiles, and notes get \"Update notes\")
   dot push --dry-run, -n   only show what would be saved
   dot push --yes, -y       don't ask
   dot push --no-snapshot   save only what's changed, without refreshing the snapshots first",

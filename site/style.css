@@ -115,7 +115,7 @@ button.link:hover { color: var(--text); background: var(--glass-hi); }
 .toast.on { opacity: 1; translate: -50% 0; }
 .toast svg { width: 18px; height: 18px; color: var(--green); flex: none; }
 
-/* Rise into view while scrolling, in browsers with scroll-driven animations; elsewhere
+/* Rise into view while scrolling, in browsers with scroll-driven animations, and elsewhere
    everything is simply there. Nothing waits on a script, so nothing can stay hidden. */
 @supports (animation-timeline: view()) {
   .reveal { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% entry 35%; }

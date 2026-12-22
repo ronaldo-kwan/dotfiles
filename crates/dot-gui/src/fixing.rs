@@ -1,6 +1,6 @@
 //! The health check's fixes one step to a screen (Health's "Fix All"): a bar with a
 //! segment for each step, then the step's question in plain words, what it does and the
-//! problems it fixes, what it would change folded away, and Skip or its own button; a
+//! problems it fixes, what it would change folded away, and Skip or its own button, and a
 //! spinner while it runs. At the end: how many problems it fixed, and what's left for you,
 //! each with its button.
 
@@ -504,7 +504,7 @@ fn left_title(f: Option<&Fixing>, fixes: &[String], step: &str, mode: Mode) -> S
 /// How many of the problems a step fixes it shows before "N More".
 const SHOWN: usize = 4;
 
-/// A problem the step fixes, as the check said it; a long list it names goes under it, in
+/// A problem the step fixes, as the check said it, and a long list it names goes under it, in
 /// two lines at most (Health has all of it).
 fn problem_row(line: &str, mode: Mode) -> adw::ActionRow {
     let (title, list) = words::split(line);

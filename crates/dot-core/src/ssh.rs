@@ -1,9 +1,9 @@
 //! dot ssh: an SSH key for this computer, and signed commits ("Verified" on GitHub).
 //!
-//! 1. Creates ~/.ssh/id_ed25519 if there's none (one key per computer; the key never leaves
+//! 1. Creates ~/.ssh/id_ed25519 if there's none (one key per computer, and the key never leaves
 //!    it and never goes into a repo).
 //! 2. Turns on commit signing with it (~/.config/git/signing.gitconfig, which ~/.gitconfig
-//!    includes; without a key there's no such file and nothing changes). dot install runs
+//!    includes. Without a key there's no such file and nothing changes). dot install runs
 //!    only this part ([`signing_config`]): it never creates keys.
 //! 3. Adds the key to your GitHub account twice: to sign in (git over SSH, gh) and to show
 //!    your commits as Verified. That needs one approval in the browser.
@@ -66,7 +66,7 @@ fn make_key(ctx: &Ctx) -> Outcome {
     if !yes {
         return Outcome::Skipped("you chose not to".into());
     }
-    ctx.note("choose a passphrase (recommended); GNOME remembers it after you log in");
+    ctx.note("choose a passphrase (recommended). GNOME remembers it after you log in");
     let dir = key.parent().expect("~/.ssh");
     if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| {
         use std::os::unix::fs::PermissionsExt;
@@ -207,7 +207,7 @@ pub fn signing_config(ctx: &Ctx) -> Outcome {
 
 // --- 3. GitHub ------------------------------------------------------------------------------
 
-/// Is this key on GitHub already, as this type (keys: signing in; ssh_signing_keys)?
+/// Is this key on GitHub already, as this type (keys: signing in, or ssh_signing_keys)?
 fn on_github(public: &str, kind: &str) -> bool {
     let key = public.split_whitespace().nth(1).unwrap_or_default();
     !key.is_empty()
@@ -234,7 +234,7 @@ fn add_to_github(ctx: &Ctx) -> Outcome {
             "gh isn't signed in (run: gh auth login, then dot ssh again)".into(),
         );
     }
-    // Adding keys needs two extra permissions for gh; ask GitHub for them once.
+    // Adding keys needs two extra permissions for gh. Ask GitHub for them once.
     if !works("gh", &["api", "user/keys"]) || !works("gh", &["api", "user/ssh_signing_keys"]) {
         ctx.note("gh needs permission to add keys: approve it in the browser that opens");
         let mut c = Command::new("gh");
@@ -308,7 +308,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> u8 {
     );
     if code == 0 {
         ui.event(Event::Text(
-            "\nCheck: your next commit shows \"Verified\" on GitHub; locally: git log --show-signature -1"
+            "\nCheck: your next commit shows \"Verified\" on GitHub. Locally: git log --show-signature -1"
                 .into(),
         ));
     }

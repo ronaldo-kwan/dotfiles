@@ -45,7 +45,7 @@ pub enum Op {
     AddI386 {},
     /// OBS Studio's own update source (a PPA). `refresh`: refresh the package lists now
     /// (after an Ubuntu upgrade, which is how a PPA that doesn't support the new release yet
-    /// shows up); without, they're refreshed with the other apps.
+    /// shows up), and without, they're refreshed with the other apps.
     AddObsPpa { refresh: bool },
     /// Asks the time service to correct the clock now.
     ClockSync {},
@@ -64,7 +64,7 @@ pub enum Op {
     /// Docker's settings (/etc/docker/daemon.json), then Docker restarts to read them.
     NvidiaDocker {},
     /// Lets you use Docker without sudo: adds you (the user who started the helper, as
-    /// pkexec or sudo says; never a name in the request) to the docker group.
+    /// pkexec or sudo says, never a name in the request) to the docker group.
     DockerGroup {},
     /// Removes a snap you installed (never snapd, or a base or core snap).
     RemoveSnap { name: String },
@@ -127,7 +127,7 @@ const ALLOWED_FILES: &[&str] = &[
     "/etc/dconf/db/gdm.d/90-dotfiles",
     "/etc/systemd/resolved.conf.d/dotfiles-dns.conf",
 ];
-/// The weekly and monthly jobs are programs (mode 755); every other file is 644.
+/// The weekly and monthly jobs are programs (mode 755), and every other file is 644.
 const PROGRAMS: &[&str] = &[
     "/etc/cron.weekly/system-update",
     "/etc/cron.monthly/system-cleanup",
@@ -1036,7 +1036,7 @@ mod tests {
     }
 
     /// Docker on the NVIDIA card: NVIDIA's own tool writes Docker's settings, then Docker
-    /// restarts to read them; nothing else.
+    /// restarts to read them, and nothing else.
     #[test]
     fn docker_gets_the_nvidia_runtime() {
         let p = plan(&Op::NvidiaDocker {}, Path::new("/s"), false, None).unwrap();
@@ -1069,7 +1069,7 @@ mod tests {
     }
 
     /// Only the user who started the helper joins the docker group, as pkexec or sudo name
-    /// them; never root, and nobody when neither says.
+    /// them, never root, and nobody when neither says.
     #[test]
     fn the_docker_group_takes_only_the_caller() {
         let users = "root:x:0:0:root:/root:/bin/bash\nazuretc:x:1000:1000::/home/azuretc:/bin/bash\nbad:x:1001:1001::/:/bin/sh\n";
@@ -1109,7 +1109,7 @@ mod tests {
         assert!(serde_json::from_str::<Op>(r#"{"op":"docker_group","user":"eve"}"#).is_err());
     }
 
-    /// A snap you installed can go; never snapd or a base or core snap, and never something
+    /// A snap you installed can go, never snapd or a base or core snap, and never something
     /// that isn't a snap's name.
     #[test]
     fn which_snaps_can_be_removed() {
