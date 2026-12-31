@@ -58,6 +58,7 @@ APP_DESCRIPTIONS = {
 FLATPAK_NAMES = {
     "com.discordapp.Discord": ("Discord", "Chat and voice"),
     "com.github.tchx84.Flatseal": ("Flatseal", "Manage Flatpak app permissions"),
+    "com.usebottles.bottles": ("Bottles", "Runs Windows games and apps"),
     "md.obsidian.Obsidian": ("Obsidian", "Notes in Markdown"),
     "org.gnome.Boxes": ("Boxes", "Virtual machines"),
     "org.gnome.Calendar": ("Calendar", "GNOME's calendar"),
@@ -106,7 +107,8 @@ LOOK = {
     "pkg:fonts-roboto": ("addons", "font"), "pkg:ubuntu-restricted-extras": ("addons", "film"),
     "pkg:docker.io": ("dev", "box"), "pkg:docker-compose-v2": ("dev", "layers"),
     "flatpak:com.bilingify.readest": ("office", "book"), "flatpak:com.discordapp.Discord": ("internet", "chat"),
-    "flatpak:com.github.tchx84.Flatseal": ("system", "key"), "flatpak:md.obsidian.Obsidian": ("office", "note"),
+    "flatpak:com.github.tchx84.Flatseal": ("system", "key"), "flatpak:com.usebottles.bottles": ("games", "gamepad"),
+    "flatpak:md.obsidian.Obsidian": ("office", "note"),
     "flatpak:org.gnome.Boxes": ("development", "monitor"), "flatpak:org.gnome.Calendar": ("office", "calendar"),
     "flatpak:org.gnome.Decibels": ("media", "wave"), "flatpak:org.gnome.Music": ("media", "music"),
     "flatpak:org.gnome.Showtime": ("media", "play"), "flatpak:org.mozilla.firefox": ("internet", "globe"),
