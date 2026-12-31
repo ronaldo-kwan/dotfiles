@@ -1,6 +1,7 @@
 com.bilingify.readest          # Readest, e-book reader
 com.discordapp.Discord
 com.github.tchx84.Flatseal     # Flatseal, app permissions
+com.usebottles.bottles         # Bottles
 md.obsidian.Obsidian           # Obsidian, notes
 org.gnome.Boxes
 org.gnome.Calendar             # Calendar, events and reminders
