@@ -1526,7 +1526,7 @@ impl AppsPage {
             flatpak_stays(&app.id, self.ui.mode())
         } else if app.source == Source::Docker {
             format!(
-                "This removes {}'s container and its image (several GB). Your library in Documents/Storyteller and its secret key stay, so installing it again picks up where you left off.",
+                "This removes {}'s container and its image (several GB). Your library and its secret key stay on this computer, so installing it again picks up where you left off.",
                 app.name
             )
         } else if app.source == Source::Snap {

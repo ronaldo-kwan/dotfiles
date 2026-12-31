@@ -874,6 +874,9 @@ impl<'a> Apps<'a> {
             return Err(format!("{} isn't there", compose.display()));
         }
         if self.ctx.dry_run {
+            for (old, new) in st::old_places(home) {
+                self.line(format!("would move {} to {}", old.display(), new.display()));
+            }
             self.line(format!(
                 "would make its secret key, if there isn't one: {}",
                 st::key_file(home).display()
@@ -900,6 +903,10 @@ impl<'a> Apps<'a> {
             return Err(
                 "Docker can't use the NVIDIA card yet: set up Docker on the NVIDIA card (the NVIDIA driver choice) first".into(),
             );
+        }
+        for (old, new) in st::move_old(home)? {
+            self.ctx
+                .did(format!("moved {} to {}", old.display(), new.display()));
         }
         if st::make_key(home)? {
             self.ctx.did(format!(

@@ -42,6 +42,7 @@ migrated-gtk-settings=true
 [org/gnome/nautilus/list-view]
 default-column-order=['name', 'size', 'type', 'owner', 'group', 'permissions', 'date_modified', 'date_accessed', 'date_created', 'recency', 'detailed_type']
 default-visible-columns=['name', 'size', 'date_modified']
+use-tree-view=false
 
 [org/gtk/settings/file-chooser]
 date-format='regular'

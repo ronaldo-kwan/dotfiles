@@ -1,6 +1,7 @@
 //! Storyteller: e-books read along with their audiobooks, run in Docker from
 //! setup/apps/storyteller/compose.yaml. Its secret key is made on each computer and never
-//! saved in the repo, and its library stays in ~/Documents/Storyteller.
+//! saved in the repo. Everything of its own is in ~/apps/storyteller: the key, and its library
+//! in data. It used to be in two places ([`old_places`]), which an install moves there.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,12 +15,68 @@ pub const ADDRESS: &str = "http://localhost:8001";
 
 /// Its secret key (compose.yaml's secrets: file).
 pub fn key_file(home: &Path) -> PathBuf {
-    home.join("storyteller/STORYTELLER_SECRET_KEY.txt")
+    home.join("apps/storyteller/STORYTELLER_SECRET_KEY.txt")
 }
 
 /// Its library (compose.yaml's /data volume).
 pub fn library(home: &Path) -> PathBuf {
-    home.join("Documents/Storyteller")
+    home.join("apps/storyteller/data")
+}
+
+/// What's still where it used to be, and where it goes now: the key was in ~/storyteller and
+/// the library in ~/Documents/Storyteller. Only what isn't in its new place yet, so nothing
+/// there is ever replaced. A folder without Storyteller's database isn't its library.
+pub fn old_places(home: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let has_key = |p: &Path| std::fs::read(p).is_ok_and(|t| !t.trim_ascii().is_empty());
+    let mut moves = Vec::new();
+    let (old, new) = (
+        home.join("storyteller/STORYTELLER_SECRET_KEY.txt"),
+        key_file(home),
+    );
+    if has_key(&old) && !has_key(&new) {
+        moves.push((old, new));
+    }
+    let (old, new) = (home.join("Documents/Storyteller"), library(home));
+    let empty = std::fs::read_dir(&new).map_or(!new.exists(), |mut d| d.next().is_none());
+    if old.join("storyteller.db").is_file() && empty {
+        moves.push((old, new));
+    }
+    moves
+}
+
+/// Moves what's in [`old_places`], so installing it again finds the same library and key.
+/// Only while its container is gone: Docker has to answer to know that. An error stops the
+/// install, since starting without them would make an empty library and a new key.
+pub fn move_old(home: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let moves = old_places(home);
+    if moves.is_empty() {
+        return Ok(moves);
+    }
+    if output(&["ps", "-q"]).is_none() {
+        return Err("Docker isn't answering, so its library can't be moved safely".into());
+    }
+    if is_here() {
+        return Err("its container is still here, so its library can't be moved".into());
+    }
+    move_all(&moves)?;
+    Ok(moves)
+}
+
+/// Moves each one, making the folder it goes in.
+fn move_all(moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    for (old, new) in moves {
+        new.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::rename(old, new))
+            .map_err(|e| {
+                format!(
+                    "couldn't move {} to {} ({e}): move it yourself, then try again",
+                    old.display(),
+                    new.display()
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// Where the background start writes what Docker said.
@@ -251,11 +308,61 @@ mod tests {
             let mode = std::fs::metadata(&key).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        // Nothing left over, and yours is never touched.
-        assert_eq!(std::fs::read_dir(key.parent().unwrap()).unwrap().count(), 1);
+        // Nothing left over beside the key and the library, and yours is never touched.
+        let mut there: Vec<_> = std::fs::read_dir(key.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        there.sort();
+        assert_eq!(there, ["STORYTELLER_SECRET_KEY.txt", "data"]);
         std::fs::write(&key, "mine").unwrap();
         assert_eq!(make_key(t.path()), Ok(false));
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "mine");
+    }
+
+    #[test]
+    fn an_old_library_and_key_move_to_the_new_place() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        assert!(old_places(home).is_empty(), "a new computer");
+        let old_key = home.join("storyteller/STORYTELLER_SECRET_KEY.txt");
+        let old_lib = home.join("Documents/Storyteller");
+        std::fs::create_dir_all(old_key.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(old_lib.join("library")).unwrap();
+        std::fs::write(&old_key, "\n").unwrap();
+        assert!(
+            old_places(home).is_empty(),
+            "an empty key, and a folder without its database"
+        );
+        std::fs::write(&old_key, "mine").unwrap();
+        std::fs::write(old_lib.join("storyteller.db"), "books").unwrap();
+        // An empty folder in the new place doesn't stop the library going there.
+        std::fs::create_dir_all(library(home)).unwrap();
+        let moves = old_places(home);
+        assert_eq!(moves.len(), 2);
+        move_all(&moves).unwrap();
+        assert!(!old_key.exists() && !old_lib.exists());
+        assert_eq!(make_key(home), Ok(false), "the same key is kept");
+        assert_eq!(std::fs::read_to_string(key_file(home)).unwrap(), "mine");
+        assert!(library(home).join("library").is_dir());
+        assert!(old_places(home).is_empty(), "only once");
+    }
+
+    #[test]
+    fn what_is_in_the_new_place_is_never_replaced() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path();
+        for (dir, text) in [
+            (home.join("Documents/Storyteller"), "old"),
+            (library(home), "new"),
+        ] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("storyteller.db"), text).unwrap();
+        }
+        std::fs::create_dir_all(home.join("storyteller")).unwrap();
+        std::fs::write(home.join("storyteller/STORYTELLER_SECRET_KEY.txt"), "old").unwrap();
+        std::fs::write(key_file(home), "new").unwrap();
+        assert!(old_places(home).is_empty());
     }
 
     #[test]
@@ -277,8 +384,8 @@ mod tests {
             PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../setup");
         let text = std::fs::read_to_string(root.join(COMPOSE)).unwrap();
         assert!(!text.contains("/home/"), "a home folder is written into it");
-        assert!(text.contains("${HOME}/Documents/Storyteller:/data"));
-        assert!(text.contains("file: ${HOME}/storyteller/STORYTELLER_SECRET_KEY.txt"));
+        assert!(text.contains("${HOME}/apps/storyteller/data:/data"));
+        assert!(text.contains("file: ${HOME}/apps/storyteller/STORYTELLER_SECRET_KEY.txt"));
         assert!(text.contains(&format!("container_name: {CONTAINER}")));
         assert!(text.contains("\"8001:8001\""), "it opens at {ADDRESS}");
         assert!(
