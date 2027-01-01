@@ -82,7 +82,7 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 
 ## Health check
 
-`dot check` checks that this computer still matches the repo. Each ✘ line ends with what fixes it (→ `dot apps`, → `dot push`, ...), and under it, dimmed, says in a plain sentence why it matters ("Without it, the icons in the terminal show as empty boxes."). If anything is wrong it offers to [fix it](#fixing-problems). It changes nothing unless you say yes. The sentences are in [`crates/dot-core/src/check.rs`](../crates/dot-core/src/check.rs), with each problem, and a test keeps them plain sentences.
+`dot check` checks that this computer still matches the repo. Each ✘ line ends with what fixes it (→ `dot apps`, → `dot push`, ...), and under it, dimmed, says in a plain sentence why it matters ("Without it, the icons in the terminal show as empty boxes."). If anything is wrong it offers to [fix it](#fixing-problems). It changes nothing unless you say yes. The sentences are in [`crates/dot-core/src/ubuntu/check.rs`](../crates/dot-core/src/ubuntu/check.rs), with each problem, and a test keeps them plain sentences.
 
 <details>
 <summary>Everything it checks</summary>
@@ -91,7 +91,7 @@ In a terminal, the commands ask with arrow-key prompts (Yes/No, the apps' checkl
 - Config links, terminal tools, and the two fonts: installed, and the pinned version (an older copy shows ✘, and `dot install` replaces it)
 - Every app and system job from `dot apps`, and the NVIDIA driver. If it isn't running because Ubuntu installed a new kernel before the NVIDIA module for it (this happens, and the module follows within days), it says so, names an older kernel to start from the boot menu (**Advanced options for Ubuntu**) meanwhile, and tells you once Ubuntu has published the module (`sudo apt update && sudo apt full-upgrade`, then restart)
 - Flatpaks, GNOME extensions and VS Code extensions
-- Typography: every app uses the same fonts. Roboto for text, Roboto Mono for monospace, and RobotoMono Nerd Font in the terminals and VS Code. It looks at GNOME's fonts, what fontconfig gives for sans-serif, serif and monospace, every Flatpak app's copy of `fonts.conf`, Ghostty, Ptyxis, VS Code, Obsidian and Brave. Each is compared with the dotfiles' own file for that app (`setup/gnome-desktop.dconf`, `home/…`, `setup/apps/…`), so changing a font there changes what the check expects, and a test (`crates/dot-core/src/typography.rs`) keeps those files agreeing on the three fonts. `dot install` fixes all of them except Obsidian, whose fonts you set back in its Settings › Appearance
+- Typography: every app uses the same fonts. Roboto for text, Roboto Mono for monospace, and RobotoMono Nerd Font in the terminals and VS Code. It looks at GNOME's fonts, what fontconfig gives for sans-serif, serif and monospace, every Flatpak app's copy of `fonts.conf`, Ghostty, Ptyxis, VS Code, Obsidian and Brave. Each is compared with the dotfiles' own file for that app (`setup/gnome-desktop.dconf`, `home/…`, `setup/apps/…`), so changing a font there changes what the check expects, and a test (`crates/dot-core/src/ubuntu/typography.rs`) keeps those files agreeing on the three fonts. `dot install` fixes all of them except Obsidian, whose fonts you set back in its Settings › Appearance
 - The apps' own update sources: an Ubuntu release upgrade switches them off (✘ → `dot upgrade --sources-only`, or the window's **Switch On**)
 - The firewall, the Obsidian vault (without a GitHub sign-in, it says to run `gh auth login` first), the secret check, the check on commit messages and the checks before pushing, and the reminder
 - Signed commits, as optional: unsigned commits are no problem (saving goes over HTTPS), so they don't count, but the line says `dot ssh` sets them up
@@ -238,7 +238,7 @@ Then restart. If an extension is still off, switch it on in the Extensions app.
 
 ## GitHub checks
 
-[`.github/workflows/check.yml`](../.github/workflows/check.yml) runs on every push to `main`, every pull request, and every Monday (a newer push to the same pull request cancels the run it replaces, while every push to `main` keeps its own. Each job also stops after a time limit, so a stuck download can't hold it for hours). The Monday run catches a maker that moved a download or changed a signing key within a week, and GitHub emails you when it fails. (GitHub pauses scheduled runs in a repo with no activity for 60 days. **Actions → check → Enable workflow** starts them again.) Every job runs on the `ubuntu-26.04` runner rather than `ubuntu-latest`, so a new runner image only comes in when `check.yml` says so. Before setting up a new computer, run it by hand (`gh workflow run check.yml --repo ronaldo-kwan/dotfiles`, or **Actions → check → Run workflow**), so a maker changing a download link or signing key shows up as a failed run rather than halfway through the setup. See [New computer](new-computer.md#first-check-the-dotfiles-still-work). In a clean Ubuntu 26.04 container it runs:
+[`.github/workflows/check.yml`](../.github/workflows/check.yml) runs on every push to `main`, every pull request, and every Monday (a newer push to the same pull request cancels the run it replaces, while every push to `main` keeps its own. Each job also stops after a time limit, so a stuck download can't hold it for hours). The Monday run catches a maker that moved a download or changed a signing key within a week, and GitHub emails you when it fails. (GitHub pauses scheduled runs in a repo with no activity for 60 days. **Actions → check → Enable workflow** starts them again.) Every job runs on a named runner image (`ubuntu-26.04`, and `windows-2025` for the `windows` job) rather than a `-latest` one, so a new image only comes in when `check.yml` says so. Before setting up a new computer, run it by hand (`gh workflow run check.yml --repo ronaldo-kwan/dotfiles`, or **Actions → check → Run workflow**), so a maker changing a download link or signing key shows up as a failed run rather than halfway through the setup. See [New computer](new-computer.md#first-check-the-dotfiles-still-work). In a clean Ubuntu 26.04 container it runs:
 
 - [`actionlint`](https://github.com/rhysd/actionlint) on the workflow files themselves (mistyped keys, wrong job names in `needs:`, bad `${{ }}` expressions), so a broken workflow fails here instead of on the day it's needed: one fixed version, checked against its checksum like the fonts below (`ACTIONLINT_VERSION` and `ACTIONLINT_SHA256` in `check.yml`)
 - [`scripts/lint.sh`](../scripts/lint.sh): a syntax check of every script, `shellcheck` at every level (with the settings in [`.shellcheckrc`](../.shellcheckrc)), `pyflakes` on `scripts/build-site.py` and `node --check` on the website's scripts, with Ubuntu 26.04's own versions of each, and [ESLint](https://eslint.org) on the website's scripts (the versions in `package-lock.json`, with the rules in [`eslint.config.mjs`](../eslint.config.mjs)). Run it yourself with `bash scripts/lint.sh` (the setup installs its tools). The first run puts ESLint in `node_modules/`
@@ -249,6 +249,8 @@ Then restart. If an extension is still off, switch it on in the Extensions app.
 - the secret check, on every file and on the whole history (`--history`), and the website build
 - the desktop settings, for real in a container without a screen ([`scripts/test-desktop.sh`](../scripts/test-desktop.sh)): `dot install` must load every saved setting, the dock and the wallpaper
 - the website's choices: `dot install` with only some parts chosen must link only those, and `dot check` must show the rest as "not chosen"
+
+A `windows` job, on `windows-2025`, compiles the app's shared logic without Ubuntu's parts and runs the test in `crates/dot-core/src/os/windows.rs`. Nothing is released for Windows yet.
 
 ### A test in a virtual machine
 
@@ -277,7 +279,7 @@ The fonts aren't in this repo. `dot install` downloads one fixed version of each
 | RobotoMono Nerd Font | `NERD_FONT_VERSION` (a Nerd Fonts release) and `NERD_FONT_SHA256` (of its `RobotoMono.tar.xz`) |
 | Roboto Mono | `ROBOTO_MONO_URL` (a commit of Google Fonts' repo) and `ROBOTO_MONO_FILES` |
 
-The wallpaper is in the repo itself, in [`setup/wallpaper/`](../setup/wallpaper/) (its MIT licence is in [`licenses/wallpaper.txt`](../licenses/wallpaper.txt)). To use another, replace the file there, keeping its name (or change `wallpaper()` in `crates/dot-core/src/install.rs`, and `WALLPAPER` in `scripts/test-desktop.sh`).
+The wallpaper is in the repo itself, in [`setup/wallpaper/`](../setup/wallpaper/) (its MIT licence is in [`licenses/wallpaper.txt`](../licenses/wallpaper.txt)). To use another, replace the file there, keeping its name (or change `wallpaper()` in `crates/dot-core/src/ubuntu/install.rs`, and `WALLPAPER` in `scripts/test-desktop.sh`).
 
 To move to a newer version, change the address, download the file and put its checksum next to it:
 
@@ -323,7 +325,7 @@ The site's app lists come from the repo: `scripts/build-site.py` reads `site/app
 If a deploy fails, use **Re-run failed jobs** on the run: the build and the deploy are separate jobs, so only the deploy runs again, with the site the build already uploaded. Don't use **Re-run all jobs**: the build would upload the site a second time, and the deploy stops when it finds two. If the build itself failed, start a new run instead (**Run workflow** on the `website` workflow, or `gh workflow run pages.yml`).
 
 > [!NOTE]
-> A new app in `dot apps` (an entry in `crates/dot-core/src/apps.rs` whose choice starts with `app:`) needs a description in `APP_DESCRIPTIONS` in `scripts/build-site.py`, and every new thing the installer offers (an app, a package in `setup/apt-packages.txt`, a Flatpak) needs its category and icon in `LOOK` there. The build stops with a message if either is missing. A package's or Flatpak's name and line come from its comment in the list (`# Name, what it does`), or from `PACKAGE_NAMES` / `FLATPAK_NAMES` when the comment doesn't give them. It also stops if a link in the docs points at a heading that doesn't exist, or a `dot` command has no help. A new page in `docs/` goes in `DOC_PAGES` there. To preview the site: `python3 scripts/build-site.py && python3 -m http.server -d site`, then open `localhost:8000` (the installer) and `localhost:8000/docs/`.
+> A new app in `dot apps` (an entry in `crates/dot-core/src/ubuntu/apps.rs` whose choice starts with `app:`) needs a description in `APP_DESCRIPTIONS` in `scripts/build-site.py`, and every new thing the installer offers (an app, a package in `setup/apt-packages.txt`, a Flatpak) needs its category and icon in `LOOK` there. The build stops with a message if either is missing. A package's or Flatpak's name and line come from its comment in the list (`# Name, what it does`), or from `PACKAGE_NAMES` / `FLATPAK_NAMES` when the comment doesn't give them. It also stops if a link in the docs points at a heading that doesn't exist, or a `dot` command has no help. A new page in `docs/` goes in `DOC_PAGES` there. To preview the site: `python3 scripts/build-site.py && python3 -m http.server -d site`, then open `localhost:8000` (the installer) and `localhost:8000/docs/`.
 
 ## The README screenshots
 
@@ -404,12 +406,14 @@ The `dot()` function in `.bashrc` runs the app (`/usr/bin/dotfiles`: Graphviz ha
 
 | Folder | What it is |
 |---|---|
-| [`crates/dot-core`](../crates/dot-core) | The logic, without GTK, so the terminal, the window and the tests share it |
+| [`crates/dot-core`](../crates/dot-core) | The logic, without GTK, so the terminal, the window and the tests share it: shared modules, and Ubuntu's own in `src/ubuntu/` |
 | [`crates/dot-privileged`](../crates/dot-privileged) | The short, fixed list of things the root helper will do, and how the app asks |
 | [`crates/dot-helper`](../crates/dot-helper) | The root helper. The window starts it with `pkexec`, so GNOME asks for your password once per run, instead of sudo in a terminal |
 | [`crates/dot-gui`](../crates/dot-gui) | The window (GTK 4 and libadwaita) |
 | [`crates/dot`](../crates/dot) | The `dot` command: the terminal commands, and `dot --gui` for the window |
 | [`packaging/`](../packaging) | The polkit policy, the app launcher and the icon, which the .deb installs |
+
+**Where new code goes** in `crates/dot-core/src/`: it's shared (at the top of `src/`) unless it runs one system's tool (apt, Flatpak, GNOME, systemd), which goes in `ubuntu/`. Ubuntu's code uses shared code, never the other way round. What differs between operating systems, such as permissions and process groups, goes in `os/`, and what the window says, counts and sorts goes in `window/`, so `crates/dot-gui` holds widgets. [`crates/dot-core/tests/shared.rs`](../crates/dot-core/tests/shared.rs) enforces it: shared code may not use an Ubuntu module or `std::os::unix`, or run one of Ubuntu's tools it lists, and a function at the top of one of `dot-gui`'s files must be about widgets or the running app.
 
 It's built with Ubuntu 26.04's own Rust, like the GitHub checks. `dot apps` installs what it needs when **dev** is chosen ([`setup/dev-packages.txt`](../setup/dev-packages.txt), and cargo-deb at the release build's version, and on the website it's off by default), and the health check says when Rust is older than `rust-version` in `Cargo.toml` or cargo-deb isn't the release build's. Or by hand:
 

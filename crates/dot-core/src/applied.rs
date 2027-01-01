@@ -1,13 +1,14 @@
 //! Which version of each saved setting this computer last applied (dot install) or saved (dot
 //! push), so a save here can't undo one saved on another computer: a snapshot is written from
 //! what this computer uses now, so while GitHub's newer version isn't applied here yet, the
-//! snapshot is left out ([`crate::snapshot::write`]).
+//! snapshot is left out (`write` in ubuntu/snapshot.rs on Ubuntu).
 //!
 //! A version is git's ID for the file (or folder) in the last commit: it's the same however
 //! the commit got here (dot pull, git pull --rebase), and unsaved changes in setup/ don't
 //! count. Kept in ~/.local/state/dotfiles/applied, a line for each: "<ID> <file>".
 
 use crate::git;
+use crate::os::stamp;
 use crate::paths::Paths;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -150,13 +151,6 @@ fn contents(at: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     out
-}
-
-/// When it was written, to see whether it was again.
-fn stamp(at: &Path) -> Option<(u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(at).ok()?;
-    Some((m.ino(), m.mtime(), m.mtime_nsec()))
 }
 
 /// Runs `write`, which writes the snapshots into `dir`, then puts back the ones waiting to be

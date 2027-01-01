@@ -16,10 +16,7 @@ impl Paths {
     /// links into (it may not be the usual one, see DOTFILES_DIR in bootstrap.sh), else
     /// ~/code/github/dotfiles. An error if that has no dot in it.
     pub fn discover() -> Result<Paths, String> {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
-            .ok_or("HOME isn't set")?;
+        let home = crate::os::home().ok_or("HOME isn't set")?;
         let from_env = std::env::var_os("DOTFILES")
             .filter(|d| !d.is_empty())
             .map(PathBuf::from);
@@ -85,7 +82,6 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     fn dotfiles_in(dir: &Path) {
         std::fs::create_dir_all(dir.join("home/bash")).unwrap();
@@ -93,8 +89,10 @@ mod tests {
         std::fs::write(dir.join("home/bash/.bashrc"), "").unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn from_where_bashrc_links_to() {
+        use std::os::unix::fs::symlink;
         let t = tempfile::tempdir().unwrap();
         let elsewhere = t.path().join("src/dots");
         dotfiles_in(&elsewhere);

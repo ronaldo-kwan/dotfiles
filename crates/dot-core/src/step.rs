@@ -98,32 +98,8 @@ pub fn works(program: &str, args: &[&str]) -> bool {
 /// Is a program installed (on PATH)?
 pub fn have(program: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            let p = dir.join(program);
-            p.is_file()
-                && std::fs::metadata(&p).is_ok_and(|m| {
-                    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
-                })
-        })
+        std::env::split_paths(&path).any(|dir| crate::os::program_in(&dir, program))
     })
-}
-
-/// The Flatpak apps installed (for you and for everyone), by ID: one `flatpak list` in
-/// place of a `flatpak info` for each app.
-pub fn flatpak_apps() -> Vec<String> {
-    Command::new("flatpak")
-        .args(["list", "--app", "--columns=application"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .map(|l| l.trim().to_owned())
-                .filter(|l| !l.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// `code --list-extensions`: VS Code's extensions, None if it couldn't say. It starts VS

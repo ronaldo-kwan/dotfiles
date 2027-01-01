@@ -407,7 +407,7 @@ mod tests {
             "Obsidian settings"
         );
         assert_eq!(
-            change_name("crates/dot-core/src/check.rs", false),
+            change_name("crates/dot-core/src/ubuntu/check.rs", false),
             "check.rs"
         );
         assert_eq!(

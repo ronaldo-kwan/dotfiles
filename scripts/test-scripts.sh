@@ -195,7 +195,7 @@ t "commit-msg: ignores the diff git commit -v shows" msg_ok "Fix x\n# ----------
 # A new hook that dot check doesn't look for, or the docs don't mention, would go unnoticed.
 for h in "$ROOT"/.githooks/*; do
   h="${h##*/}"
-  t "dot check looks for .githooks/$h" grep -q "\"$h\"" "$ROOT/crates/dot-core/src/check.rs"
+  t "dot check looks for .githooks/$h" grep -q "\"$h\"" "$ROOT/crates/dot-core/src/ubuntu/check.rs"
   t "docs/maintenance.md and docs/files.md describe .githooks/$h" \
     bash -c 'grep -q ".githooks/$1" "$2/docs/maintenance.md" && grep -q ".githooks/$1" "$2/docs/files.md"' _ "$h" "$ROOT"
 done

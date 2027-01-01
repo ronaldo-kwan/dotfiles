@@ -345,7 +345,7 @@ fn reader(
 ) -> Option<std::thread::JoinHandle<()>> {
     let from = from?;
     Some(std::thread::spawn(move || {
-        for line in dot_privileged::exec::output_lines(from) {
+        for line in dot_privileged::lines::output_lines(from) {
             if to.send(line).is_err() {
                 break;
             }

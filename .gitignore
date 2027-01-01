@@ -24,7 +24,7 @@ site/docs/docs.json
 site/docs/images/
 
 # Obsidian community plugins: program files and their own settings (which can hold API
-# keys). Only the list of plugins (community-plugins.json) is saved. See crates/dot-core/src/snapshot.rs.
+# keys). Only the list of plugins (community-plugins.json) is saved. See crates/dot-core/src/ubuntu/snapshot.rs.
 setup/apps/obsidian/plugins/
 
 # The website linter's packages (npm ci installs them from package-lock.json)

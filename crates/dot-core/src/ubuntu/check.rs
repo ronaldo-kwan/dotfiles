@@ -16,9 +16,11 @@ use crate::applied;
 use crate::apps::{self, Apps, Status};
 use crate::brave;
 use crate::choices::{Choices, list_of};
+use crate::findings::{self, PUSH_STEP, Remedies, Why, push_step};
 use crate::fonts;
 use crate::fresh::TOOLS;
 use crate::git;
+use crate::github::{GH_KEY_SCOPES, gh_can_add_keys};
 use crate::install;
 use crate::links;
 use crate::paths::Paths;
@@ -30,14 +32,11 @@ use crate::snapshot;
 use crate::step::{Ctx, have, output, works};
 use crate::style::Style;
 use crate::typography::{self as ty, Off};
-use crate::ui::{
-    self, Answer, Event, FixStep, Fixing, Mark, Outcome, Question, Rank, StepName, Ui,
-};
+use crate::ui::{self, Answer, Event, FixStep, Fixing, Outcome, Question, StepName, Ui};
 use dot_privileged::{AptAction, Op};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -77,10 +76,6 @@ pub enum Fix {
     Save,
     Push,
 }
-
-/// The GitHub CLI's scopes that can add SSH keys to your account: dot ssh needs them
-/// briefly. Left in place, a leaked gh token could add someone else's key.
-pub const GH_KEY_SCOPES: &str = "admin:public_key,admin:ssh_signing_key";
 
 /// Added by Ubuntu itself (language support adds dictionaries for your languages).
 const UBUNTU_AUTO_PACKAGES: &[&str] = &[
@@ -454,91 +449,65 @@ pub fn repo_state(dir: &Path) -> String {
     s.join(" and ")
 }
 
-/// The GitHub CLI's sign-in: Some(true) if it can add SSH keys, Some(false) if not, None if
-/// gh isn't signed in.
-pub fn gh_can_add_keys() -> Option<bool> {
-    if !have("gh") || !works("gh", &["auth", "status"]) {
-        return None;
-    }
-    let headers = output("gh", &["api", "-i", "user"]).unwrap_or_default();
-    let scopes = headers
-        .lines()
-        .find(|l| l.to_ascii_lowercase().starts_with("x-oauth-scopes:"))
-        .unwrap_or_default()
-        .to_owned();
-    Some(scopes.contains("admin:public_key") || scopes.contains("admin:ssh_signing_key"))
-}
-
 // --- The check ---------------------------------------------------------------------------
 
-/// Why a problem matters: the sentence the terminal prints, and, when that one has
-/// developer's words in it, the plain sentence the window's Plain mode shows instead.
-/// It also says how much the problem matters: most can wait.
-#[derive(Clone, Copy)]
-struct Why<'a> {
-    text: &'a str,
-    plain: Option<&'a str>,
-    rank: Rank,
-}
-
-impl<'a> Why<'a> {
-    /// A sentence for the terminal, and its plain twin for Plain mode.
-    const fn both(text: &'a str, plain: &'a str) -> Why<'a> {
-        Why {
-            text,
-            plain: Some(plain),
-            rank: Rank::CanWait,
-        }
-    }
-
-    /// One sentence for both.
-    const fn one(text: &'a str) -> Why<'a> {
-        Why {
-            text,
-            plain: None,
-            rank: Rank::CanWait,
-        }
-    }
-
-    /// You could lose work, or can't save, until it's fixed.
-    const fn important(self) -> Why<'a> {
-        Why {
-            rank: Rank::Important,
-            ..self
-        }
-    }
-
-    /// An extra: fine to leave.
-    const fn nice(self) -> Why<'a> {
-        Why {
-            rank: Rank::Nice,
-            ..self
-        }
-    }
-}
-
-impl<'a> From<&'a str> for Why<'a> {
-    fn from(text: &'a str) -> Why<'a> {
-        Why::one(text)
-    }
-}
-
-/// What a full check found, for the fixes after it.
-struct Found<'a> {
-    paths: &'a Paths,
-    ui: &'a dyn Ui,
-    problems: usize,
-    /// Each fix's ✘ lines (text, plain title, whether a developer's), shown before it's
-    /// offered.
-    why: BTreeMap<Fix, Vec<(String, String, bool)>>,
+/// What the check found that only Ubuntu's fixes need.
+struct Here {
     missing_tools: Vec<String>,
     brave_missing: Vec<(String, String)>,
     app_tag: String,
     /// For a kernel without the NVIDIA module: the newest other kernel with one, and
     /// whether Ubuntu has published this one's.
     nvidia: (String, bool),
-    /// True while the rows are a developer's only (the "dev" choice's).
-    dev: bool,
+}
+
+type Found<'a> = findings::Found<'a, Here>;
+type Fixes<'a> = findings::Fixes<'a, Here>;
+
+impl Remedies for Here {
+    type Fix = Fix;
+
+    fn hint(&self, paths: &Paths, fix: Fix) -> String {
+        match fix {
+            Fix::Tools => format!("sudo apt install {}", self.missing_tools.join(" ")),
+            Fix::Apps => "dot apps".into(),
+            Fix::Install => "dot install".into(),
+            Fix::Ssh => "dot ssh".into(),
+            Fix::Sources => "dot upgrade --sources-only".into(),
+            Fix::App => format!("bash {}/scripts/install-app.sh", paths.tilde(&paths.dotfiles)),
+            Fix::Backups => "open Backups: connect where to back up (Google Drive), turn on Back Up Automatically, then dot push".into(),
+            Fix::Save | Fix::Push => "dot push".into(),
+            Fix::Pull => "dot pull".into(),
+            Fix::Restart => "restart, and with Secure Boot, enrol the key on the blue MOK screen".into(),
+            Fix::NvidiaKernel => {
+                let (old, ready) = &self.nvidia;
+                if *ready {
+                    "Ubuntu has it now: sudo apt update && sudo apt full-upgrade, then restart".into()
+                } else {
+                    let old = if old.is_empty() { "the previous kernel" } else { old };
+                    format!("Ubuntu hasn't published it yet. Meanwhile start {old} (boot menu: Advanced options for Ubuntu), later run sudo apt update && sudo apt full-upgrade")
+                }
+            }
+            Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
+            Fix::BraveExt => "the fixes open their Chrome Web Store pages in Brave, to add them".into(),
+        }
+    }
+
+    fn plain_hint(&self, fix: Fix) -> Option<&'static str> {
+        plain_hint(fix, self.nvidia.1)
+    }
+
+    fn step(&self, fix: Fix) -> Option<FixStep> {
+        fix_step(fix)
+    }
+
+    fn step_name(&self, title: &str) -> StepName {
+        step_name(title)
+    }
+
+    fn fixing(&self, fix: Fix, found: &[(String, String, bool)], hint: String) -> Fixing {
+        plain(fix, found, hint)
+    }
 }
 
 /// What to do for a fix that has no button, in plain words: None for a fix with one.
@@ -573,157 +542,6 @@ fn plain_app(e: &apps::Entry) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
-}
-
-impl Found<'_> {
-    fn section(&self, title: &str) {
-        self.ui.event(Event::Section(title.into()));
-    }
-
-    fn ok(&self, text: impl Into<String>, plain: &str) {
-        self.ui.event(Event::Check {
-            mark: Mark::Ok,
-            text: text.into(),
-            why: None,
-            plain_why: None,
-            fix: None,
-            plain: plain.into(),
-            plain_fix: None,
-            dev: self.dev,
-            rank: Rank::default(),
-            step: None,
-        });
-    }
-
-    fn info(&self, text: impl Into<String>, plain: &str) {
-        self.ui.event(Event::Check {
-            mark: Mark::Info,
-            text: text.into(),
-            why: None,
-            plain_why: None,
-            fix: None,
-            plain: plain.into(),
-            plain_fix: None,
-            dev: self.dev,
-            rank: Rank::default(),
-            step: None,
-        });
-    }
-
-    /// A ✘ line, with why it matters in a plain sentence. The fix is shown and collected
-    /// for the fixes.
-    fn bad<'w>(
-        &mut self,
-        text: impl Into<String>,
-        plain: impl Into<String>,
-        why: impl Into<Why<'w>>,
-        fix: Option<Fix>,
-    ) {
-        let why = why.into();
-        let text = text.into();
-        let plain = plain.into();
-        let hint = fix.map(|f| self.hint(f));
-        let plain_fix = fix
-            .and_then(|f| plain_hint(f, self.nvidia.1))
-            .map(str::to_owned);
-        if let Some(f) = fix {
-            self.why
-                .entry(f)
-                .or_default()
-                .push((text.clone(), plain.clone(), self.dev));
-        }
-        self.problems += 1;
-        let step = fix.and_then(fix_step);
-        self.ui.event(Event::Check {
-            mark: Mark::Bad,
-            text,
-            why: Some(why.text.into()),
-            plain_why: why.plain.map(str::to_owned),
-            fix: hint,
-            plain,
-            plain_fix,
-            dev: self.dev,
-            rank: why.rank,
-            step,
-        });
-    }
-
-    /// Something you may set up or not: not a problem, and not fixed by the fixes, but it
-    /// says what sets it up (the window shows that as a button).
-    fn optional<'w>(
-        &self,
-        text: impl Into<String>,
-        plain: &str,
-        why: impl Into<Why<'w>>,
-        fix: Fix,
-    ) {
-        let why = why.into();
-        self.ui.event(Event::Check {
-            mark: Mark::Info,
-            text: text.into(),
-            why: Some(why.text.into()),
-            plain_why: why.plain.map(str::to_owned),
-            fix: Some(self.hint(fix)),
-            plain: plain.into(),
-            plain_fix: plain_hint(fix, self.nvidia.1).map(str::to_owned),
-            dev: self.dev,
-            rank: Rank::default(),
-            step: None,
-        });
-    }
-
-    /// ok if nothing's missing, else one ✘ line, with why it matters.
-    fn missing<'w>(
-        &mut self,
-        what: &str,
-        plain_ok: &str,
-        plain_bad: &str,
-        why: impl Into<Why<'w>>,
-        fix: Fix,
-        items: &[String],
-    ) {
-        if items.is_empty() {
-            self.ok(what, plain_ok);
-        } else {
-            self.bad(
-                format!("{what}: missing {}", items.join(" ")),
-                plain_bad,
-                why,
-                Some(fix),
-            );
-        }
-    }
-
-    /// What fixes it, as the ✘ line shows it.
-    fn hint(&self, fix: Fix) -> String {
-        match fix {
-            Fix::Tools => format!("sudo apt install {}", self.missing_tools.join(" ")),
-            Fix::Apps => "dot apps".into(),
-            Fix::Install => "dot install".into(),
-            Fix::Ssh => "dot ssh".into(),
-            Fix::Sources => "dot upgrade --sources-only".into(),
-            Fix::App => format!("bash {}/scripts/install-app.sh", self.paths.tilde(&self.paths.dotfiles)),
-            Fix::Backups => "open Backups: connect where to back up (Google Drive), turn on Back Up Automatically, then dot push".into(),
-            Fix::Save | Fix::Push => "dot push".into(),
-            Fix::Pull => "dot pull".into(),
-            Fix::Restart => "restart, and with Secure Boot, enrol the key on the blue MOK screen".into(),
-            Fix::NvidiaKernel => {
-                let (old, ready) = &self.nvidia;
-                if *ready {
-                    "Ubuntu has it now: sudo apt update && sudo apt full-upgrade, then restart".into()
-                } else {
-                    let old = if old.is_empty() { "the previous kernel" } else { old };
-                    format!("Ubuntu hasn't published it yet. Meanwhile start {old} (boot menu: Advanced options for Ubuntu), later run sudo apt update && sudo apt full-upgrade")
-                }
-            }
-            Fix::GhKeys => format!("gh auth refresh -h github.com --remove-scopes {GH_KEY_SCOPES}"),
-            Fix::BraveExt => "the fixes open their Chrome Web Store pages in Brave, to add them".into(),
-        }
-    }
-
-    fn has(&self, fix: Fix) -> bool {
-        self.why.contains_key(&fix)
-    }
 }
 
 fn chosen_entry(choices: &Choices, choice: &str) -> bool {
@@ -771,7 +589,7 @@ pub fn app_update(paths: &Paths) -> Option<(String, String)> {
 /// and not older than the release pinned in dist/app.pin (dot pull can bring a newer pin)?
 fn check_app(f: &mut Found) {
     f.section("The dot app");
-    f.app_tag = pinned_app(f.paths);
+    f.here.app_tag = pinned_app(f.paths);
     if let Some((_, short)) = installed_app() {
         match app_update(f.paths) {
             Some((short, pinned)) => f.bad(
@@ -865,12 +683,12 @@ fn check_links(f: &mut Found, choices: &Choices) {
 
 fn check_tools(f: &mut Found, choices: &Choices) {
     f.section("Terminal tools");
-    f.missing_tools = TOOLS
+    f.here.missing_tools = TOOLS
         .iter()
         .filter(|t| !apps::installed(t))
         .map(|t| (*t).to_owned())
         .collect();
-    let missing = f.missing_tools.clone();
+    let missing = f.here.missing_tools.clone();
     f.missing(
         &format!("{} tools installed", TOOLS.len()),
         "The terminal tools are installed",
@@ -1129,7 +947,7 @@ fn check_apps(f: &mut Found, choices: &Choices) {
                         .is_some_and(|c| c.starts_with(|ch: char| ch.is_ascii_digit()))
                 })
         });
-        f.nvidia = (old, ready);
+        f.here.nvidia = (old, ready);
         f.bad(
             format!("no NVIDIA driver module for this kernel ({kernel}) yet, so the NVIDIA card isn't used"),
             "The NVIDIA graphics card isn't used yet",
@@ -1163,7 +981,7 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
     };
     if have("flatpak") {
         let apps = choices.chosen_from(&list("flatpaks.txt"), "flatpak:");
-        let there = crate::step::flatpak_apps();
+        let there = crate::apps::flatpak_apps();
         let missing: Vec<String> = apps
             .iter()
             .filter(|a| !there.contains(a))
@@ -1181,8 +999,8 @@ fn check_flatpaks(f: &mut Found, choices: &Choices, enabled: Option<String>) {
         }
     } else if choices.chosen_any("flatpak:") {
         // (It's one of the terminal tools too, so it's usually there already.)
-        if !f.missing_tools.iter().any(|t| t == "flatpak") {
-            f.missing_tools.push("flatpak".into());
+        if !f.here.missing_tools.iter().any(|t| t == "flatpak") {
+            f.here.missing_tools.push("flatpak".into());
         }
         f.bad(
             "flatpak isn't installed",
@@ -1342,7 +1160,7 @@ fn check_typography(f: &mut Found, choices: &Choices) {
         && have("flatpak")
         && let Some(conf) = &fonts_conf
     {
-        let apps = crate::step::flatpak_apps();
+        let apps = crate::apps::flatpak_apps();
         let off: Vec<String> = apps
             .iter()
             .filter(|a| {
@@ -1738,9 +1556,14 @@ fn check_saved(f: &mut Found, choices: &Choices, repos: &[PathBuf], snapshots: &
         let prefs = paths
             .home
             .join(".config/BraveSoftware/Brave-Origin/Default/Preferences");
-        f.brave_missing = brave::missing(&saved, &prefs).unwrap_or_default();
-        if !f.brave_missing.is_empty() {
-            let names: Vec<&str> = f.brave_missing.iter().map(|(_, n)| n.as_str()).collect();
+        f.here.brave_missing = brave::missing(&saved, &prefs).unwrap_or_default();
+        if !f.here.brave_missing.is_empty() {
+            let names: Vec<&str> = f
+                .here
+                .brave_missing
+                .iter()
+                .map(|(_, n)| n.as_str())
+                .collect();
             f.bad(
                 format!(
                     "Brave extensions you saved that aren't added here: {}",
@@ -1951,11 +1774,13 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
         ui,
         problems: 0,
         why: BTreeMap::new(),
-        missing_tools: Vec::new(),
-        brave_missing: Vec::new(),
-        app_tag: String::new(),
-        nvidia: (String::new(), false),
         dev: false,
+        here: Here {
+            missing_tools: Vec::new(),
+            brave_missing: Vec::new(),
+            app_tag: String::new(),
+            nvidia: (String::new(), false),
+        },
     };
     std::thread::scope(|scope| {
         // The slowest look, which changes nothing and asks nothing, started now and taken
@@ -2036,124 +1861,6 @@ pub fn run(paths: &Paths, ui: &dyn Ui, root: &Root, o: &Options) -> u8 {
 }
 
 // --- The fixes -------------------------------------------------------------------------
-
-struct Fixes<'a> {
-    f: &'a Found<'a>,
-    s: &'a Style,
-    results: Vec<(String, Outcome, u64)>,
-    /// The next step's place in the plan (its id: the window lights up that row).
-    next: usize,
-}
-
-impl Fixes<'_> {
-    fn text(&self, t: impl Into<String>) {
-        self.f.ui.event(Event::Text(t.into()));
-    }
-
-    fn next_id(&mut self) -> String {
-        self.next += 1;
-        (self.next - 1).to_string()
-    }
-
-    /// The ✘ lines a fix fixes. The window gets them with the step's question in plain
-    /// words, which it asks in their place.
-    fn why(&self, fix: Fix) {
-        let found = self.f.why.get(&fix).cloned().unwrap_or_default();
-        let lines: Vec<String> = found.iter().map(|(text, _, _)| text.clone()).collect();
-        if self.f.ui.captures_output() {
-            self.f
-                .ui
-                .event(Event::Fixing(plain(fix, &found, self.f.hint(fix))));
-            return;
-        }
-        if lines.is_empty() {
-            return;
-        }
-        let s = self.s;
-        let mut out = vec![format!("    {}This fixes:{}", s.dim, s.n)];
-        out.extend(lines.iter().map(|l| format!("      {}✘{} {l}", s.err, s.n)));
-        self.text(out.join("\n"));
-    }
-
-    /// One fix as its own step: shows what it would change, then asks (`default`: what
-    /// Enter means). No skips it.
-    fn step(
-        &mut self,
-        title: &str,
-        question: &str,
-        yes: &'static str,
-        default: bool,
-        preview: impl FnOnce(&Self),
-        run: impl FnOnce(&Self) -> Result<(), String>,
-    ) -> bool {
-        let ui = self.f.ui;
-        let id = self.next_id();
-        ui.event(Event::Begin {
-            id: id.clone(),
-            label: title.into(),
-            plain: step_name(title).plain,
-        });
-        let start = Instant::now();
-        preview(self);
-        let yes = ui.ask(Question::YesNo {
-            text: question.into(),
-            yes,
-            no: "Skip",
-            default,
-        }) == Answer::Yes;
-        let outcome = if !yes {
-            Outcome::Skipped("you chose not to".into())
-        } else {
-            match run(self) {
-                Ok(()) => Outcome::Done,
-                Err(why) => Outcome::Failed(why),
-            }
-        };
-        let done = outcome == Outcome::Done;
-        ui.event(Event::End {
-            id: id.clone(),
-            outcome: outcome.clone(),
-        });
-        self.results
-            .push((title.into(), outcome, start.elapsed().as_secs()));
-        done
-    }
-
-    /// A fix that needs a terminal (a browser sign-in, or sudo's password), in the window:
-    /// skipped, saying where to do it instead. True if it was.
-    fn terminal_only(&mut self, fix: Fix, title: &str, instead: &str) -> bool {
-        let ui = self.f.ui;
-        if !ui.captures_output() {
-            return false;
-        }
-        let id = self.next_id();
-        ui.event(Event::Begin {
-            id: id.clone(),
-            label: title.into(),
-            plain: step_name(title).plain,
-        });
-        self.why(fix);
-        let outcome = Outcome::Skipped(format!("it needs a terminal: {instead}"));
-        ui.event(Event::End {
-            id: id.clone(),
-            outcome: outcome.clone(),
-        });
-        self.results.push((title.into(), outcome, 0));
-        true
-    }
-
-    fn run_command(&self, c: Command) -> Result<(), String> {
-        match ui::run(self.f.ui, c) {
-            Ok(st) if st.success() => Ok(()),
-            Ok(st) => Err(format!("exit code {}", st.code().unwrap_or(1))),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
-    fn warn(&self, text: impl Into<String>) {
-        self.f.ui.event(Event::Warn(text.into()));
-    }
-}
 
 /// A fix step's question, what it does and what it shows while it runs, in words with no
 /// command, path or file name in them: for the window's Plain mode. A fix that runs in a
@@ -2386,7 +2093,6 @@ const STEPS: [(Fix, &str, &str); 11] = [
     (Fix::GhKeys, "gh-keys", GH_KEYS_STEP),
     (Fix::Save, "save", "Snapshots"),
 ];
-const PUSH_STEP: &str = "Save to GitHub";
 
 /// The Fix page's step that fixes a problem with this fix, or none for a restart or a kernel
 /// Ubuntu hasn't published, which the fixes only say.
@@ -2402,31 +2108,6 @@ fn fix_step(fix: Fix) -> Option<FixStep> {
         // These only open something: what's left is up to you.
         yours: matches!(fix, Fix::BraveExt | Fix::Backups),
     })
-}
-
-fn push_step() -> FixStep {
-    FixStep {
-        key: "push",
-        order: STEPS.len() as u8,
-        name: StepName::new(PUSH_STEP),
-        yours: false,
-    }
-}
-
-/// The steps the Fix page runs for these problems' steps, in its order, once each: after the
-/// snapshots are refreshed it saves to GitHub too.
-pub fn fix_plan<'a>(steps: impl IntoIterator<Item = &'a FixStep>) -> Vec<FixStep> {
-    let mut plan: Vec<FixStep> = Vec::new();
-    for s in steps {
-        if !plan.iter().any(|p| p.key == s.key) {
-            plan.push(s.clone());
-        }
-    }
-    if plan.iter().any(|p| p.key == "save") && !plan.iter().any(|p| p.key == "push") {
-        plan.push(push_step());
-    }
-    plan.sort_by_key(|p| p.order);
-    plan
 }
 
 /// A fix step's name for the window: its plain words when the title has a command in it.
@@ -2518,7 +2199,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         );
     }
     if f.has(Fix::Tools) {
-        let tools = f.missing_tools.clone();
+        let tools = f.here.missing_tools.clone();
         x.step(
             "Terminal tools",
             &format!("Install {}?", tools.join(" ")),
@@ -2574,10 +2255,10 @@ fn fix(f: &Found, root: &Root, s: &Style) {
             ),
         )
     {
-        let tag = if f.app_tag.is_empty() {
+        let tag = if f.here.app_tag.is_empty() {
             "none pinned"
         } else {
-            &f.app_tag
+            &f.here.app_tag
         };
         x.step(
             APP_STEP,
@@ -2627,7 +2308,7 @@ fn fix(f: &Found, root: &Root, s: &Style) {
         );
     }
     if f.has(Fix::BraveExt) {
-        let missing = f.brave_missing.clone();
+        let missing = f.here.brave_missing.clone();
         x.step(
             "Brave extensions",
             "Open their Chrome Web Store pages in Brave?",
@@ -2861,6 +2542,8 @@ fn open_detached(program: &str, args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::findings::fix_plan;
+    use crate::ui::{Mark, Rank};
 
     /// Every fix the window asks has its question in plain words and says what it does.
     /// The ones it runs say what they're doing, and the ones that only open something say
@@ -3159,11 +2842,13 @@ Package files:
             ui: &ui,
             problems: 0,
             why: BTreeMap::new(),
-            missing_tools: vec![],
-            brave_missing: vec![],
-            app_tag: String::new(),
-            nvidia: (String::new(), false),
             dev: false,
+            here: Here {
+                missing_tools: vec![],
+                brave_missing: vec![],
+                app_tag: String::new(),
+                nvidia: (String::new(), false),
+            },
         };
         f.missing(
             "Fonts",
@@ -3552,11 +3237,13 @@ Package files:
             ui: &ui,
             problems: 0,
             why: BTreeMap::new(),
-            missing_tools: vec![],
-            brave_missing: vec![],
-            app_tag: String::new(),
-            nvidia: (String::new(), true),
             dev: true,
+            here: Here {
+                missing_tools: vec![],
+                brave_missing: vec![],
+                app_tag: String::new(),
+                nvidia: (String::new(), true),
+            },
         };
         f.bad("a", "A", "Why.", Some(Fix::NvidiaKernel));
         f.bad("b", "B", "Why.", Some(Fix::Install));
@@ -3640,11 +3327,13 @@ Package files:
             ui: &ui,
             problems: 2,
             why,
-            missing_tools: vec![],
-            brave_missing: vec![],
-            app_tag: String::new(),
-            nvidia: (String::new(), false),
             dev: false,
+            here: Here {
+                missing_tools: vec![],
+                brave_missing: vec![],
+                app_tag: String::new(),
+                nvidia: (String::new(), false),
+            },
         };
         fix(
             &f,
@@ -3764,11 +3453,13 @@ Package files:
             ui: &ui,
             problems: 11,
             why,
-            missing_tools: vec!["bat".to_owned()],
-            brave_missing: vec![],
-            app_tag: String::new(),
-            nvidia: (String::new(), false),
             dev: false,
+            here: Here {
+                missing_tools: vec!["bat".to_owned()],
+                brave_missing: vec![],
+                app_tag: String::new(),
+                nvidia: (String::new(), false),
+            },
         };
         fix(
             &f,
@@ -3794,11 +3485,13 @@ Package files:
             ui: &ui,
             problems: 0,
             why: BTreeMap::new(),
-            missing_tools: vec![],
-            brave_missing: vec![],
-            app_tag: String::new(),
-            nvidia: (String::new(), false),
             dev: false,
+            here: Here {
+                missing_tools: vec![],
+                brave_missing: vec![],
+                app_tag: String::new(),
+                nvidia: (String::new(), false),
+            },
         };
         f.bad(
             "ONLYOFFICE: missing",
