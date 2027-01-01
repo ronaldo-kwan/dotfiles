@@ -15,6 +15,7 @@ use crate::brave;
 use crate::choices::Choices;
 use crate::claude;
 use crate::paths::Paths;
+pub use crate::save::Written;
 use crate::step::{have, output, unfill_home};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -93,17 +94,6 @@ fn replace(file: &Path, text: &[u8]) -> std::io::Result<()> {
     let new = PathBuf::from(format!("{}.new", file.display()));
     std::fs::write(&new, text)?;
     std::fs::rename(&new, file)
-}
-
-/// How [`write`] went.
-#[derive(Debug)]
-pub struct Written {
-    /// Err if a snapshot couldn't be written (it's left as it was), saying which. The others
-    /// are written anyway.
-    pub result: Result<(), String>,
-    /// Left as saved, because another computer's version isn't applied here yet
-    /// ([`applied`]): by their path in setup/.
-    pub waiting: Vec<&'static str>,
 }
 
 /// Writes every snapshot into `dir` (a setup folder), but those another computer changed that

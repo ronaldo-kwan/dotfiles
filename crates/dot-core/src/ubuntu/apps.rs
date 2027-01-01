@@ -1850,6 +1850,24 @@ fn steam_shortcut_ok(text: &str) -> bool {
     has_desktop_entry(text) && steam_for_nvidia(text) == text
 }
 
+/// The Flatpak apps installed (for you and for everyone), by ID: one `flatpak list` in
+/// place of a `flatpak info` for each app.
+pub fn flatpak_apps() -> Vec<String> {
+    Command::new("flatpak")
+        .args(["list", "--app", "--columns=application"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Is this apt package installed? A pattern with * ("nvidia-driver-*") means any package it
 /// matches, and name:arch (libnvidia-gl-595:i386) works too.
 pub fn installed(pattern: &str) -> bool {

@@ -67,10 +67,10 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | File | What it is |
 |---|---|
 | `bootstrap.sh` | The one command for a fresh Ubuntu: installs git and gh, downloads the repo, installs the dot app pinned in `dist/app.pin` and starts `dot fresh` |
-| `crates/dot-core/src/fresh.rs` | `dot fresh`: sets up a freshly installed Ubuntu in one go: system and firmware update, tools (the Flatpak apps start installing in the background there), then the two below, and a restart that waits for any other software update to finish |
-| `crates/dot-core/src/install.rs` | `dot install`: configs, fonts, Flatpak apps, extensions, settings, the secret check and the reminder (no sudo) |
-| `crates/dot-core/src/apps.rs` | `dot apps`: apps from their makers' sources (each source added and checked, then all their packages installed in one go), the NVIDIA driver, Steam on the NVIDIA card, weekly updates, monthly clean-up, Snap Firefox removal (as root, through the app's root helper) |
-| `crates/dot-core/src/upgrade.rs` | `dot upgrade`: after upgrading Ubuntu to a new release, switches app update sources back on and puts everything back |
+| `crates/dot-core/src/ubuntu/fresh.rs` | `dot fresh`: sets up a freshly installed Ubuntu in one go: system and firmware update, tools (the Flatpak apps start installing in the background there), then the two below, and a restart that waits for any other software update to finish |
+| `crates/dot-core/src/ubuntu/install.rs` | `dot install`: configs, fonts, Flatpak apps, extensions, settings, the secret check and the reminder (no sudo) |
+| `crates/dot-core/src/ubuntu/apps.rs` | `dot apps`: apps from their makers' sources (each source added and checked, then all their packages installed in one go), the NVIDIA driver, Steam on the NVIDIA card, weekly updates, monthly clean-up, Snap Firefox removal (as root, through the app's root helper) |
+| `crates/dot-core/src/ubuntu/upgrade.rs` | `dot upgrade`: after upgrading Ubuntu to a new release, switches app update sources back on and puts everything back |
 | `scripts/install-app.sh` | Installs the pinned dot app on a computer set up before it (`dot` offers it there, and `dot check` when the app is older than the pin) |
 
 ### Everyday
@@ -78,14 +78,14 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | File | What it is |
 |---|---|
 | `dot` | Runs the dot app (`/usr/bin/dotfiles`) with what you typed. `.bashrc`'s `dot()` runs the app directly and adds `dot cd`. This file is for a computer without the app yet: it offers to install the pinned release first |
-| `crates/dot-core/src/check.rs` | The health check (`dot check`), and its fixes, and `--notify` is the weekly reminder |
+| `crates/dot-core/src/ubuntu/check.rs` | The health check (`dot check`): what it looks at and what each fix does, and `--notify` is the weekly reminder |
 | `crates/dot-core/src/ssh.rs` | `dot ssh`: SSH key, signed commits, adding the key to GitHub |
 | `crates/dot-core/src/applied.rs` | Which version of each saved setting this computer last applied or saved, so `dot push` doesn't undo another computer's |
-| `crates/dot-core/src/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
+| `crates/dot-core/src/ubuntu/snapshot.rs` | `dot push`: writes the snapshots in `setup/` (the desktop settings, `apps/` and the lists) |
 | `scripts/test-scripts.sh` | Quick checks of the scripts that stay scripts: `dot`, `bootstrap.sh`, `install-app.sh`, the git hooks, the website's build, the VM test and `see-window.sh`, in four groups at once (a few seconds). GitHub's checks and the checks before each push run it |
 | `docs/brave-phone.md` | How to set Brave on Android the same as the laptop (a phone can't get it from the dotfiles) |
 | `docs/use-it-yourself.md` | How to fork this setup and make it yours |
-| `crates/dot-core/src/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
+| `crates/dot-core/src/ubuntu/brave.rs` | Saves and puts back Brave Origin's own settings: an allowlist from its profile (and its content filtering, from `Local State`), never the account, tabs or per-site parts (used by `dot push`, `dot install`, `dot apps` and `dot check`) |
 | `scripts/lint.sh` | Looks for mistakes in the scripts without running them: syntax, `shellcheck` (every script at once), `pyflakes`, `node --check` and ESLint, and for em dashes and semicolons in the project's writing. GitHub's checks run it, and so do the checks before a push that changes scripts |
 | `scripts/no-semicolons.py` | Finds semicolons in the docs, comments and messages, leaving alone the ones code needs. `scripts/lint.sh` runs it |
 | `scripts/see-window.sh` | Shows the dot app's window in a web browser (GTK's Broadway backend, at `http://127.0.0.1:8085`), with a scratch home and a scratch clone of the dotfiles, so this desktop is left alone. `--dry-run` prints what it would run ([how](maintenance.md#the-rust-app)) |
@@ -94,6 +94,21 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `scripts/pin-release.sh` | Pins a release's .deb in `dist/app.pin`, after checking it, so new computers get that one ([how](maintenance.md#releases)) |
 | `scripts/test-desktop.sh` | Loads the saved desktop settings and checks each one, and only runs in GitHub's checks (it changes desktop settings) |
 | `scripts/test-vm.sh` | `dot vm`: tests the whole setup like a new computer, in a GNOME Boxes virtual machine: a fresh Ubuntu, the website's command, the restart, then `dot check`. Keeps apt's downloads on a cache disk between tests, so later ones take about 7 minutes ([how](maintenance.md#a-test-in-a-virtual-machine)) |
+
+### The dot app's code
+
+The modules at the top of `crates/dot-core/src/` use nothing of Ubuntu's ([where new code goes](maintenance.md#the-rust-app)).
+
+| File or folder | What it is |
+|---|---|
+| `crates/dot-core/src/ubuntu/` | What drives Ubuntu's own tools: apt, Flatpak, GNOME, systemd |
+| `crates/dot-core/src/os/` | What differs between operating systems: running a file, permissions, process groups, file stamps, the home folder |
+| `crates/dot-core/src/window/` | What the window says, counts and sorts, without its toolkit |
+| `crates/dot-core/src/findings.rs` | Collects what a check finds, and runs its fixes |
+| `crates/dot-core/src/steps.rs` | Runs setup steps, and holds the ones every system shares |
+| `crates/dot-core/src/save.rs` | `dot push`: saving to GitHub |
+| `crates/dot-core/src/app.rs` | One app as the Apps page shows it |
+| `crates/dot-core/src/github.rs` | The GitHub CLI's permission to add SSH keys |
 
 ## Snapshots (`setup/`)
 

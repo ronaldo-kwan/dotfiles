@@ -4,40 +4,28 @@
 //! command-line tools) with the GNOME extensions. A Filter lays them out by category or by where they come from, one heading
 //! each. Each row has one button, as an icon: download it, or remove it (it asks first), and
 //! dot_core::applist works out what they change, and only this computer changes. Clicking
-//! an app opens its details in a dialog (crate::details), with the same button. Nothing
+//! an app opens its details in a dialog (dot_core::details), with the same button. Nothing
 //! here warns: what needs doing shows on the Health page. Downloading an app from apt goes
 //! through dot apps' own page (one app), and removing happens here, with a spinner in the row,
 //! and the list is read again after each.
 
-use crate::mode::Mode;
-use crate::native::Kind;
-use crate::{Ui, details, words};
+use crate::Ui;
 use adw::prelude::*;
 use dot_core::applist::{self, Action, App, Category, Lists, Shelf, Source, State};
-use dot_core::plain::is_plain;
 use dot_core::root::Root;
-use dot_core::ui::{Event, Recorder};
+use dot_core::ui::Recorder;
+use dot_core::window::apps::{
+    Extension, Layout, Look, SearchName, addon_about, addon_look, app_stand_in, display_about,
+    display_name, done_text, extension_about, extension_look, extension_name, failure_text,
+    flatpak_stays, heading_note, installed_count, quiet_tag, shown, state_about, with_output,
+};
+use dot_core::window::command::Kind;
+use dot_core::window::details;
+use dot_core::window::mode::Mode;
+use dot_core::window::words;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-/// What the sidebar's search knows of an app, add-on or extension: its name as the window's
-/// mode shows it, what it is, and its page ("apps", "addons"). `hidden_in_plain`: whether
-/// Plain leaves it out (see `shown`).
-pub(crate) struct SearchName {
-    pub(crate) name: String,
-    pub(crate) kind: &'static str,
-    pub(crate) page: &'static str,
-    pub(crate) hidden_in_plain: bool,
-    pub(crate) look: Look,
-}
-
-/// A search result's picture: an app's own icon, or a coloured tile with a symbol.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Look {
-    Icon(String),
-    Tile(&'static str, &'static str),
-}
 
 /// A search result's picture, small enough for the sidebar: an app's own icon when the
 /// theme has it, else a tile.
@@ -64,58 +52,6 @@ pub(crate) fn small_tile(look: (&str, &str)) -> gtk::Box {
         image.set_pixel_size(16);
     }
     t
-}
-
-/// An add-on's icon and its tile's colour, from what it is: its package and the list's
-/// comment ("codecs and Microsoft fonts"), or a terminal for a command-line tool.
-pub(crate) fn addon_look(app: &App) -> (&'static str, &'static str) {
-    if app.category == Category::Tools {
-        return ("utilities-terminal-symbolic", "slate");
-    }
-    look(&format!("{} {}", app.id, app.about), ADDON_LOOKS)
-}
-
-/// A GNOME extension's icon and its tile's colour, from its name and description.
-fn extension_look(e: &Extension) -> (&'static str, &'static str) {
-    look(&format!("{} {}", e.name, e.about), EXTENSION_LOOKS)
-}
-
-type Looks = &'static [(&'static [&'static str], &'static str, &'static str)];
-
-/// (words, icon, colour), the first that matches wins.
-const ADDON_LOOKS: Looks = &[
-    (&["codec"], "applications-multimedia-symbolic", "orange"),
-    (&["sound"], "audio-volume-high-symbolic", "teal"),
-    (
-        &["wallpaper", "background"],
-        "preferences-desktop-wallpaper-symbolic",
-        "purple",
-    ),
-    (
-        &["flathub", "software"],
-        "system-software-install-symbolic",
-        "green",
-    ),
-    (&["font"], "font-x-generic-symbolic", "blue"),
-];
-const EXTENSION_LOOKS: Looks = &[
-    (&["clipboard"], "edit-paste-symbolic", "yellow"),
-    (&["blur"], "applications-graphics-symbolic", "blue"),
-    (&["app grid", "grid"], "view-app-grid-symbolic", "red"),
-    (
-        &["caffeine", "screensaver", "suspend", "awake"],
-        "display-brightness-symbolic",
-        "brown",
-    ),
-];
-
-fn look(text: &str, looks: Looks) -> (&'static str, &'static str) {
-    let text = text.to_lowercase();
-    looks
-        .iter()
-        .find(|(words, _, _)| words.iter().any(|w| text.contains(w)))
-        .map(|(_, icon, colour)| (*icon, *colour))
-        .unwrap_or(("application-x-addon-symbolic", "slate"))
 }
 
 /// The details dialog's tile: an add-on's colour and icon, big.
@@ -150,152 +86,11 @@ pub(crate) fn tile((icon, colour): (&str, &str)) -> gtk::Box {
     tile
 }
 
-/// The first letter in capitals: "the desktop font" → "The desktop font".
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
-
-/// A list comment cut into a Plain title and what's left of it: "Roboto, the desktop font
-/// (Roboto Mono comes from dot install)" → ("Roboto", "The desktop font"). The title ends
-/// at the first comma or bracket. The rest loses its brackets, and is empty when it isn't
-/// plain.
-fn comment_words(comment: &str) -> (String, String) {
-    let end = comment.find([',', '(']).unwrap_or(comment.len());
-    let title = capitalised(comment[..end].trim());
-    let mut rest = String::new();
-    let mut depth = 0;
-    for c in comment[end..].chars() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => rest.push(c),
-            _ => {}
-        }
-    }
-    let rest = rest.trim().trim_matches(',').trim();
-    let rest = capitalised(&rest.split_whitespace().collect::<Vec<_>>().join(" "));
-    let rest = if is_plain(&rest) { rest } else { String::new() };
-    (title, rest)
-}
-
-/// An app's name as the mode shows it. Developer: its name. Plain: for an add-on with no
-/// launcher, whose name is its package (`app.name == app.id`), the start of the list's
-/// comment ("Roboto"), else its name.
-pub(crate) fn display_name(app: &App, mode: Mode) -> String {
-    if mode == Mode::Developer
-        || app.name != app.id
-        || app.about.is_empty()
-        || app.about == app.name
-    {
-        return app.name.clone();
-    }
-    let (title, _) = comment_words(&app.about);
-    if title.is_empty() || !is_plain(&title) {
-        app.name.clone()
-    } else {
-        title
-    }
-}
-
-/// What an app is, under its name in a details dialog (and on an add-on's card in Plain):
-/// the list's comment when it says something else than the name. Plain: the rest of the
-/// comment after its title for a package with no launcher, else the comment when it's
-/// plain, never the package. Empty when there's nothing to say.
-pub(crate) fn display_about(app: &App, mode: Mode) -> String {
-    let said = !app.about.is_empty() && app.about != app.name;
-    match mode {
-        Mode::Developer => {
-            if said {
-                app.about.clone()
-            } else {
-                String::new()
-            }
-        }
-        Mode::Plain if app.name == app.id => {
-            if said {
-                comment_words(&app.about).1
-            } else {
-                String::new()
-            }
-        }
-        Mode::Plain => {
-            if said && is_plain(&app.about) {
-                app.about.clone()
-            } else {
-                String::new()
-            }
-        }
-    }
-}
-
-/// An extension's name as the mode shows it. Developer: its name. Plain: when it is just
-/// the start of its ID ("blur-my-shell"), words: "Blur my shell".
-fn extension_name(e: &Extension, mode: Mode) -> String {
-    if mode == Mode::Developer || Some(e.name.as_str()) != e.uuid.split('@').next() {
-        return e.name.clone();
-    }
-    capitalised(&e.name.replace(['-', '_'], " "))
-}
-
-/// What an extension is: its description. Plain shows it only when it's plain.
-fn extension_about(e: &Extension, mode: Mode) -> String {
-    if mode == Mode::Plain && !is_plain(&e.about) {
-        String::new()
-    } else {
-        e.about.clone()
-    }
-}
-
-/// A GNOME extension from setup/gnome-extensions.txt, and where it stands here.
-#[derive(Clone)]
-struct Extension {
-    uuid: String,
-    name: String,
-    /// Its description's first line.
-    about: String,
-    version: Option<String>,
-    url: Option<String>,
-    /// It has a settings window of its own (prefs.js).
-    prefs: bool,
-    installed: bool,
-    enabled: bool,
-    /// Switched off with the page's switch, for every computer: a "-uuid" line in
-    /// setup/gnome-extensions.txt. dot install downloads it but leaves it off.
-    saved_off: bool,
-}
-
-impl Extension {
-    /// Installed and turned on: nothing to do.
-    fn ok(&self) -> bool {
-        self.installed && self.enabled
-    }
-}
-
 /// What the page shows: the apps and the extensions.
 #[derive(Default)]
 struct Shown {
     apps: Vec<App>,
     extensions: Vec<Extension>,
-}
-
-/// How Group by lays the list out: a heading per kind (category), or per source.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Layout {
-    Category,
-    From,
-}
-
-impl Layout {
-    fn word(self) -> &'static str {
-        match self {
-            Layout::Category => "category",
-            Layout::From => "from",
-        }
-    }
 }
 
 /// A heading's rows, before they're made.
@@ -557,7 +352,7 @@ impl AppsPage {
             async move {
                 let read = gio::spawn_blocking(move || {
                     let facts = applist::read(&paths);
-                    (applist::list(&facts), extensions(&paths))
+                    (applist::list(&facts), dot_core::details::extensions(&paths))
                 })
                 .await;
                 p.loading.set(false);
@@ -1154,7 +949,7 @@ impl AppsPage {
     /// new computers, its package, version, size and updates, and its website. The
     /// button does what the card's does, and closes the dialog first.
     fn show_details(self: &Rc<Self>, app: &App, buttons: &gtk::Box, spinner: &adw::Spinner) {
-        let facts = details::facts(app);
+        let facts = dot_core::details::facts(app);
         let mode = self.ui.mode();
         let name = display_name(app, mode);
         // An app: what kind it is, as on its card. An add-on: what its list says.
@@ -1171,7 +966,7 @@ impl AppsPage {
         };
         let (dialog, body, actions) =
             details_top(&name, &picture, &about, details::chip(app.source));
-        if let Some(launcher) = details::launcher(app, &self.ui.paths.home) {
+        if let Some(launcher) = dot_core::details::launcher(app, &self.ui.paths.home) {
             let open = gtk::Button::builder()
                 .label("Open")
                 .css_classes(["pill"])
@@ -1666,67 +1461,6 @@ impl AppsPage {
     }
 }
 
-/// What the uninstall dialog says about a Flathub app's own settings and files.
-pub(crate) fn flatpak_stays(id: &str, mode: Mode) -> String {
-    match mode {
-        Mode::Plain => "Its settings and files stay, in case you install it again.".to_owned(),
-        Mode::Developer => {
-            format!("Its settings and files in ~/.var/app/{id} stay, in case you install it again.")
-        }
-    }
-}
-
-/// A failure's text for the dialog: (what it says, what goes under Details). Plain keeps
-/// to plain words: text with a path, command or package in it becomes a short line, with
-/// the text itself under Details. Developer shows the text as it is.
-fn failure_text(why: &str, plain: bool) -> (String, Option<String>) {
-    if !plain || dot_core::plain::is_plain(why) {
-        return (why.to_owned(), None);
-    }
-    (
-        "Something went wrong. What happened is under Details.".to_owned(),
-        Some(why.to_owned()),
-    )
-}
-
-/// What happened, for the toast.
-fn done_text(app: &App, action: Action) -> String {
-    let n = &app.name;
-    match action {
-        Action::Install => format!("Downloaded {n}"),
-        Action::Uninstall if app.state == State::Installed => {
-            format!("Removed {n} here: new computers still get it")
-        }
-        Action::Uninstall => format!("Removed {n}"),
-    }
-}
-
-/// The error, with the last lines the root helper said.
-fn with_output(e: String, ui: &Recorder) -> String {
-    let said: Vec<String> = ui
-        .events
-        .lock()
-        .map(|ev| {
-            ev.iter()
-                .filter_map(|e| match e {
-                    Event::Output(l)
-                    | Event::Line(l)
-                    | Event::Changed(l)
-                    | Event::Error(l)
-                    | Event::Warn(l) => Some(l.clone()),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let tail = said[said.len().saturating_sub(6)..].join("\n");
-    if tail.is_empty() {
-        e
-    } else {
-        format!("{e}\n\n{tail}")
-    }
-}
-
 fn busy(buttons: &gtk::Box, spinner: &adw::Spinner, on: bool) {
     buttons.set_visible(!on);
     spinner.set_visible(on);
@@ -1853,62 +1587,6 @@ fn icon_button(action: Action, tip: &str) -> gtk::Button {
     b
 }
 
-/// Under the title: how many are installed, and how many more you can install. Every app
-/// is optional, so it's an offer, not a warning.
-pub(crate) fn installed_count(installed: usize, all: usize) -> String {
-    if all == 0 {
-        return "Nothing here yet.".into();
-    }
-    let more = all - installed;
-    if more == 0 {
-        format!("{installed} installed")
-    } else {
-        format!("{installed} installed · {more} more you can install")
-    }
-}
-
-/// The quiet tag under a card's words: only for what isn't simply here and saved and isn't
-/// shown by its button. Not here yet says nothing: it's faded, with Install.
-fn quiet_tag(s: State) -> Option<&'static str> {
-    match s {
-        State::UninstalledHere => Some("Removed here"),
-        State::OnlyHere => Some("Not saved"),
-        State::Installed | State::Missing => None,
-    }
-}
-
-/// What an add-on is, under its name: Plain, the list's comment after its name. Developer,
-/// the comment, else its package when that isn't its name.
-fn addon_about(app: &App, mode: Mode) -> String {
-    match mode {
-        Mode::Plain => display_about(app, mode),
-        Mode::Developer if !app.about.is_empty() && app.about != app.name => app.about.clone(),
-        Mode::Developer if app.name != app.id => app.id.clone(),
-        Mode::Developer => String::new(),
-    }
-}
-
-/// Tiles for the Storyteller group's rows, which have no icon of their own: (word, icon,
-/// colour).
-const GROUP_TILES: &[(&str, &str, &str)] = &[
-    ("app:storyteller", "audio-headphones-symbolic", "orange"),
-    ("pkg:docker.io", "package-x-generic-symbolic", "blue"),
-    ("pkg:docker-compose-v2", "view-grid-symbolic", "teal"),
-    (applist::TOOLKIT, "video-display-symbolic", "green"),
-];
-
-/// The tile for an app without an icon of its own: the Storyteller group's own, a
-/// terminal for one you use in the terminal (Claude Code), else an app grid.
-fn app_stand_in(app: &App) -> (&'static str, &'static str) {
-    if let Some((_, icon, colour)) = GROUP_TILES.iter().find(|(w, _, _)| *w == app.word) {
-        (icon, colour)
-    } else if app.kind.to_lowercase().contains("terminal") {
-        ("utilities-terminal-symbolic", "slate")
-    } else {
-        ("view-app-grid-symbolic", "slate")
-    }
-}
-
 /// A list of cards, two to a line (one when the window is narrow).
 fn two_a_line() -> gtk::FlowBox {
     gtk::FlowBox::builder()
@@ -1977,294 +1655,5 @@ fn nothing(shelf: Shelf, no_search: bool) -> adw::StatusPage {
             .title(format!("No {what} Found"))
             .description("Nothing here matches the search.")
             .build()
-    }
-}
-
-pub(crate) fn state_about(s: State, mode: Mode) -> &'static str {
-    if mode == Mode::Plain && s == State::UninstalledHere {
-        return "Saved, but uninstalled on this computer: new computers still get it";
-    }
-    match s {
-        State::Installed => "Saved, and on this computer",
-        State::Missing => "Saved, but not on this computer yet",
-        State::UninstalledHere => {
-            "Saved, but uninstalled on this computer (~/.config/dotfiles/choices): new computers still get it"
-        }
-        State::OnlyHere => "On this computer, but not saved: new computers don't get it",
-    }
-}
-
-/// The note under a From heading: today's text in Developer, and in Plain, a sentence that
-/// keeps the meaning without file names.
-pub(crate) fn heading_note(source: Source, mode: Mode) -> Option<&'static str> {
-    if mode == Mode::Developer {
-        return Some(source.about());
-    }
-    Some(match source {
-        Source::Ubuntu => "Packaged and shipped by Ubuntu. New computers get them too",
-        Source::Flathub => "From Flathub. New computers get them too",
-        Source::Other => "From a source you added yourself: a new computer can't get these",
-        Source::Maker | Source::Snap => source.about(),
-        Source::Docker => "Started for you, and kept running in the background",
-    })
-}
-
-/// Whether the app is listed in this mode: Plain leaves out the command-line tools. The
-/// page and the sidebar's search both ask this, so they agree.
-fn shown(app: &App, mode: Mode) -> bool {
-    mode == Mode::Developer || app.category != Category::Tools
-}
-
-/// The saved GNOME extensions, and whether each is installed and on here (none without
-/// gnome-extensions).
-fn extensions(paths: &dot_core::paths::Paths) -> Vec<Extension> {
-    use dot_core::step::{have, output};
-    if !have("gnome-extensions") {
-        return Vec::new();
-    }
-    let text =
-        std::fs::read_to_string(paths.setup().join("gnome-extensions.txt")).unwrap_or_default();
-    // Every saved one, those switched off for every computer ("-uuid") too.
-    let saved: Vec<(String, bool)> = applist::lines(&text)
-        .map(|l| (l.id.to_owned(), l.off))
-        .collect();
-    let installed = output("gnome-extensions", &["list"]).unwrap_or_default();
-    let enabled = output("gnome-extensions", &["list", "--enabled"]).unwrap_or_default();
-    saved
-        .into_iter()
-        .map(|(uuid, saved_off)| {
-            let info = details::extension_info(
-                &output("gnome-extensions", &["info", &uuid]).unwrap_or_default(),
-            );
-            Extension {
-                installed: installed.lines().any(|l| l == uuid),
-                enabled: enabled.lines().any(|l| l == uuid),
-                name: info
-                    .name
-                    .unwrap_or_else(|| uuid.split('@').next().unwrap_or(&uuid).to_owned()),
-                about: info.about.unwrap_or_default(),
-                version: info.version,
-                url: info.url,
-                prefs: info.path.is_some_and(|p| p.join("prefs.js").exists()),
-                saved_off,
-                uuid,
-            }
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        Extension, addon_look, app_stand_in, display_about, display_name, extension_about,
-        extension_look, extension_name, failure_text, heading_note, installed_count, quiet_tag,
-        shown,
-    };
-    use crate::mode::Mode;
-    use dot_core::applist::{App, Category, Source, State};
-    use dot_core::plain::is_plain;
-
-    fn app(category: Category) -> App {
-        App {
-            word: "pkg:x".into(),
-            id: "x".into(),
-            name: "X".into(),
-            about: "X".into(),
-            kind: "Thing".into(),
-            source: Source::Ubuntu,
-            state: State::Installed,
-            installed: true,
-            packages: vec!["x".into()],
-            icon: None,
-            desktop_needs: false,
-            category,
-            elsewhere: false,
-        }
-    }
-
-    #[test]
-    fn failures_are_plain_in_plain() {
-        let raw = "couldn't remove vlc: E: Unable to locate package /usr/bin/vlc";
-        let (body, details) = failure_text(raw, true);
-        assert!(dot_core::plain::is_plain(&body));
-        assert_eq!(details.as_deref(), Some(raw));
-        assert_eq!(failure_text(raw, false), (raw.to_owned(), None));
-        let easy = "The network went away";
-        assert_eq!(failure_text(easy, true), (easy.to_owned(), None));
-    }
-
-    #[test]
-    fn plain_hides_command_line_tools() {
-        let tool = app(Category::Tools);
-        assert!(!shown(&tool, Mode::Plain));
-        assert!(shown(&tool, Mode::Developer));
-        assert!(shown(&app(Category::Codecs), Mode::Plain));
-    }
-
-    #[test]
-    fn from_heading_notes_follow_the_mode() {
-        for s in Source::ALL {
-            assert_eq!(heading_note(s, Mode::Developer), Some(s.about()));
-            assert!(is_plain(heading_note(s, Mode::Plain).unwrap()), "{s:?}");
-        }
-        assert_eq!(
-            heading_note(Source::Other, Mode::Plain),
-            Some("From a source you added yourself: a new computer can't get these")
-        );
-    }
-
-    fn package(id: &str, about: &str) -> App {
-        let mut a = app(Category::Codecs);
-        a.id = id.into();
-        a.name = id.into();
-        a.about = about.into();
-        a
-    }
-
-    #[test]
-    fn plain_names_a_package_by_its_comment() {
-        let a = package(
-            "fonts-roboto",
-            "Roboto, the desktop font (Roboto Mono comes from dot install)",
-        );
-        assert_eq!(display_name(&a, Mode::Plain), "Roboto");
-        assert_eq!(display_about(&a, Mode::Plain), "The desktop font");
-        // Developer is as it has been: the package, and the whole comment.
-        assert_eq!(display_name(&a, Mode::Developer), "fonts-roboto");
-        assert_eq!(display_about(&a, Mode::Developer), a.about);
-        // No comma: all of it is the name, and nothing is left to say.
-        let w = package("gnome-backgrounds", "GNOME's own wallpapers");
-        assert_eq!(display_name(&w, Mode::Plain), "GNOME's own wallpapers");
-        assert_eq!(display_about(&w, Mode::Plain), "");
-        // A rest that isn't plain is left out.
-        let t = package("x-tool", "Xtool, run it with sudo");
-        assert_eq!(display_name(&t, Mode::Plain), "Xtool");
-        assert_eq!(display_about(&t, Mode::Plain), "");
-        // No comment: the name stays, and the package is never the subtitle.
-        let n = package("fonts-foo", "");
-        assert_eq!(display_name(&n, Mode::Plain), "fonts-foo");
-        assert_eq!(display_about(&n, Mode::Plain), "");
-        let same = package("fonts-foo", "fonts-foo");
-        assert_eq!(display_name(&same, Mode::Plain), "fonts-foo");
-        assert_eq!(display_about(&same, Mode::Plain), "");
-    }
-
-    #[test]
-    fn plain_keeps_an_apps_own_name() {
-        let mut a = app(Category::Media);
-        a.name = "VLC".into();
-        a.id = "vlc".into();
-        a.about = "VLC media player".into();
-        assert_eq!(display_name(&a, Mode::Plain), "VLC");
-        assert_eq!(display_about(&a, Mode::Plain), "VLC media player");
-        a.about = "Plays files from /usr".into();
-        assert_eq!(display_about(&a, Mode::Plain), "");
-    }
-
-    fn extension(uuid: &str, name: &str, about: &str) -> Extension {
-        Extension {
-            uuid: uuid.into(),
-            name: name.into(),
-            about: about.into(),
-            version: None,
-            url: None,
-            prefs: false,
-            installed: true,
-            enabled: true,
-            saved_off: false,
-        }
-    }
-
-    #[test]
-    fn plain_words_for_an_extension() {
-        let e = extension("blur-my-shell@aunetx", "blur-my-shell", "");
-        assert_eq!(extension_name(&e, Mode::Plain), "Blur my shell");
-        assert_eq!(extension_name(&e, Mode::Developer), "blur-my-shell");
-        let named = extension(
-            "caffeine@patapon.info",
-            "Caffeine",
-            "Disable the screen saver",
-        );
-        assert_eq!(extension_name(&named, Mode::Plain), "Caffeine");
-        assert_eq!(
-            extension_about(&named, Mode::Plain),
-            "Disable the screen saver"
-        );
-        let tech = extension("x@y", "X", "Edit ~/.config/x");
-        assert_eq!(extension_about(&tech, Mode::Plain), "");
-        assert_eq!(extension_about(&tech, Mode::Developer), "Edit ~/.config/x");
-    }
-
-    #[test]
-    fn the_count_under_the_title_is_an_offer() {
-        assert_eq!(installed_count(9, 9), "9 installed");
-        assert_eq!(
-            installed_count(23, 27),
-            "23 installed · 4 more you can install"
-        );
-        assert_eq!(installed_count(0, 0), "Nothing here yet.");
-        assert!(is_plain(&installed_count(7, 9)));
-    }
-
-    #[test]
-    fn nothing_warns_about_an_app_that_isnt_here() {
-        // Not here yet has no tag (it's faded, with Install), and the rest are quiet words.
-        assert_eq!(quiet_tag(State::Missing), None);
-        assert_eq!(quiet_tag(State::Installed), None);
-        assert_eq!(quiet_tag(State::UninstalledHere), Some("Removed here"));
-        assert_eq!(quiet_tag(State::OnlyHere), Some("Not saved"));
-    }
-
-    #[test]
-    fn an_app_without_an_icon_gets_a_tile_for_what_it_is() {
-        let mut a = app(Category::Development);
-        a.kind = "Coding assistant in the terminal".into();
-        assert_eq!(app_stand_in(&a).0, "utilities-terminal-symbolic");
-        a.kind = "Notes".into();
-        assert_eq!(app_stand_in(&a).0, "view-app-grid-symbolic");
-    }
-
-    #[test]
-    fn each_add_on_looks_like_what_it_is() {
-        let look = |id: &str, about: &str| addon_look(&package(id, about)).0;
-        // "codecs and Microsoft fonts" is the codecs, not a font.
-        assert_eq!(
-            look("ubuntu-restricted-extras", "codecs and Microsoft fonts"),
-            "applications-multimedia-symbolic"
-        );
-        assert_eq!(
-            look("fonts-roboto", "Roboto, the desktop font"),
-            "font-x-generic-symbolic"
-        );
-        assert_eq!(
-            look("sound-theme-freedesktop", "GNOME's sounds"),
-            "audio-volume-high-symbolic"
-        );
-        assert_eq!(
-            look("gnome-backgrounds", "GNOME's own wallpapers"),
-            "preferences-desktop-wallpaper-symbolic"
-        );
-        assert_eq!(
-            look(
-                "gnome-software-plugin-flatpak",
-                "shows Flathub apps in Software"
-            ),
-            "system-software-install-symbolic"
-        );
-        assert_eq!(look("libfoo", ""), "application-x-addon-symbolic");
-        let ext = |name: &str, about: &str| extension_look(&extension("x@y", name, about)).0;
-        assert_eq!(
-            ext("Clipboard Indicator", "a clipboard manager"),
-            "edit-paste-symbolic"
-        );
-        assert_eq!(
-            ext("Caffeine", "Disable the screensaver and auto suspend"),
-            "display-brightness-symbolic"
-        );
-        assert_eq!(
-            ext("Alphabetical App Grid", "order the app grid"),
-            "view-app-grid-symbolic"
-        );
-        assert_eq!(ext("Something", "else"), "application-x-addon-symbolic");
     }
 }

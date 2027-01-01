@@ -9,11 +9,14 @@
 //! folds away and the page takes the whole window.
 
 use adw::prelude::*;
-use apps_page::Look;
 use dot_core::applist::Shelf;
 use dot_core::paths::Paths;
 use dot_core::repo::{self, Status};
-use dot_core::ui::{Mark, Rank};
+use dot_core::window::apps::Look;
+use dot_core::window::command::Kind;
+use dot_core::window::mode::Mode;
+use dot_core::window::search::{Go, PAGES, search_entries};
+use dot_core::window::words;
 use dot_core::{check, commands};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -31,7 +34,6 @@ static RESTART: AtomicBool = AtomicBool::new(false);
 type AfterButton = (&'static str, fn(&Rc<Ui>));
 
 mod apps_page;
-mod details;
 mod fixing;
 mod health;
 mod live_progress;
@@ -40,7 +42,6 @@ mod native;
 mod overview;
 mod saving;
 mod style;
-mod words;
 
 /// The app's ID: the .desktop file, the icon and GNOME's window grouping use it.
 pub const APP_ID: &str = "io.github.ronaldo_kwan.Dotfiles";
@@ -56,14 +57,6 @@ type Pick = Rc<dyn Fn(&Rc<Ui>)>;
 
 /// How long to wait for GitHub when the window opens, in seconds.
 const FETCH_TIMEOUT: u32 = 5;
-
-/// The sidebar's pages: (name, title, icon).
-const PAGES: [(&str, &str, &str); 4] = [
-    ("overview", "Overview", "dot-overview-symbolic"),
-    ("apps", "Apps", "dot-apps-symbolic"),
-    ("addons", "Add-ons", "dot-addons-symbolic"),
-    ("health", "Health", "dot-health-symbolic"),
-];
 
 /// The window's own look: count badges, the Overview's big status and round buttons.
 const CSS: &str = "
@@ -234,7 +227,7 @@ struct Ui {
     toasts: adw::ToastOverlay,
     paths: Paths,
     /// Plain words, or the developer's own.
-    mode: Cell<mode::Mode>,
+    mode: Cell<Mode>,
     /// The main menu's Plain / Developer switch, kept in step when the mode changes
     /// anywhere else (Health's "Show in Developer Mode").
     mode_switch: RefCell<Option<adw::ToggleGroup>>,
@@ -308,7 +301,7 @@ impl Ui {
             split,
             nav,
             toasts,
-            mode: Cell::new(mode::read(&paths.home)),
+            mode: Cell::new(dot_core::window::mode::read(&paths.home)),
             mode_switch: RefCell::new(None),
             paths,
             running: Cell::new(false),
@@ -549,7 +542,7 @@ impl Ui {
             .unwrap_or_default();
         let found: Vec<(String, &str, Pick, Look)> = search_entries(self.mode(), &apps, &titles)
             .into_iter()
-            .map(|(title, kind, go, look)| (title, kind, go.pick(), look))
+            .map(|(title, kind, go, look)| (title, kind, pick(go), look))
             .collect();
         let mut shown = 0;
         for (title, kind, run, look) in found {
@@ -623,26 +616,26 @@ impl Ui {
         self.toasts.add_toast(adw::Toast::new(text));
     }
 
-    fn mode(&self) -> mode::Mode {
+    fn mode(&self) -> Mode {
         self.mode.get()
     }
 
     /// Changes the mode: keeps it, then has each page show itself again in it.
-    fn set_mode(self: &Rc<Self>, mode: mode::Mode) {
+    fn set_mode(self: &Rc<Self>, mode: Mode) {
         if self.mode.get() == mode {
             return; // also what absorbs the notify the switch gives when it's set below
         }
-        if let Err(e) = mode::write(&self.paths.home, mode) {
+        if let Err(e) = dot_core::window::mode::write(&self.paths.home, mode) {
             eprintln!(
                 "couldn't keep the window's mode in {}: {e}",
-                mode::file(&self.paths.home).display()
+                dot_core::window::mode::file(&self.paths.home).display()
             );
             self.toasts
                 .add_toast(adw::Toast::new("Couldn't keep the choice"));
         }
         self.mode.set(mode);
         if let Some(group) = self.mode_switch.borrow().as_ref() {
-            group.set_active_name(Some(mode::name(mode)));
+            group.set_active_name(Some(dot_core::window::mode::name(mode)));
         }
         if let Some(o) = self.overview.borrow().as_ref() {
             o.apply_mode();
@@ -780,15 +773,15 @@ impl Ui {
         }
         match name {
             "edit" => self.edit(),
-            "push" => self.start_native(native::Kind::Push),
-            "pull" => self.start_native(native::Kind::Pull),
-            "install" => self.start_native(native::Kind::Install),
+            "push" => self.start_native(Kind::Push),
+            "pull" => self.start_native(Kind::Pull),
+            "install" => self.start_native(Kind::Install),
             "apps" => self.show_page("apps"),
-            "apps-setup" => self.start_native(native::Kind::Apps(None)),
+            "apps-setup" => self.start_native(Kind::Apps(None)),
             "check" => self.show_page("health"),
-            "upgrade" => self.start_native(native::Kind::Upgrade),
-            "sources" => self.start_native(native::Kind::Sources),
-            "fix" => self.start_native(native::Kind::Fix),
+            "upgrade" => self.start_native(Kind::Upgrade),
+            "sources" => self.start_native(Kind::Sources),
+            "fix" => self.start_native(Kind::Fix),
             "app-update" => self.update_app(),
             "backups" => self.open_backups(),
             _ => self.start_terminal(name, Vec::new()),
@@ -1061,138 +1054,30 @@ fn error_window(app: &adw::Application, why: &str) {
         .present();
 }
 
-/// What picking a search result does.
-#[derive(Debug, Clone, PartialEq)]
-enum Go {
-    Page(&'static str),
-    Command(&'static str),
-    Github,
-    /// An app or extension: its page, and what to search for there.
-    App(&'static str, String),
-    /// A health check: its title.
-    Health(String),
-}
-
-impl Go {
-    fn pick(self) -> Pick {
-        match self {
-            Go::Page(name) => Rc::new(move |ui: &Rc<Ui>| ui.show_page(name)),
-            Go::Command(name) => Rc::new(move |ui: &Rc<Ui>| ui.start(name)),
-            Go::Github => Rc::new(|ui: &Rc<Ui>| ui.open_github()),
-            Go::App(page, q) => Rc::new(move |ui: &Rc<Ui>| {
-                ui.show_page(page);
-                if let Some(apps) = ui.apps_page.borrow().as_ref() {
-                    apps.search_for(&q);
-                }
-            }),
-            Go::Health(t) => Rc::new(move |ui: &Rc<Ui>| {
-                ui.show_page("health");
-                if let Some(health) = ui.health.borrow().as_ref() {
-                    health.reveal(&t);
-                }
-            }),
-        }
-    }
-}
-
-/// What the search can find, as (title, what it is, what it does, its picture): the pages,
-/// the things you can do, the apps (`apps`: name, kind, page, whether it's a command-line
-/// tool, its picture) and the health check titles. Plain leaves out VS Code, GitHub and the
-/// command-line tools.
-fn search_entries(
-    mode: mode::Mode,
-    apps: &[apps_page::SearchName],
-    health: &[health::Found],
-) -> Vec<(String, &'static str, Go, Look)> {
-    let developer = mode == mode::Mode::Developer;
-    let mut found: Vec<(String, &'static str, Go, Look)> = Vec::new();
-    for (name, title, icon) in PAGES {
-        found.push((
-            title.into(),
-            "Page",
-            Go::Page(name),
-            Look::Tile(icon, "blue"),
-        ));
-    }
-    for (title, name, icon, colour) in [
-        ("Get Changes", "pull", "dot-cloud-down-symbolic", "teal"),
-        ("Save to GitHub", "push", "dot-cloud-up-symbolic", "green"),
-        ("Open in VS Code", "edit", "text-editor-symbolic", "blue"),
-        (
-            "Configs and Desktop",
-            "install",
-            "preferences-system-symbolic",
-            "purple",
-        ),
-        (
-            "SSH and Signing",
-            "ssh",
-            "dialog-password-symbolic",
-            "brown",
-        ),
-        (
-            "Apps' Update Sources",
-            "sources",
-            "software-update-available-symbolic",
-            "orange",
-        ),
-    ] {
-        if developer || name != "edit" {
-            let title = words::command_title(title, mode);
-            found.push((title, "Action", Go::Command(name), Look::Tile(icon, colour)));
-        }
-    }
-    if developer {
-        found.push((
-            "Open on GitHub".into(),
-            "Action",
-            Go::Github,
-            Look::Tile("web-browser-symbolic", "slate"),
-        ));
-    }
-    for app in apps {
-        if developer || !app.hidden_in_plain {
-            found.push((
-                app.name.clone(),
-                app.kind,
-                Go::App(app.page, app.name.clone()),
-                app.look.clone(),
-            ));
-        }
-    }
-    // A fine check is green, and a problem is coloured by how much it matters.
-    for c in health {
-        let (kind, look) = match (c.mark, c.rank) {
-            (Mark::Ok, _) => ("Health · Fine", ("object-select-symbolic", "green")),
-            (Mark::Info, _) => ("Health", ("dialog-information-symbolic", "slate")),
-            (Mark::Bad, Rank::Important) => (
-                "Health · Important",
-                ("emblem-important-symbolic", "crimson"),
-            ),
-            (Mark::Bad, Rank::CanWait) => {
-                ("Health · Can wait", ("dialog-warning-symbolic", "orange"))
+/// Does what picking a search result does, in this window.
+fn pick(go: Go) -> Pick {
+    match go {
+        Go::Page(name) => Rc::new(move |ui: &Rc<Ui>| ui.show_page(name)),
+        Go::Command(name) => Rc::new(move |ui: &Rc<Ui>| ui.start(name)),
+        Go::Github => Rc::new(|ui: &Rc<Ui>| ui.open_github()),
+        Go::App(page, q) => Rc::new(move |ui: &Rc<Ui>| {
+            ui.show_page(page);
+            if let Some(apps) = ui.apps_page.borrow().as_ref() {
+                apps.search_for(&q);
             }
-            (Mark::Bad, Rank::Nice) => (
-                "Health · Nice to have",
-                ("dialog-information-symbolic", "slate"),
-            ),
-        };
-        found.push((
-            c.title.clone(),
-            kind,
-            Go::Health(c.title.clone()),
-            Look::Tile(look.0, look.1),
-        ));
+        }),
+        Go::Health(t) => Rc::new(move |ui: &Rc<Ui>| {
+            ui.show_page("health");
+            if let Some(health) = ui.health.borrow().as_ref() {
+                health.reveal(&t);
+            }
+        }),
     }
-    found
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Go, Mark, Rank, app_program, look_again, search_entries, wait_status};
-    use crate::apps_page::{Look, SearchName};
-    use crate::mode::Mode;
-    use crate::native::{Say, identity_words, shown_message};
+    use super::{app_program, look_again, wait_status};
 
     /// Bug: after an update, with the window still open, VS Code and SSH and Signing said
     /// "No such file or directory": the app looked for "dotfiles (deleted)".
@@ -1215,271 +1100,6 @@ mod tests {
         assert!(look_again(false, 0));
         assert!(!look_again(false, 1), "the look after the fetch is coming");
         assert!(!look_again(true, 0), "a command is running");
-    }
-
-    #[test]
-    fn search_follows_the_mode() {
-        let name = |name: &str, kind, page, hidden_in_plain| SearchName {
-            name: name.to_owned(),
-            kind,
-            page,
-            hidden_in_plain,
-            look: Look::Tile("dot-apps-symbolic", "slate"),
-        };
-        let apps = vec![
-            name("Firefox", "App", "apps", false),
-            name("htop", "Add-on", "addons", true),
-        ];
-        let found = |title: &str, mark, rank| crate::health::Found {
-            title: title.to_owned(),
-            mark,
-            rank,
-        };
-        let health = vec![
-            found("Bluetooth", Mark::Bad, Rank::Important),
-            found(
-                "The terminal tools are installed",
-                Mark::Ok,
-                Rank::default(),
-            ),
-            found(
-                "Files shown in the terminal miss your colours",
-                Mark::Bad,
-                Rank::Nice,
-            ),
-        ];
-        let titles = |mode| -> Vec<String> {
-            search_entries(mode, &apps, &health)
-                .into_iter()
-                .map(|e| e.0)
-                .collect()
-        };
-        let plain = titles(Mode::Plain);
-        for gone in ["htop", "Open in VS Code", "Open on GitHub"] {
-            assert!(!plain.iter().any(|t| t == gone), "{gone} in Plain");
-        }
-        for kept in ["Firefox", "Bluetooth", "Save to GitHub", "Overview"] {
-            assert!(plain.iter().any(|t| t == kept), "{kept} missing in Plain");
-        }
-        let developer = titles(Mode::Developer);
-        for kept in ["htop", "Open in VS Code", "Open on GitHub", "Firefox"] {
-            assert!(developer.iter().any(|t| t == kept), "{kept} missing");
-        }
-        let found = search_entries(Mode::Developer, &apps, &health);
-        assert!(found.iter().any(|e| e.2 == Go::Health("Bluetooth".into())));
-        // Every result has its picture: a page its own icon, an action its tile.
-        assert!(
-            found
-                .iter()
-                .any(|e| e.0 == "Apps" && e.3 == Look::Tile("dot-apps-symbolic", "blue"))
-        );
-        // A Health row: green when fine, else coloured by how much it matters.
-        let look = |title: &str| {
-            found
-                .iter()
-                .find(|e| e.0 == title)
-                .map(|e| (e.1, e.3.clone()))
-                .unwrap()
-        };
-        assert_eq!(
-            look("Bluetooth"),
-            (
-                "Health · Important",
-                Look::Tile("emblem-important-symbolic", "crimson")
-            )
-        );
-        assert_eq!(
-            look("The terminal tools are installed"),
-            (
-                "Health · Fine",
-                Look::Tile("object-select-symbolic", "green")
-            )
-        );
-        assert_eq!(
-            look("Files shown in the terminal miss your colours").0,
-            "Health · Nice to have"
-        );
-    }
-
-    /// Every wording Plain can show that is a fixed string or built from numbers, held to the
-    /// plain-words checker: no path, file ending, command, `apt`, `sudo`, `dconf`, "dotfiles"
-    /// or "commit". (Texts the checks and commands print are held to it where they're
-    /// shown: `shown_message` and `row_text` fall back to a short line.)
-    #[test]
-    fn every_plain_string_is_plain() {
-        use crate::{
-            apps_page::{flatpak_stays, heading_note, state_about},
-            details::{Facts, extension_rows, rows},
-            fixing::fix_list,
-            health::{loading_about, quiet_title},
-            overview::{offline_sentence, overview_sentences, saved_sentence},
-            saving::words,
-            words::{command_title, section_title},
-        };
-        use dot_core::applist::{App, Category, Source, State};
-        use dot_core::plain::is_plain;
-        use dot_core::repo::{State as Repo, Status};
-        use dot_core::ui::Fixing;
-
-        let mut all: Vec<String> = Vec::new();
-        for title in [
-            "The dot app",
-            "Config links",
-            "Terminal tools",
-            "Apps and system jobs",
-            "Flatpaks and extensions",
-            "Typography",
-            "Obsidian, safety, backups and reminder",
-            "Saved settings",
-        ] {
-            all.push(section_title(title, Mode::Plain));
-        }
-        for n in 1..=3 {
-            all.push(quiet_title(n));
-        }
-        let fixing = |dev| Fixing {
-            ask: String::new(),
-            does: String::new(),
-            busy: String::new(),
-            plain_ask: String::new(),
-            plain_does: String::new(),
-            plain_busy: String::new(),
-            fixes: vec!["a".into()],
-            plain_fixes: vec!["Apple".into()],
-            dev_fixes: dev,
-            yours: None,
-            hint: String::new(),
-        };
-        for dev in 0..=3 {
-            all.extend(fix_list(&fixing(dev), Mode::Plain));
-        }
-        let w = words(Mode::Plain);
-        all.extend(
-            [
-                w.message_label,
-                w.message_tip,
-                w.not_sent_title,
-                w.not_sent_row,
-                w.sending,
-                w.sent_before,
-                w.repo_settings,
-                w.send_title,
-                w.to_send,
-                w.sends_saved,
-                w.offline,
-                w.unsent_about,
-                w.in_settings,
-                w.no_changes_notes,
-                w.no_changes_settings,
-            ]
-            .map(String::from),
-        );
-        all.extend(
-            [w.saved_to_github, w.save_failed]
-                .into_iter()
-                .flatten()
-                .map(String::from),
-        );
-        for source in [
-            Source::Maker,
-            Source::Ubuntu,
-            Source::Flathub,
-            Source::Snap,
-            Source::Other,
-        ] {
-            for state in [
-                State::Installed,
-                State::Missing,
-                State::OnlyHere,
-                State::UninstalledHere,
-            ] {
-                let app = App {
-                    word: "pkg:vlc".into(),
-                    id: "vlc".into(),
-                    name: "VLC".into(),
-                    about: "VLC media player".into(),
-                    kind: "Media player".into(),
-                    source,
-                    state,
-                    installed: state == State::Installed,
-                    packages: vec!["vlc".into()],
-                    icon: None,
-                    desktop_needs: false,
-                    category: Category::Media,
-                    elsewhere: false,
-                };
-                all.extend(
-                    rows(&app, &Facts::default(), Mode::Plain)
-                        .into_iter()
-                        .filter(|r| !r.mono)
-                        .map(|r| r.value),
-                );
-            }
-            all.extend(heading_note(source, Mode::Plain).map(String::from));
-        }
-        for (installed, enabled) in [(false, false), (true, false), (true, true)] {
-            all.extend(
-                extension_rows(installed, enabled, None, "x@y", Mode::Plain)
-                    .into_iter()
-                    .filter(|r| !r.mono)
-                    .map(|r| r.value),
-            );
-        }
-        let st = |dir: &str, state, unsaved| Status {
-            dir: dir.into(),
-            name: "x".into(),
-            state,
-            unsaved,
-        };
-        let vault = std::path::Path::new("/n");
-        for statuses in [
-            vec![
-                st("/d", Repo::Behind(1), false),
-                st("/n", Repo::Behind(2), true),
-            ],
-            vec![
-                st("/d", Repo::Ahead(1), false),
-                st("/n", Repo::Unsaved(2), false),
-            ],
-            vec![st("/d", Repo::Unsaved(3), true)],
-        ] {
-            let (behind, unsaved) = overview_sentences(&statuses, vault, Mode::Plain);
-            all.extend([behind, unsaved]);
-        }
-        all.push(saved_sentence(Mode::Plain).into());
-        all.push(offline_sentence(Mode::Plain).into());
-        for s in [
-            State::Installed,
-            State::Missing,
-            State::OnlyHere,
-            State::UninstalledHere,
-        ] {
-            all.push(state_about(s, Mode::Plain).into());
-        }
-        all.push(flatpak_stays("org.videolan.VLC", Mode::Plain));
-        let (identity_title, identity_about) = identity_words(Mode::Plain);
-        all.extend([identity_title.to_owned(), identity_about.to_owned()]);
-        all.push(loading_about(Mode::Plain).into());
-        // The command titles, on their page and in the search.
-        for label in ["Configs and desktop", "SSH and signing", "Save to GitHub"] {
-            all.push(command_title(label, Mode::Plain));
-        }
-        // The lines a message becomes when its own text isn't plain.
-        for kind in [Say::Error, Say::Warn, Say::Done, Say::Hint] {
-            all.extend(shown_message(kind, "sudo apt update", true).0);
-        }
-        for text in all.into_iter().filter(|t| !t.is_empty()) {
-            assert!(is_plain(&text), "not plain: {text:?}");
-        }
-        // Developer keeps its own titles.
-        assert_eq!(
-            command_title("Configs and desktop", Mode::Developer),
-            "Configs and Desktop"
-        );
-        assert_eq!(
-            command_title("SSH and signing", Mode::Developer),
-            "SSH and Signing"
-        );
     }
 
     #[test]

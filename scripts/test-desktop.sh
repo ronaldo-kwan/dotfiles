@@ -11,7 +11,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SETUP="$ROOT/setup"
 # The saved desktop settings and where in dconf each goes, and the wallpaper's place: as the
-# dot app has them (DCONF_FILES and wallpaper() in crates/dot-core/src/install.rs), written
+# dot app has them (DCONF_FILES and wallpaper() in crates/dot-core/src/ubuntu/install.rs), written
 # out here so the test reads them independently of the app it tests.
 DCONF_FILES=("gnome-desktop.dconf|/org/gnome/"
   "gnome-shortcuts.dconf|/org/gnome/settings-daemon/plugins/media-keys/"

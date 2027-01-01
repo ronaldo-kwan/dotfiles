@@ -2,8 +2,8 @@
 //! and buttons, a capital at the start of a sentence), and dot's commands by the names
 //! their buttons have ("dot push" is “Save to GitHub” here).
 
-use crate::mode::Mode;
-use dot_core::commands;
+use super::mode::Mode;
+use crate::commands;
 
 /// Words that stay small inside a title, as GNOME's guidelines have them.
 const SMALL: &[&str] = &[

@@ -1,9 +1,10 @@
 # Checks every push to main and every pull request: script mistakes (scripts/lint.sh), the
-# Rust app's own checks, and that dot install works on a clean Ubuntu 26.04 (a container
-# without a desktop, so desktop steps are skipped). Also every Monday, so a maker that moved a download or
-# changed a signing key, or a pinned tool with a newer release, shows up within a week.
-# Every job runs on ubuntu-26.04 (not ubuntu-latest), so a new runner image only comes
-# in when this file says so.
+# Rust app's own checks, that its shared logic compiles on Windows, and that dot install works
+# on a clean Ubuntu 26.04 (a container without a desktop, so desktop steps are skipped). Also
+# every Monday, so a maker that moved a download or changed a signing key, or a pinned tool with
+# a newer release, shows up within a week.
+# Every job runs on a named runner image (ubuntu-26.04, and windows-2025 for the windows job),
+# never a -latest one, so a new image only comes in when this file says so.
 # Before setting up a new computer, run it by hand (docs/new-computer.md), so a maker
 # changing a download link or signing key (Chrome, VS Code, Claude, ChatGPT, Proton VPN,
 # ONLYOFFICE) shows up as a failed run, not halfway through the setup:
@@ -160,6 +161,27 @@ jobs:
           cargo build -p dot --no-default-features --locked
           cargo tree -p dot --no-default-features -e normal --locked > /tmp/tree.txt
           ! grep gtk /tmp/tree.txt
+
+  windows:
+    name: the shared logic on Windows (compiles, and os/windows.rs's test)
+    # Proves that the shared logic compiles without Ubuntu's parts and that os/windows.rs's
+    # own test passes. Nothing is released for Windows yet.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust, the version Ubuntu 26.04 has
+        run: rustup toolchain install 1.93.1 --profile minimal
+      - name: The shared logic compiles
+        run: cargo +1.93.1 check -p dot-core --locked
+      - name: os/windows.rs's test
+        run: |   # a block: a plain line can't end in "::"
+          cargo +1.93.1 test -p dot-core --lib --locked os::
 
   app:
     name: The dot app, built for the jobs below (its commands; no window, so no GTK)

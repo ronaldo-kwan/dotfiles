@@ -1,6 +1,7 @@
 //! dot push: saves this computer's settings and your notes to GitHub. Refreshes the
 //! snapshots in setup/ first, shows what will be saved, and asks before committing and
-//! pushing. The same as cmd_push in the bash dot.
+//! pushing. The same as cmd_push in the bash dot. Each system gives [`run`] what refreshes
+//! its own saved settings.
 
 use crate::git;
 use crate::paths::Paths;
@@ -13,7 +14,7 @@ use std::process::Command;
 pub struct Options {
     /// Only show what would be saved.
     pub dry_run: bool,
-    /// Refresh the snapshots in setup/ first (crate::snapshot).
+    /// Refresh the snapshots in setup/ first (ubuntu/snapshot.rs on Ubuntu).
     pub snapshot: bool,
     /// Don't ask.
     pub yes: bool,
@@ -24,8 +25,19 @@ pub struct Options {
 /// How long to wait for GitHub before saying it's offline, in seconds.
 const FETCH_TIMEOUT: u32 = 10;
 
+/// How a system's refresh of setup/ went (`write` in ubuntu/snapshot.rs on Ubuntu).
+#[derive(Debug)]
+pub struct Written {
+    /// Err if a snapshot couldn't be written (it's left as it was), saying which. The others
+    /// are written anyway.
+    pub result: Result<(), String>,
+    /// Left as saved, because another computer's version isn't applied here yet
+    /// ([`applied`](crate::applied)): by their path in setup/.
+    pub waiting: Vec<&'static str>,
+}
+
 /// Saves to GitHub. The exit code: 0 saved (or nothing to save, or cancelled), 1 failed.
-pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
+pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options, refresh: fn(&Paths, &Path) -> Written) -> u8 {
     let repos = repo::repos(paths);
     ui.event(Event::Begin {
         id: "fetch".into(),
@@ -47,7 +59,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui, o: &Options) -> u8 {
         }
     }
     if o.snapshot {
-        snapshot(paths, ui);
+        snapshot(paths, ui, refresh);
     }
 
     let todo: Vec<&PathBuf> = repos
@@ -139,15 +151,15 @@ fn ready(paths: &Paths, dir: &Path, ui: &dyn Ui) -> bool {
     true
 }
 
-/// Refreshes the snapshots in setup/ (crate::snapshot). If one couldn't be, it says so
-/// and carries on: that snapshot is left as it was.
-fn snapshot(paths: &Paths, ui: &dyn Ui) {
+/// Refreshes the snapshots in setup/ with the system's `refresh`. If one couldn't be, it
+/// says so and carries on: that snapshot is left as it was.
+fn snapshot(paths: &Paths, ui: &dyn Ui, refresh: fn(&Paths, &Path) -> Written) {
     ui.event(Event::Begin {
         id: "snapshot".into(),
         label: "Refresh the snapshots".into(),
         plain: Some("Gather your latest settings".into()),
     });
-    let written = crate::snapshot::write(paths, &paths.setup());
+    let written = refresh(paths, &paths.setup());
     if let Err(why) = &written.result {
         ui.event(Event::Line(why.clone()));
     }

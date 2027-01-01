@@ -42,6 +42,7 @@ macro_rules! say_err {
 mod term;
 
 use dot_core::commands::{self, Command as DotCommand};
+use dot_core::os::own_group;
 use dot_core::paths::Paths;
 use dot_core::style::Style;
 use dot_core::ui::{Answer, Question, Ui};
@@ -118,13 +119,14 @@ fn no_command(s: &Style) -> ExitCode {
     if has_display() && !plain && cfg!(feature = "gui") {
         // Its own process, so this terminal is free again and Ctrl+C here doesn't close it.
         let opened = std::env::current_exe().and_then(|exe| {
-            Command::new(exe)
+            let mut window = Command::new(exe);
+            window
                 .arg("--gui")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn()
+                .stderr(Stdio::null());
+            own_group(&mut window);
+            window.spawn()
         });
         match opened {
             Ok(_) => {

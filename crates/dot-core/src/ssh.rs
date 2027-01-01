@@ -12,11 +12,12 @@
 //! dot app.) It asks in a terminal (ssh-keygen's passphrase, gh's sign-in code), so the
 //! window runs it in a terminal page.
 
-use crate::check::{GH_KEY_SCOPES, gh_can_add_keys};
 use crate::choices::Choices;
-use crate::install::run_steps;
+use crate::github::{GH_KEY_SCOPES, gh_can_add_keys};
+use crate::os::only_you;
 use crate::paths::Paths;
 use crate::step::{Ctx, have, works};
+use crate::steps::run_steps;
 use crate::ui::{Answer, Event, Outcome, Question, Ui};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,10 +69,7 @@ fn make_key(ctx: &Ctx) -> Outcome {
     }
     ctx.note("choose a passphrase (recommended). GNOME remembers it after you log in");
     let dir = key.parent().expect("~/.ssh");
-    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-    }) {
+    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| only_you(dir)) {
         return Outcome::Failed(format!("{}: {e}", ctx.tilde(dir)));
     }
     let mut c = Command::new("ssh-keygen");
@@ -305,6 +303,7 @@ pub fn run(paths: &Paths, ui: &dyn Ui) -> u8 {
             ("Sign commits with it", signing_config),
             ("Add it to GitHub", add_to_github),
         ],
+        |_| None,
     );
     if code == 0 {
         ui.event(Event::Text(

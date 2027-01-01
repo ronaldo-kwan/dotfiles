@@ -12,12 +12,16 @@
 //! apt source is as good as root anyway, the same as sudo's few minutes without a password.)
 //! The list is in [`ops`] (with the checks), and [`exec`] does them.
 
+#[cfg(unix)]
 pub mod exec;
+pub mod lines;
 pub mod ops;
 
 pub use ops::{AptAction, DebconfAnswer, Op, UfwRule};
 use serde::{Deserialize, Serialize};
-use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// Where the .deb installs the helper. It must be owned by root and live outside your home
@@ -52,6 +56,7 @@ impl Event {
 /// writes what happened to `output`. `uid` is the helper's own user ID, for [`Op::Ping`].
 /// Requests it can't read are refused, and it carries on with the next line. Only a line
 /// longer than [`MAX_REQUEST`] stops it, since the rest of that line can't be trusted.
+#[cfg(unix)]
 pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W, uid: u32) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
@@ -82,6 +87,7 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W, uid: u32) -> io:
 
 /// Does one request, sending each event to `emit`, and the last one is always final. Anything
 /// but a ping is refused unless the helper runs as root, and checked before it's done.
+#[cfg(unix)]
 fn run(op: &Op, uid: u32, emit: &mut dyn FnMut(Event) -> io::Result<()>) -> io::Result<()> {
     if let Op::Ping {} = op {
         emit(Event::Pong {
@@ -111,6 +117,7 @@ fn run(op: &Op, uid: u32, emit: &mut dyn FnMut(Event) -> io::Result<()>) -> io::
     emit(Event::Exit { code })
 }
 
+#[cfg(unix)]
 fn send<W: Write>(output: &mut W, event: &Event) -> io::Result<()> {
     serde_json::to_writer(&mut *output, event)?;
     output.write_all(b"\n")?;
@@ -119,6 +126,7 @@ fn send<W: Write>(output: &mut W, event: &Event) -> io::Result<()> {
 
 /// The user this process runs as (0 for root), from /proc/self/status, so it needs no libc
 /// calls. u32::MAX if that can't be read.
+#[cfg(unix)]
 pub fn effective_uid() -> u32 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
