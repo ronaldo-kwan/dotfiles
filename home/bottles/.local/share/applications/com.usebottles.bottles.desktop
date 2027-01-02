@@ -1,0 +1,19 @@
+# Bottles, always opening on its Library tab. On its own it reopens the tab used last
+# and has no setting for this, so this copy of its app grid entry picks the tab first.
+# TryExec hides it while Bottles isn't installed. Delete this file to go back to the
+# entry Bottles comes with.
+[Desktop Entry]
+Name=Bottles
+Comment=Run Windows software
+Icon=com.usebottles.bottles
+Exec=/bin/sh -c "/usr/bin/flatpak run --command=gsettings com.usebottles.bottles set com.usebottles.bottles startup-view page_library; exec /usr/bin/flatpak run --branch=stable --arch=x86_64 --command=bottles --file-forwarding com.usebottles.bottles \\"\\$@\\"" sh @@u %u @@
+TryExec=/var/lib/flatpak/exports/bin/com.usebottles.bottles
+Terminal=false
+Type=Application
+Categories=Utility;Game;Graphics;3DGraphics;Emulator;GNOME;GTK;
+StartupNotify=true
+StartupWMClass=bottles
+MimeType=x-scheme-handler/bottles;x-scheme-handler/ms-appx-web;application/x-ms-dos-executable;application/x-msi;application/x-ms-shortcut;application/x-wine-extension-msp;
+Keywords=wine;windows;gaming;emulate;emulator;game;
+X-GNOME-UsesNotifications=true
+X-Flatpak=com.usebottles.bottles

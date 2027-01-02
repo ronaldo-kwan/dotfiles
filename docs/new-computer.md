@@ -190,7 +190,7 @@ With [GNU Stow](https://www.gnu.org/software/stow/) (`sudo apt install stow`), w
 mv ~/.bashrc ~/.bashrc.orig
 mv ~/.gitconfig ~/.gitconfig.orig 2>/dev/null
 stow --dir ~/code/github/dotfiles/home --target ~ --no-folding \
-  bash git starship ghostty btop lazygit bat eza fzf fastfetch terminal-default vscode claude systemd fontconfig
+  bash git starship ghostty btop lazygit bat eza fzf fastfetch terminal-default vscode claude systemd fontconfig bottles
 ```
 
 ### VS Code extensions and Flatpak apps

@@ -56,6 +56,7 @@ The folders in `home/` are laid out as [GNU Stow](https://www.gnu.org/software/s
 | `claude` | `~/.claude/CLAUDE.md` | Personal instructions for Claude Code. With them, `dot push` also saves Claude Code's settings (`~/.claude/settings.json`, the whole file, as `setup/apps/claude-settings.json`, not linked, since Claude Code writes that file itself), and `dot install` puts them back and turns off Claude Code's credit lines in commits and pull requests (`"attribution"`) |
 | `systemd` | `~/.config/systemd/user/dotfiles-reminder.*` | The [weekly reminder](maintenance.md#weekly-reminder) |
 | `fontconfig` | `~/.config/fontconfig/fonts.conf` | Makes Roboto the sans-serif, serif and system-ui font and Roboto Mono the monospace font in every app |
+| `bottles` | `~/.local/share/applications/com.usebottles.bottles.desktop` | Makes Bottles always open on its Library tab (on its own it reopens the tab used last). Linked when Bottles is chosen |
 
 > [!NOTE]
 > Flatpak apps don't read `~/.config`, so `dot install` also copies `fonts.conf` into each Flatpak app's own folder (`~/.var/app/<id>/config/fontconfig/`).

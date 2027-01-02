@@ -35,6 +35,7 @@ const PACKAGES: &[&str] = &[
     "claude",
     "systemd",
     "fontconfig",
+    "bottles",
 ];
 
 impl Choices {
@@ -103,6 +104,7 @@ impl Choices {
                 "claude" => self.chosen("claude-md"),
                 "systemd" => self.chosen("safety"),
                 "fontconfig" => self.chosen("desktop"),
+                "bottles" => self.chosen("flatpak:com.usebottles.bottles"),
                 _ => true,
             })
             .collect()
@@ -257,7 +259,23 @@ mod tests {
         assert_eq!(c("safety", "").packages(), ["git", "systemd"]);
         assert_eq!(
             c("", "terminal").packages(),
-            ["git", "vscode", "claude", "systemd", "fontconfig"]
+            [
+                "git",
+                "vscode",
+                "claude",
+                "systemd",
+                "fontconfig",
+                "bottles"
+            ]
+        );
+        assert_eq!(
+            c("flatpak:com.usebottles.bottles", "").packages(),
+            ["git", "bottles"]
+        );
+        assert!(
+            !c("", "flatpak:com.usebottles.bottles")
+                .packages()
+                .contains(&"bottles")
         );
     }
 

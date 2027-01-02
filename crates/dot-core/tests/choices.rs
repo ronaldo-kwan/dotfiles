@@ -48,7 +48,10 @@ fn chosen_and_linked_as_lib_sh_said() {
             "",
             None,
             WORDS.to_vec(),
-            with(TERMINAL, &["vscode", "claude", "systemd", "fontconfig"]),
+            with(
+                TERMINAL,
+                &["vscode", "claude", "systemd", "fontconfig", "bottles"],
+            ),
         ),
         (
             "terminal safety",
@@ -70,7 +73,7 @@ fn chosen_and_linked_as_lib_sh_said() {
                 "pkg:vlc",
                 "flatpak:org.gimp.GIMP",
             ],
-            with(TERMINAL, &["vscode", "claude", "systemd"]),
+            with(TERMINAL, &["vscode", "claude", "systemd", "bottles"]),
         ),
         (
             "  terminal   app:code ",
@@ -94,6 +97,14 @@ fn chosen_and_linked_as_lib_sh_said() {
             Some(file),
             vec!["desktop"],
             with(&["git", "fontconfig"], &[]),
+        ),
+        // Bottles' app grid entry comes with Bottles.
+        (
+            "flatpak:com.usebottles.bottles",
+            "",
+            None,
+            vec![],
+            with(&["git", "bottles"], &[]),
         ),
         // A name that only starts like a chosen one isn't it, and git is always linked.
         ("app:code-insiders", "", None, vec![], with(&["git"], &[])),
